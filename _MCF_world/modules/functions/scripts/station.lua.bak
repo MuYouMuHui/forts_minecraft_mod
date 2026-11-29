@@ -1,0 +1,4241 @@
+--  _MCF_functions / station.lua —— 功能方块 GUI（工作台 / 熔炉 / 箱子）
+MCFunctions = MCFunctions or {}
+local F = MCFunctions
+local ST = F.Stations or {}
+F.Stations = ST
+local Config = F.Config or {}
+local B = F.Bridge
+local Craft = F.Craft
+local Smelt = F.Smelt
+local U = F.Util
+local ST_DEBUG = true  -- 熔炉交互调试日志开关 排查放入被拒 排查完改 false
+local ST_TICK_DEBUG = false  -- 熔炉 tick 流水日志开关（ignite/cook-done 每熔炼事件一条）默认关
+local function STLog(text)  -- 熔炉交互调试日志 只吃ASCII 高频tick/交互流水 改走 LogToFile 不刷控制台
+    if ST_DEBUG ~= true then return end
+    local safe = string.gsub(tostring(text), "[^\32-\126]", "?")
+    if type(MCFLog) == "table" and type(MCFLog.Write) == "function" then
+        MCFLog.Write("[MCF.ST] ", safe, true)
+    elseif type(LogToFile) == "function" then
+        if type(MCF_Invoke) == "function" then MCF_Invoke(LogToFile, "[MCF.ST] " .. safe) else LogToFile("[MCF.ST] " .. safe) end
+    elseif type(Log) == "function" then
+        if type(MCF_Invoke) == "function" then MCF_Invoke(Log, "[MCF.ST] " .. safe) else Log("[MCF.ST] " .. safe) end
+    end
+end
+local function STTickLog(text)  -- tick 流水：受 ST_TICK_DEBUG 单独门控（量最大，默认静默）
+    if ST_TICK_DEBUG ~= true then return end
+    return STLog(text)
+end
+--  界面文案语言选择：与 _MCF_actors 的 LangPick 同一套判定 ——
+--  引擎语言含 "chin" 用中文，含 "russ" 或以 "ru" 开头用俄语，其它一律英文。
+--  必须在调用时取（引擎 Language() 加载期可能未就绪），结果按原始值缓存。
+local langRawSeen = "？"  -- 上次问到的原始语言名（"？"=还没问过）
+local langMode = "en"  -- 当前界面文案语言：zh / ru / en
+local function UiLang()  -- 界面文案语言（引擎语言含 chin 用中文，含 russ 或以 ru 开头用俄语，其余英文）
+    if type(Language) == "function" then
+        local ok, raw = MCF_Invoke(Language)
+        if ok and type(raw) == "string" then
+            local key = string.lower(raw)
+            if key ~= langRawSeen then
+                langRawSeen = key
+                if string.find(key, "chin", 1, true) ~= nil then
+                    langMode = "zh"
+                elseif string.find(key, "russ", 1, true) ~= nil
+                    or string.find(key, "ru", 1, true) == 1 then
+                    langMode = "ru"
+                else
+                    langMode = "en"
+                end
+            end
+        end
+    end
+    return langMode
+end
+-- 俄语界面文案表：键 = 中文原文（与 LangPick 第一参数逐字一致），查不到退回英文
+local TEXT_RU = {
+    ["%s 不能烧"] = "%s нельзя переплавить",
+    ["%s 不是燃料"] = "%s не является топливом",
+    ["背包写入失败"] = "Не удалось записать в инвентарь",
+    ["这一格是空的"] = "Этот слот пуст",
+    ["取物失败，物品已保留在熔炉里"] = "Не удалось забрать, предметы остались в печи",
+    ["背包已满，物品留在熔炉里"] = "Инвентарь полон, предметы остались в печи",
+    ["背包已满，%d 个留在熔炉里"] = "Инвентарь полон, %d осталось в печи",
+    ["背包已满，%d 个掉在了地上"] = "Инвентарь полон, %d выпало на землю",
+    ["%s 不能烧，也不是燃料"] = "%s нельзя переплавить, и это не топливо",
+    ["已合成 %s"] = "Скрафчено: %s",
+    ["合成失败：%s"] = "Ошибка крафта: %s",
+    ["先选一条熔炼配方"] = "Сначала выберите рецепт переплавки",
+    ["熔炉状态不可用"] = "Состояние печи недоступно",
+    ["原料槽里已有别的物品"] = "В слоте сырья уже лежит другой предмет",
+    ["背包里没有 %s"] = "В инвентаре нет: %s",
+    ["原料槽已满"] = "Слот сырья заполнен",
+    ["放入 %s x%d"] = "Добавлено %s x%d",
+    ["放入原料失败"] = "Не удалось положить сырьё",
+    ["背包里没有可用燃料（煤 / 木炭 / 木板 / 原木）"] = "В инвентаре нет топлива (уголь / древесный уголь / доски / брёвна)",
+    ["燃料槽已满或背包里没有燃料"] = "Слот топлива заполнен или в инвентаре нет топлива",
+    ["放入燃料 %s x%d"] = "Добавлено топливо %s x%d",
+    ["放入燃料失败"] = "Не удалось положить топливо",
+    ["没有可取的产物"] = "Нет продукта для получения",
+    ["取物失败，产物已保留在熔炉里"] = "Не удалось забрать, продукт остался в печи",
+    ["背包已满，产物留在熔炉里"] = "Инвентарь полон, продукт остался в печи",
+    ["取出 %s x%d，背包已满 %d 个留在熔炉里"] = "Получено %s x%d, инвентарь полон, %d осталось в печи",
+    ["取出 %s x%d，背包已满 %d 个掉在地上"] = "Получено %s x%d, инвентарь полон, %d выпало",
+    ["取出 %s x%d"] = "Получено %s x%d",
+    ["取物失败，物品已保留在箱子里"] = "Не удалось забрать, предметы остались в сундуке",
+    ["背包已满，物品留在箱子里"] = "Инвентарь полон, предметы остались в сундуке",
+    ["背包已满，%d 个留在箱子里"] = "Инвентарь полон, %d осталось в сундуке",
+    ["箱子已满"] = "Сундук полон",
+    ["没有操控人物，无法操作背包"] = "Нет управляемого персонажа, инвентарь недоступен",
+    ["背包已满"] = "Инвентарь полон",
+    ["空"] = "пусто",
+    ["没有可用配方"] = "Нет доступных рецептов",
+    ["材料齐全，可以合成 "] = "Материалы готовы, можно скрафтить ",
+    ["材料不足："] = "Не хватает: ",
+    ["左键拿起 / 放下，右键拿一半 / 放 1 个；Shift+左键整组转移"] = "ЛКМ — взять / положить, ПКМ — половину / один; Shift+ЛКМ — всю стопку",
+    ["把矿石放进上面的格子，燃料放进下面的格子"] = "Положите руду в верхний слот, топливо — в нижний",
+    ["还要加点燃料"] = "Добавьте топливо",
+    ["熔炼中 %d%%"] = "Плавка %d%%",
+    ["点产物格取走"] = "Нажмите на слот продукта, чтобы забрать",
+    ["第 %d/%d 页 · %s"] = "Стр. %d/%d · %s",
+    ["工作台"] = "Верстак",
+    ["熔炉"] = "Печь",
+    ["箱子"] = "Сундук",
+    ["背包合成 (2x2)"] = "Крафт в инвентаре (2x2)",
+    ["关闭"] = "Закрыть",
+    ["合成"] = "Скрафтить",
+    ["上一页"] = "Назад",
+    ["下一页"] = "Вперёд",
+    ["上次离开时手上还有物品，已放回鼠标上"] = "При выходе у вас был предмет — он возвращён на курсор",
+--  商店（起床战争）：货币是等级 Lv
+    ["数量 x%d"] = "Количество x%d",
+    ["经验购买 %d 级"] = "Покупка за %d ур.",
+    ["需要 %d 级（当前 %d 级）"] = "Нужен ур. %d (у вас %d)",
+    ["等级不足：需要 %d 级，当前 %d 级"] = "Недостаточно уровней: нужно %d, есть %d",
+    ["已购买 %s x%d（-%d 级）"] = "Куплено %s x%d (-%d ур.)",
+}
+local function LangPick(zh, en)  -- 界面文案按语言三选一
+    local mode = UiLang()
+    if mode == "zh" then return zh end
+    if mode == "ru" then
+        local ru = TEXT_RU[zh]
+        if type(ru) == "string" then return ru end
+    end
+    return en
+end
+-- 状态行双语表：{ 中文格式串, 英文格式串 }（两边参数个数必须一致）
+local STATUS_TEXT = {
+    not_smeltable        = { "%s 不能烧", "%s cannot be smelted" },
+    not_fuel             = { "%s 不是燃料", "%s is not fuel" },
+    bag_write_failed     = { "背包写入失败", "inventory write failed" },
+    slot_empty           = { "这一格是空的", "that slot is empty" },
+    take_failed_furnace  = { "取物失败，物品已保留在熔炉里", "take failed, items kept in the furnace" },
+    bag_full_furnace     = { "背包已满，物品留在熔炉里", "inventory full, items left in the furnace" },
+    bag_full_left_furnace= { "背包已满，%d 个留在熔炉里", "inventory full, %d left in the furnace" },
+    bag_full_dropped     = { "背包已满，%d 个掉在了地上", "inventory full, %d dropped on the ground" },
+    not_smeltable_fuel   = { "%s 不能烧，也不是燃料", "%s cannot be smelted and is not fuel" },
+    crafted              = { "已合成 %s", "crafted %s" },
+    craft_failed         = { "合成失败：%s", "craft failed: %s" },
+    pick_recipe          = { "先选一条熔炼配方", "pick a smelting recipe first" },
+    furnace_unavailable  = { "熔炉状态不可用", "furnace state unavailable" },
+    input_occupied       = { "原料槽里已有别的物品", "input slot already holds another item" },
+    bag_missing          = { "背包里没有 %s", "no %s in your inventory" },
+    input_full           = { "原料槽已满", "input slot is full" },
+    input_added          = { "放入 %s x%d", "added %s x%d" },
+    input_add_failed     = { "放入原料失败", "failed to add input" },
+    no_fuel              = { "背包里没有可用燃料（煤 / 木炭 / 木板 / 原木）", "no usable fuel in inventory (coal / charcoal / planks / logs)" },
+    fuel_full            = { "燃料槽已满或背包里没有燃料", "fuel slot full or no fuel in inventory" },
+    fuel_added           = { "放入燃料 %s x%d", "added fuel %s x%d" },
+    fuel_add_failed      = { "放入燃料失败", "failed to add fuel" },
+    no_output            = { "没有可取的产物", "no output to take" },
+    take_failed_output   = { "取物失败，产物已保留在熔炉里", "take failed, output kept in the furnace" },
+    bag_full_output      = { "背包已满，产物留在熔炉里", "inventory full, output left in the furnace" },
+    take_output_left     = { "取出 %s x%d，背包已满 %d 个留在熔炉里", "took %s x%d, inventory full, %d left in the furnace" },
+    take_output_dropped  = { "取出 %s x%d，背包已满 %d 个掉在地上", "took %s x%d, inventory full, %d dropped" },
+    take_output          = { "取出 %s x%d", "took %s x%d" },
+    take_failed_chest    = { "取物失败，物品已保留在箱子里", "take failed, items kept in the chest" },
+    bag_full_chest       = { "背包已满，物品留在箱子里", "inventory full, items left in the chest" },
+    bag_full_left_chest  = { "背包已满，%d 个留在箱子里", "inventory full, %d left in the chest" },
+    chest_full           = { "箱子已满", "chest is full" },
+    no_actor             = { "没有操控人物，无法操作背包", "no character controlled, cannot use the inventory" },
+    bag_full             = { "背包已满", "inventory full" },
+}
+-- 取一条双语文案并格式化（%s/%d 由调用方给；英文串参数个数与中文一致）
+local function StT(key, ...)
+    local pair = STATUS_TEXT[key]
+    if pair == nil then return tostring(key) end
+    local fmt = LangPick(pair[1], pair[2])
+    if select("#", ...) == 0 then return fmt end
+    local ok, text = pcall(string.format, fmt, ...)
+    if ok then return text end
+    return fmt  -- 参数对不上就退回纯格式串，绝不因为文案崩掉面板
+end
+local PANEL = "MCFF_STATION_BG"
+local LIST_BG = "MCFF_STATION_LIST"
+local TITLE = "MCFF_STATION_TITLE"
+local CLOSE = "MCFF_STATION_CLOSE"
+local ROW_PREFIX = "MCFF_STATION_ROW_"
+local PREV = "MCFF_STATION_PREV"
+local NEXT = "MCFF_STATION_NEXT"
+local PAGE_INFO = "MCFF_STATION_PAGE"
+local CRAFT_BTN = "MCFF_STATION_CRAFT"
+local STATUS = "MCFF_STATION_STATUS"
+local INFO1 = "MCFF_STATION_INFO1"
+local INFO2 = "MCFF_STATION_INFO2"
+local INFO3 = "MCFF_STATION_INFO3"
+local ICON_PREFIX = "MCFF_STATION_ICON_"
+local LOAD_INPUT = "MCFF_STATION_LOAD_INPUT"
+local LOAD_FUEL = "MCFF_STATION_LOAD_FUEL"
+local TAKE_OUTPUT = "MCFF_STATION_TAKE_OUTPUT"
+local ANCHOR_TL = (type(ANCHOR_TOP_LEFT) == "number") and ANCHOR_TOP_LEFT or 0
+local ANCHOR_BR = (type(ANCHOR_BOTTOM_RIGHT) == "number") and ANCHOR_BOTTOM_RIGHT or 6
+-- 容器贴图是 176x166 放大 2 倍
+local X = tonumber(Config.StationX) or 140
+local Y = tonumber(Config.StationY) or 70
+local W, H = 352, 332
+local LX = X + W + 10
+local LY = Y
+local LW = tonumber(Config.StationListWidth) or 330
+local LH = H
+local ICON = 32
+ST.visible = false
+ST.built = false
+ST.kind = nil  -- "crafting" / "furnace" / "chest" / "shop"
+--  商店（起床战争村民）：复用箱子面板，但内容是**虚拟**的（不写 data.mcfChests）：
+--    ST.shopItems = { { id=, item=, count=, price=, label= }, ... }  1..N
+--    点击某一格 = 买那一件（发事件回 _MCF 的 MCF_BW_Buy，扣等级 / 发货都在那边）
+ST.shopItems = nil
+ST.shopLevel = nil
+ST.shopPid = nil
+ST.shopTitle = nil
+-- 箱子 Shift+左键拖动：每帧按鼠标位置补搬经过的格子
+ST.leftHeld = false
+ST.dragMode = nil  -- "take" = 箱子->背包, "store" = 背包->箱子
+ST.dragDone = nil
+ST.downRegion = nil  -- 按下时鼠标所在区域，用于 Shift 后补开拖动
+ST.gridSize = 3
+ST.cell = nil  -- 熔炉：{ col, row }
+ST.selected = 1
+ST.page = 1
+ST.status = ""
+ST.frame = 0
+-- 待打开的 GUI：右键/背包按钮发生在引擎回调里，延迟到下一个物理帧再建控件，
+-- 避免 CallScript 嵌套（框架 -> 功能模块 -> 玩家模块）。
+ST.pending = nil
+--  界面打开时的镜头状态
+local function SetUIStateOpen(key, open)
+    if type(CallScript) ~= "function" then return false end
+    local fn = open and "mcf_ui_acquire" or "mcf_ui_release"
+    local ok, ret = MCF_Invoke(CallScript, MCF_Target("_mcf_players"), -1, fn, { key }, nil)
+    if not ok then return false end
+-- 跨脚本返回值不可靠，只关心"调用有没有抛错"
+    return ret ~= nil or true
+end
+ST.SetUIStateOpen = SetUIStateOpen
+--  小工具
+local function MakeColour(r, g, b, a)
+    if type(Colour) == "function" then
+        local ok, col = MCF_Invoke(Colour, r, g, b, a)
+        if ok and col ~= nil then return col end
+    end
+    return { r = r, g = g, b = b, a = a }
+end
+local COL_LIST_BG = MakeColour(14, 14, 20, 235)
+local COL_TITLE = MakeColour(255, 226, 120, 255)
+local COL_TEXT = MakeColour(215, 215, 220, 255)
+local COL_OK = MakeColour(120, 225, 140, 255)
+local COL_NO = MakeColour(145, 145, 152, 255)
+local COL_BAD = MakeColour(235, 120, 120, 255)
+local COL_WHITE = MakeColour(255, 255, 255, 255)
+-- 容器面板（箱子 / 熔炉 / 商店）底板是浅灰，文字用深色才看得清
+local COL_DARK = MakeColour(42, 42, 48, 255)
+local COL_OK_DARK = MakeColour(24, 105, 45, 255)
+local COL_BAD_DARK = MakeColour(168, 34, 34, 255)
+local function WithScreen(fn)
+    if type(fn) ~= "function" then return nil end
+    local previous = nil
+    if type(GetControlFrame) == "function" then
+        local ok, value = MCF_Invoke(GetControlFrame)
+        if ok then previous = value end
+    end
+    if type(SetControlFrame) == "function" then MCF_Invoke(SetControlFrame, 0) end
+    local results = { MCF_Invoke(fn) }
+    if previous ~= nil and type(SetControlFrame) == "function" then
+        MCF_Invoke(SetControlFrame, previous)
+    end
+    if not results[1] then
+        if type(LogToFile) == "function" then
+            MCF_Invoke(LogToFile, "[MCF.Functions] station ui error: " .. tostring(results[2]))
+        end
+        return nil
+    end
+    return unpack(results, 2)
+end
+local function Exists()
+    if type(ControlExists) ~= "function" then return false end
+    local ok, value = MCF_Invoke(ControlExists, "", PANEL)
+    return ok and value == true
+end
+local function DeleteOne(parent, name)
+    if type(DeleteControl) == "function" then
+        MCF_Invoke(DeleteControl, parent, name)
+    end
+end
+--  控件写入的值缓存 ------------------------------------------------------------
+--  SetControlText 会重算父节点下的动态布局（API 文档：控件多时很贵），而 ST.Refresh
+--  每 15 个显示帧 + 每次交互都会全量刷 27/36 个格子。这里在低层 setter 做"值没变就
+--  不下发"：省掉的不只是引擎调用，还有 MCF_Invoke 每次分配的闭包 + 两张表。
+--  规则：只有下发成功才记缓存（控件不存在时记了 = 该刷的永远不刷）；控件重建的地方
+--  必须调 ResetSetterCache()，否则新控件（初始为空）会被旧缓存挡住。
+local setterCache = {}
+local function ResetSetterCache()
+    for k in pairs(setterCache) do setterCache[k] = nil end
+end
+local function CacheKey(kind, parent, name)
+    return kind .. "\1" .. tostring(parent) .. "\1" .. tostring(name)
+end
+local function SetText(parent, name, text)
+    if type(SetControlText) ~= "function" then return end
+    text = tostring(text or "")
+    local key = CacheKey("T", parent, name)
+    if setterCache[key] == text then return end
+    if MCF_Invoke(SetControlText, parent, name, text) then setterCache[key] = text end
+end
+local function SetColour(parent, name, colour)
+    if type(SetControlColour) ~= "function" then return end
+--  颜色都是模块级常量表（COL_OK / COL_NO …），引用相等即可，不做深比较
+    local key = CacheKey("C", parent, name)
+    if setterCache[key] == colour then return end
+    if MCF_Invoke(SetControlColour, parent, name, colour) then setterCache[key] = colour end
+end
+local function SetSize(parent, name, w, h)
+    if type(SetControlSize) ~= "function" then return end
+    local key = CacheKey("Z", parent, name)
+    local value = tostring(w) .. "x" .. tostring(h)
+    if setterCache[key] == value then return end
+    if MCF_Invoke(SetControlSize, parent, name, { x = w, y = h, z = 0 }) then
+        setterCache[key] = value
+    end
+end
+local function SetSprite(parent, name, sprite)
+    local key = CacheKey("I", parent, name)
+    if setterCache[key] == sprite then return true end
+    if type(SetControlSprite) == "function" then
+        local ok = MCF_Invoke(SetControlSprite, name, sprite)
+        if ok then
+            setterCache[key] = sprite
+            return true
+        end
+    end
+    if type(SetControlSpriteByParent) == "function" then
+        local ok = MCF_Invoke(SetControlSpriteByParent, parent, name, sprite)
+        if ok then setterCache[key] = sprite end
+        return ok
+    end
+    return false
+end
+local function Truncate(text, limit)
+    text = tostring(text or "")
+    if #text > (limit or 78) then
+        return text:sub(1, (limit or 78) - 1) .. "…"
+    end
+    return text
+end
+--  商店悬停提示框（起床战争村民商店）：
+--    · 商店面板是 _MCF_world 自己的控件，_MCF 那边每帧驱动的背包 tooltip 走不到这里，
+--      所以只能在这儿自己画一个；
+--    · 结构照抄 _MCF 的 TipRender 三条铁律：只用左上锚点、子控件挂在底板下面、
+--      控件重建后立刻作废值缓存（ResetSetterCache）。
+--  【作用域】整块包进 do…end：这些常量和函数只在本块内用，块结束就从主块的
+--    活动局部变量表里弹出 —— 否则主块 202 个局部变量超出 Lua 200 的编译上限，
+--    整个文件加载直接失败（"main function has more than 200 local variables"），
+--    F.Stations 装不上，下游 mcf_functions_* 全部报 ST 为 nil。
+do
+local SHOP_TIP = "MCFF_SHOP_TIP"
+local SHOP_TIP_BD = "MCFF_SHOP_TIP_BD_"
+local SHOP_TIP_LINE = "MCFF_SHOP_TIP_LINE_"
+local SHOP_TIP_MAX_LINES = 5
+local SHOP_TIP_PAD_X = 8
+local SHOP_TIP_PAD_Y = 6
+local SHOP_TIP_LINE_H = 16
+local SHOP_TIP_MIN_W = 140
+local SHOP_TIP_MAX_W = 280
+-- 引擎没有取屏幕尺寸的接口（API 里 grep 不到 GetScreen/ScreenSize），按 HUD 逻辑宽估
+local SHOP_TIP_SCREEN_W = 1920
+local SHOP_TIP_GAP_X = 18
+local SHOP_TIP_GAP_Y = 12
+local SHOP_TIP_CHAR_PX = 12  -- 只有 "Normal" 一种样式，字号按 12 估宽
+local SHOP_TIP_STYLE = "Normal"  -- "Fine" 对中文可能没有字形，别换
+-- 底板用 MCF_GRID_TEX（8x8 纯白）拉伸出灰底再上色；配色和 _MCF 的 tooltip 保持一致
+local COL_TIP_BG = MakeColour(8, 8, 10, 235)
+local COL_TIP_BD = MakeColour(72, 72, 84, 255)
+local COL_TIP_TITLE = MakeColour(255, 255, 255, 255)
+local COL_TIP_SUB = MakeColour(150, 150, 158, 255)
+local COL_TIP_TEXT = MakeColour(205, 205, 210, 255)
+local COL_TIP_OK = MakeColour(130, 220, 150, 255)  -- 和 tooltipWornColour 同一个绿
+
+local function ShopTipCharW(ch)
+    local b = string.byte(ch) or 0
+    if ch == " " then return SHOP_TIP_CHAR_PX * 0.34 end
+    if b < 128 then return SHOP_TIP_CHAR_PX * 0.55 end
+    return SHOP_TIP_CHAR_PX  -- 中文 / 俄文按一个全角宽算
+end
+
+local function ShopTipTextW(text)
+    local w = 0
+    for ch in tostring(text or ""):gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+        w = w + ShopTipCharW(ch)
+    end
+    return w
+end
+
+local function ShopTipDelete()
+    if ST.tipShown ~= true then return end
+    WithScreen(function()
+        for i = 1, SHOP_TIP_MAX_LINES do
+            DeleteOne(SHOP_TIP, SHOP_TIP_LINE .. tostring(i))
+        end
+        for i = 1, 4 do DeleteOne(SHOP_TIP, SHOP_TIP_BD .. tostring(i)) end
+        DeleteOne("", SHOP_TIP)
+    end)
+    ST.tipShown = nil
+    ST.tipKey = nil
+    ResetSetterCache()
+end
+
+local function ShopTipCreate(rows, w, h, tx, ty)
+    WithScreen(function()
+        MCF_Invoke(AddSpriteControl, "", SHOP_TIP, "MCF_GRID_TEX", ANCHOR_TL,
+            { x = w, y = h, z = 70 }, { x = tx, y = ty, z = 70 }, false)
+-- 1px 描边：上 / 下 / 左 / 右（挂底板下面，坐标相对底板左上角）
+        local edges = {
+            { x = -1, y = -1, w = w + 2, h = 1 },
+            { x = -1, y = h, w = w + 2, h = 1 },
+            { x = -1, y = 0, w = 1, h = h },
+            { x = w, y = 0, w = 1, h = h },
+        }
+        for i = 1, 4 do
+            local e = edges[i]
+            MCF_Invoke(AddSpriteControl, SHOP_TIP, SHOP_TIP_BD .. tostring(i), "MCF_GRID_TEX",
+                ANCHOR_TL, { x = e.w, y = e.h, z = 71 }, { x = e.x, y = e.y, z = 71 }, false)
+        end
+        local lineY = SHOP_TIP_PAD_Y
+        for i = 1, #rows do
+            MCF_Invoke(AddTextControl, SHOP_TIP, SHOP_TIP_LINE .. tostring(i),
+                tostring(rows[i].text), ANCHOR_TL,
+                { x = SHOP_TIP_PAD_X, y = lineY, z = 72 }, false, SHOP_TIP_STYLE)
+            lineY = lineY + SHOP_TIP_LINE_H
+        end
+    end)
+    if type(ControlExists) ~= "function" then return false end
+    local okC, has = MCF_Invoke(ControlExists, "", SHOP_TIP)
+    if okC and has == true then return true end
+-- 底板没建起来：描边 / 文字行可能已经建了一半，标记成"已建"好让 ShopTipDelete 收拾干净
+    ST.tipShown = true
+    return false
+end
+
+local function ShopTipApply(rows)
+-- 新建过控件：值缓存全部作废后重新写一遍（否则会被旧值挡住）
+    ResetSetterCache()
+    SetColour("", SHOP_TIP, COL_TIP_BG)
+    for i = 1, 4 do SetColour(SHOP_TIP, SHOP_TIP_BD .. tostring(i), COL_TIP_BD) end
+    for i = 1, #rows do
+        local name = SHOP_TIP_LINE .. tostring(i)
+        SetText(SHOP_TIP, name, tostring(rows[i].text))
+        SetColour(SHOP_TIP, name, rows[i].colour)
+    end
+    ST.tipShown = true
+end
+
+--  画 / 更新 / 收起提示框；每帧调（只在鼠标换格时才真正重建）
+local function ShopTipFrame()
+    if ST.kind ~= "shop" or ST.visible ~= true then
+        ShopTipDelete()
+        return
+    end
+    local mx, my = nil, nil
+    if type(GetMousePos) == "function" then
+        local okPos, pos = MCF_Invoke(GetMousePos)
+        if okPos and type(pos) == "table" then
+            mx, my = tonumber(pos.x), tonumber(pos.y)
+        end
+    end
+    local index = nil
+    if mx ~= nil and type(ST.ChestSlotAt) == "function" then
+        index = ST.ChestSlotAt(mx, my)
+    end
+    local items = ST.shopItems or {}
+    local sku = (index ~= nil) and items[index] or nil
+    if type(sku) ~= "table" then
+        ShopTipDelete()
+        return
+    end
+    local level = ST.shopLevel
+    if level == nil then level = 1 end
+    level = math.max(0, math.floor(tonumber(level) or 1))
+    local label = tostring(sku.label or sku.item or "")
+    local item = tostring(sku.item or "")
+    local count = math.max(1, math.floor(tonumber(sku.count) or 1))
+    local price = math.max(1, math.floor(tonumber(sku.price) or 1))
+    local rows = {}
+    if label ~= "" then rows[#rows + 1] = { text = label, colour = COL_TIP_TITLE } end
+    if item ~= "" and item ~= label then
+        rows[#rows + 1] = { text = item, colour = COL_TIP_SUB }
+    end
+    if count > 1 then
+        rows[#rows + 1] = {
+            text = string.format(LangPick("数量 x%d", "Amount x%d"), count),
+            colour = COL_TIP_TEXT,
+        }
+    end
+--  床战里这件东西的价钱就是等级：绿色一行（和背包物品简介里的那一行一致）
+    rows[#rows + 1] = {
+        text = string.format(LangPick("经验购买 %d 级", "Buy with %d Lv"), price),
+        colour = COL_TIP_OK,
+    }
+    if level < price then
+        rows[#rows + 1] = {
+            text = string.format(LangPick("需要 %d 级（当前 %d 级）",
+                "Requires Lv.%d (you have %d)"), price, level),
+            colour = COL_BAD,
+        }
+    end
+    while #rows > SHOP_TIP_MAX_LINES do table.remove(rows) end
+--  先算尺寸：位置（含右边界翻转）每帧都要重算，不能只在换格时算一次
+    local w = SHOP_TIP_MIN_W
+    for i = 1, #rows do
+        w = math.max(w, ShopTipTextW(rows[i].text) + SHOP_TIP_PAD_X * 2)
+    end
+    if w > SHOP_TIP_MAX_W then w = SHOP_TIP_MAX_W end
+    local h = SHOP_TIP_PAD_Y * 2 + #rows * SHOP_TIP_LINE_H
+--  默认在光标右下；右边放不下就翻到左边（引擎没有屏幕尺寸接口，按 1920 估）
+    local tx = mx + SHOP_TIP_GAP_X
+    if tx + w > SHOP_TIP_SCREEN_W then tx = mx - w - SHOP_TIP_GAP_X end
+    if tx < 0 then tx = 0 end
+    local ty = my + SHOP_TIP_GAP_Y
+    if ty < 0 then ty = 0 end
+    local key = tostring(index) .. "|" .. item .. "|" .. tostring(count)
+        .. "|" .. tostring(price) .. "|" .. tostring(level)
+    if ST.tipShown == true and ST.tipKey == key then
+--  同一格同一状态：只挪位置，不重建控件（每帧搬一个控件，不是十几个）
+        if type(SetControlRelativePos) == "function" then
+            MCF_Invoke(SetControlRelativePos, "", SHOP_TIP, { x = tx, y = ty, z = 70 })
+        end
+        return
+    end
+--  上次没建起来（面板正在换 / 引擎清过控件）：隔 60 帧再试，别每帧建了又删
+    if ST.tipRetry ~= nil and (ST.frame or 0) < ST.tipRetry then return end
+    ShopTipDelete()
+    if not ShopTipCreate(rows, w, h, tx, ty) then
+--  失败时把可能建了一半的描边 / 文字行清掉，否则会留在屏幕上；隔 60 帧再试
+        ShopTipDelete()
+        ST.tipRetry = (ST.frame or 0) + 60
+        return
+    end
+    ShopTipApply(rows)
+    ST.tipKey = key
+    ST.tipRetry = nil
+end
+ST.ShopTipFrame = ShopTipFrame  -- 供块外每帧驱动（ST.OnFrame 里）
+ST.ShopTipDelete = ShopTipDelete  -- 供块外拆面板时清提示框（ST.DestroyAll 里）
+end  -- ShopTip 作用域结束：常量 / 函数不再占用主块局部变量
+
+--  功能方块注册表
+F.FuncBlocks = F.FuncBlocks or {}
+local FB = F.FuncBlocks
+FB.byName = FB.byName or {}
+FB.order = FB.order or {}
+function FB.Register(spec)
+    if type(spec) ~= "table" then return nil, "spec must be a table" end
+    local block = U.String(spec.block or spec.name)
+    if block == nil then return nil, "missing block name" end
+    local kind = U.String(spec.kind) or "crafting_table"
+    if kind ~= "crafting_table" and kind ~= "furnace" and kind ~= "chest" then
+        return nil, "unknown functional block kind: " .. tostring(kind)
+    end
+    if FB.byName[block] ~= nil then FB.Remove(block) end
+    local def = {
+        block = block,
+        kind = kind,
+        label = U.String(spec.label) or block,
+        grid = U.Int(spec.grid, kind == "crafting_table" and 3 or 1, 1, 3),
+    }
+    FB.byName[block] = def
+    FB.order[#FB.order + 1] = def
+    return def
+end
+function FB.Remove(block)
+    if FB.byName[block] == nil then return false end
+    FB.byName[block] = nil
+    for i = #FB.order, 1, -1 do
+        if FB.order[i].block == block then table.remove(FB.order, i) end
+    end
+    return true
+end
+function FB.Get(block)
+    return FB.byName[block]
+end
+function FB.List()
+    return FB.order
+end
+-- 默认功能方块：工作台、熔炉
+FB.Register({ block = "crafting_table", kind = "crafting_table", grid = 3, label = "工作台" })
+FB.Register({ block = "furnace", kind = "furnace", label = "熔炉" })
+FB.Register({ block = "furnace_lit", kind = "furnace", label = "熔炉" })
+-- 普通箱子：单格 27 格存储，不做相邻大箱子合并
+FB.Register({ block = "chest", kind = "chest", label = "箱子" })
+--  列表 / 当前配方
+function ST.List()  -- 列表 / 当前配方
+    if ST.kind == "furnace" then
+        return (Smelt ~= nil) and Smelt.recipes or {}
+    end
+    return (Craft ~= nil) and Craft.ListFitting(ST.gridSize or 3) or {}
+end
+local function SelectedRecipe()
+    local list = ST.List()
+    local recipe = list[ST.selected]
+    if recipe == nil then recipe = list[1] end
+    return recipe
+end
+ST.SelectedRecipe = SelectedRecipe
+local function RowsPerPage()
+    return (ST.kind == "furnace") and 5 or 7
+end
+--  熔炉状态
+local function KeyOf(col, row)  -- 熔炉状态
+    return tostring(col) .. ":" .. tostring(row)
+end
+function ST.FurnaceState(create)
+    if ST.cell == nil then return nil end
+    if type(data) ~= "table" then return nil end
+    data.mcfFurnace = data.mcfFurnace or {}
+    local key = KeyOf(ST.cell.col, ST.cell.row)
+    local state = data.mcfFurnace[key]
+    if type(state) ~= "table" then
+        if create ~= true then return nil end
+        state = {
+            col = ST.cell.col,
+            row = ST.cell.row,
+            burn = 0,
+            burnMax = 0,
+            cook = 0,
+            lit = false,
+        }
+        data.mcfFurnace[key] = state
+    end
+    return state
+end
+local function StackCount(stack)
+    if type(stack) ~= "table" then return 0 end
+    if type(stack.item) ~= "string" then return 0 end
+    return math.max(0, math.floor(tonumber(stack.count) or 0))
+end
+local function StackText(stack)
+    if type(stack) ~= "table" or type(stack.item) ~= "string" or StackCount(stack) <= 0 then
+        return LangPick("空", "empty")
+    end
+    return string.format("%s x%d", B.ItemLabel(stack.item), StackCount(stack))
+end
+local function AddStack(state, field, item, count, maxStack)
+    if type(state) ~= "table" or type(item) ~= "string" then return false end
+    count = math.floor(tonumber(count) or 0)
+    if count <= 0 then return false end
+    local stack = state[field]
+    if type(stack) == "table" and stack.item == item then
+        local room = maxStack - StackCount(stack)
+        local add = math.min(room, count)
+        if add <= 0 then return false end
+        stack.count = StackCount(stack) + add
+        return true
+    end
+    if stack ~= nil then return false end
+    state[field] = { item = item, count = math.min(count, maxStack) }
+    return true
+end
+-- 点燃 / 熄灭时换方块外观
+local function ApplyLit(state, lit)
+    if type(state) ~= "table" or state.col == nil then return end
+    if (state.lit == true) == lit then return end
+    state.lit = lit
+    local current = B.BlockAt(state.col, state.row)
+    if current ~= "furnace" and current ~= "furnace_lit" then return end
+    local want = lit and "furnace_lit" or "furnace"
+    if current ~= want then
+        B.SetBlockSync(state.col, state.row, want)
+    end
+end
+-- 把炉子里的东西吐到世界里（方块被挖掉时）
+local function DropFurnaceContents(key, state)
+    local x, y = B.WorldFromCell(state.col, state.row)
+    if x == nil then return end
+    local stamp = nil
+    if type(state.brokenSeed) == "string" and state.brokenSeed ~= "" then
+        stamp = "act_" .. state.brokenSeed
+    else
+        data.mcfContainerDropSequence = (data.mcfContainerDropSequence or 0) + 1
+        stamp = tostring(data.mcfContainerDropSequence)
+    end
+    local fields = { "input", "fuel", "output" }
+    for i = 1, #fields do
+        local stack = state[fields[i]]
+        if type(stack) == "table" and type(stack.item) == "string" and StackCount(stack) > 0 then
+            local dropKey = "furnace:" .. tostring(key) .. ":" .. stamp .. ":" .. fields[i]
+            B.DropItem(stack.item, StackCount(stack), x, y, dropKey)
+        end
+    end
+end
+-- 熔炉被共同挖掘事件确认拆掉：给炉子状态盖一个各端一致的批次戳。
+--   ValidateFurnaces 是各端自己轮询的（最晚 50 帧后才发现方块没了），
+--   那时已经没有报文上下文；靠这里在 MCF_BlockAction 事件里先盖好章，
+--   轮询吐物时 DropFurnaceContents 取用的是同一个 brokenSeed。
+function ST.StampFurnaceBroken(col, row, seed)  -- 熔炉被共同挖掘事件确认拆掉：给炉子状态盖一个各端一致的批次戳。
+    col, row = tonumber(col), tonumber(row)
+    if col == nil or row == nil or type(data) ~= "table" then return false end
+    if type(seed) ~= "string" or seed == "" then return false end
+    data.mcfFurnace = data.mcfFurnace or {}
+    local key = KeyOf(col, row)
+    local state = data.mcfFurnace[key]
+    if type(state) ~= "table" or state.col == nil then return false end
+    state.brokenSeed = seed
+    return true
+end
+-- 方块被拆：清掉状态并吐东西
+local function ValidateFurnaces()
+    if type(data) ~= "table" or type(data.mcfFurnace) ~= "table" then return end
+    for key, state in MCF_SortedPairs(data.mcfFurnace) do
+        if type(state) == "table" and state.col ~= nil then
+            local current = B.RawBlockAt(state.col, state.row)  -- 框架未就绪时保留共同容器内容
+            if current ~= nil and current ~= "furnace" and current ~= "furnace_lit" then
+                DropFurnaceContents(key, state)
+                data.mcfFurnace[key] = nil
+                if ST.cell ~= nil and KeyOf(ST.cell.col, ST.cell.row) == key then
+                    ST.Close()
+                end
+            end
+        end
+    end
+end
+--  箱子容量常量：必须定义在 SeedChestAt / EnsureChestSeeded 之前。
+--  这两个函数在文件靠前的位置就用到 CHEST_SLOTS，而 Lua 的 local 是"声明点之后
+--  才可见"，原来写在下面（Refresh 之前）时这里是 nil —— 表现就是
+--    · ST.SeedChestAt：比较 index <= CHEST_SLOTS 报 attempt to compare number with nil
+--      （饥饿游戏的箱子一个都灌不进去 → 开出来全是空箱）；
+--    · ST.EnsureChestSeeded -> ChestItemCount：'for' limit must be a number，
+--      而它被 ST.Update 每帧调用，于是控制台一直刷 "station update failed"。
+local CHEST_COLS = 9
+local CHEST_ROWS = 3
+local CHEST_SLOTS = CHEST_COLS * CHEST_ROWS
+--  灌箱子（饥饿游戏）：直接给任意格子的箱子写内容，不依赖面板是否打开。
+--    slots = { { slot = 1..CHEST_SLOTS, item = "...", count = n }, ... }
+--  返回写进去的格子数。
+--  与 ST.ChestSetSlot 的区别：那个用的是 ST.cell（当前打开的箱子），
+--  开局阶段根本没有打开的箱子，所以必须能显式指定 col/row。
+function ST.SeedChestAt(col, row, slots)
+    col, row = tonumber(col), tonumber(row)
+    if col == nil or row == nil or type(slots) ~= "table" then return false, 0 end
+    if type(data) ~= "table" then return false, 0 end
+    col, row = math.floor(col), math.floor(row)
+    data.mcfChests = data.mcfChests or {}
+    local key = KeyOf(col, row)
+    local chest = data.mcfChests[key]
+    if type(chest) ~= "table" then
+        chest = { col = col, row = row }
+        data.mcfChests[key] = chest
+    end
+    chest.col, chest.row = col, row
+    -- 灌箱是整箱替换而非追加：每次使用全新的槽位表，旧箱/上次生成结果不得残留。
+    chest.slots = {}
+    --  同时把“这一箱本来该有什么”存一份：开箱时如果主表被数据恢复 / 重连
+    --  覆盖成空箱，可以据此原地补回来（ST.EnsureChestSeeded）。
+    data.mcfChestSeeds = data.mcfChestSeeds or {}
+    local seeds = {}
+    local filled = 0
+    for i = 1, #slots do
+        local entry = slots[i]
+        if type(entry) == "table" then
+            local index = math.floor(tonumber(entry.slot or entry[1]) or 0)
+            local item = entry.item or entry[2]
+            local count = math.floor(tonumber(entry.count or entry[3]) or 0)
+            if index >= 1 and index <= CHEST_SLOTS
+                and type(item) == "string" and item ~= "" and count > 0 then
+                chest.slots[index] = { item = item, count = count }
+                seeds[#seeds + 1] = { slot = index, item = item, count = count }
+                filled = filled + 1
+                -- 面板如果恰好开在这个箱子上，顺手刷新一次
+                if ST.cell ~= nil and ST.kind == "chest"
+                    and ST.cell.col == col and ST.cell.row == row
+                    and type(ST.Refresh) == "function" then
+                    MCF_Invoke(ST.Refresh)
+                end
+            end
+        end
+    end
+    -- 即使本次是空箱也覆盖旧种子，避免以后开箱自愈时把旧物品补回来。
+    data.mcfChestSeeds[key] = seeds
+    STLog("seed-chest col=" .. tostring(col) .. " row=" .. tostring(row)
+        .. " filled=" .. tostring(filled))
+    --  诊断：同一批内容被灌进多个不同坐标，说明上游生成的索引撞车了
+    --  （饥饿游戏曾经整局所有箱子一模一样）。只告警，不改任何数据。
+    local parts = {}
+    for s = 1, #seeds do
+        parts[#parts + 1] = tostring(seeds[s].slot) .. ":" .. tostring(seeds[s].item)
+            .. ":" .. tostring(seeds[s].count)
+    end
+    local sig = tostring(filled) .. "|" .. table.concat(parts, ",")
+    ST.seenSeedsBySig = ST.seenSeedsBySig or {}
+    local firstKey = ST.seenSeedsBySig[sig]
+    if firstKey ~= nil and firstKey ~= key then
+        STLog("WARN duplicate chest payload: " .. tostring(firstKey)
+            .. " and " .. tostring(key) .. " are identical (" .. tostring(filled) .. " slots)")
+    elseif firstKey == nil then
+        ST.seenSeedsBySig[sig] = key
+    end
+    return true, filled
+end
+--  开箱前自愈：主表没有内容时，从种子表恢复。
+--  返回 true = 本次真的补写了内容。
+local function ChestItemCount(chest)  -- 非空格子数
+    if type(chest) ~= "table" or type(chest.slots) ~= "table" then return 0 end
+    local n = 0
+    for index = 1, CHEST_SLOTS do
+        local stack = chest.slots[index]
+        if type(stack) == "table" and type(stack.item) == "string"
+            and StackCount(stack) > 0 then
+            n = n + 1
+        end
+    end
+    return n
+end
+function ST.EnsureChestSeeded(col, row)
+    col, row = tonumber(col), tonumber(row)
+    if col == nil or row == nil or type(data) ~= "table" then return false end
+    col, row = math.floor(col), math.floor(row)
+    local key = KeyOf(col, row)
+--  种子只保“第一次打开”：打开过就不再保留，否则玩家把箱子拿空后
+--  第二次打开会被重新填满（无限刷物品）。
+    local seeds = type(data.mcfChestSeeds) == "table" and data.mcfChestSeeds[key] or nil
+    if type(data.mcfChestSeeds) == "table" and seeds ~= nil then
+        data.mcfChestSeeds[key] = nil
+    end
+    data.mcfChests = data.mcfChests or {}
+    local chest = data.mcfChests[key]
+    if ChestItemCount(chest) > 0 then return false end
+    if type(seeds) ~= "table" or #seeds == 0 then return false end
+    local target = chest
+    if type(target) ~= "table" then
+        target = { col = col, row = row, slots = {} }
+        data.mcfChests[key] = target
+    end
+    target.col, target.row = col, row
+    target.slots = {}  -- 自愈同样整箱恢复，不继承恢复前的任何槽位
+    for i = 1, #seeds do
+        local entry = seeds[i]
+        if type(entry) == "table" and type(entry.item) == "string" then
+            target.slots[entry.slot] = { item = entry.item, count = entry.count }
+        end
+    end
+    STLog("lazy-seed col=" .. tostring(col) .. " row=" .. tostring(row)
+        .. " filled=" .. tostring(#seeds))
+    return true
+end
+-- 箱子数据自愈：方块没了（跨局残留 / 被其他途径移除）就丢掉数据。
+local function ValidateChests()
+    if type(data) ~= "table" or type(data.mcfChests) ~= "table" then return end
+    for key, chest in MCF_SortedPairs(data.mcfChests) do
+        if type(chest) == "table" and chest.col ~= nil then
+            local name = nil
+            if type(B.RawBlockAt) == "function" then
+                name = B.RawBlockAt(chest.col, chest.row)
+            else
+                name = B.BlockAt(chest.col, chest.row)
+            end
+            if name ~= nil and name ~= "chest" then
+                data.mcfChests[key] = nil
+                if type(data.mcfChestSeeds) == "table" then data.mcfChestSeeds[key] = nil end
+                if ST.kind == "chest" and ST.cell ~= nil
+                    and KeyOf(ST.cell.col, ST.cell.row) == key then
+                    ST.Close()
+                end
+            end
+        end
+    end
+end
+-- 物理帧：推进所有炉子
+function ST.TickFurnaces(frame)
+    if type(data) ~= "table" or type(data.mcfFurnace) ~= "table" then return end
+    local cookFrames = math.max(1, math.floor((tonumber(Config.SmeltSeconds) or 8) * 25))
+    local fuels = Config.Fuels or {}
+    local maxOutput = tonumber(Config.FurnaceMaxOutput) or 64
+    for _, state in MCF_SortedPairs(data.mcfFurnace) do
+        if type(state) == "table" then
+            if not U.IsFinite(state.burn) then state.burn = 0 end
+            if state.burn > 0 then state.burn = state.burn - 1 end
+-- 当前原料能烧出什么
+            local recipe = nil
+            if type(state.input) == "table" and StackCount(state.input) > 0 then
+                local list = Smelt.FindByInput(state.input.item)
+                recipe = list[1]
+            end
+-- 没火 + 有原料 + 有燃料 -> 点一次火
+            if state.burn <= 0 and recipe ~= nil and type(state.fuel) == "table"
+                and StackCount(state.fuel) > 0 then
+                local seconds = tonumber(fuels[state.fuel.item]) or 0
+                if seconds > 0 then
+                    state.fuel.count = StackCount(state.fuel) - 1
+                    if StackCount(state.fuel) <= 0 then
+-- 岩浆桶烧完返还空桶（原版行为）：留在燃料槽，别塞产物槽免得堵住
+                        if state.fuel.item == "lava_bucket" then
+                            state.fuel = { item = "bucket", count = 1 }
+                        else
+                            state.fuel = nil
+                        end
+                    end
+                    state.burnMax = math.max(1, math.floor(seconds * 25))
+                    state.burn = state.burnMax
+                    STTickLog("tick ignite cell=" .. tostring(state.col) .. ":" .. tostring(state.row) .. " fuelLeft=" .. tostring(state.fuel and (state.fuel.item .. "x" .. StackCount(state.fuel)) or "0") .. " burnMax=" .. tostring(state.burnMax))
+                end
+            end
+-- 烧炼进度
+            if state.burn > 0 and recipe ~= nil
+                and StackCount(state.input) >= recipe.input.count then
+                state.cook = (state.cook or 0) + 1
+                if state.cook >= cookFrames then
+                    local outItem = recipe.output.item
+                    local outCount = recipe.output.count
+                    local output = state.output
+                    local room = maxOutput
+                    if type(output) == "table" and output.item == outItem then
+                        room = maxOutput - StackCount(output)
+                    elseif output ~= nil then
+                        room = 0
+                    end
+                    if room >= outCount then
+                        AddStack(state, "output", outItem, outCount, maxOutput)
+                        state.input.count = StackCount(state.input) - recipe.input.count
+                        if StackCount(state.input) <= 0 then state.input = nil end
+                        state.cook = 0
+                        STTickLog("tick cook-done cell=" .. tostring(state.col) .. ":" .. tostring(state.row) .. " out=" .. outItem .. "x" .. tostring(outCount) .. " inputLeft=" .. tostring(state.input and (state.input.item .. "x" .. StackCount(state.input)) or "0"))
+                    end
+                end
+            else
+                state.cook = 0
+            end
+            ApplyLit(state, state.burn > 0)
+        end
+    end
+    if frame % 50 == 0 then
+        ValidateFurnaces()
+    end
+end
+--  界面刷新
+--  熔炉 / 工作台的格子坐标（单位：原版 GUI 像素，176x166）
+--  都是拿贴图实测出来的，和 MC 容器贴图里的凹槽一一对应。
+-- 熔炉：原料槽 / 燃料槽 / 产物槽 + 玩家物品栏
+local FURNACE_SLOTS = {
+    input = { x = 56, y = 17 },
+    fuel = { x = 56, y = 53 },
+    output = { x = 112, y = 31 },  -- 24x24，图标居中
+}
+-- 工作台：3x3 + 结果槽
+local BENCH_CELLS = {
+    { x = 30, y = 17 }, { x = 48, y = 17 }, { x = 66, y = 17 },
+    { x = 30, y = 35 }, { x = 48, y = 35 }, { x = 66, y = 35 },
+    { x = 30, y = 53 }, { x = 48, y = 53 }, { x = 66, y = 53 },
+}
+local BENCH_RESULT = { x = 120, y = 31 }
+-- 玩家物品栏（两张贴图位置一样）
+local INV_COLS, INV_ROWS = 9, 3
+local INV_ORIGIN = { x = 8, y = 84 }
+local HOTBAR_ORIGIN = { x = 8, y = 142 }
+local SLOT_STEP = 18
+-- 空槽位用透明精灵，绝不能用 MCF_GRID_TEX（那是 8x8 纯白，会画成白方块）
+local EMPTY_SPRITE = "MCFP_EMPTY"
+local ARROW_BAR = "MCFF_SMELT_ARROW_BAR"
+local FLAME_BAR = "MCFF_SMELT_FLAME_BAR"
+-- 和上面切帧的 FRAMES 保持一致
+local BAR_FRAMES = 16
+-- MC 容器贴图里的槽位坐标（原版像素）
+local ARROW_POS = { x = 79, y = 34, w = 24, h = 16 }
+local FLAME_POS = { x = 56, y = 36, w = 14, h = 14 }
+-- 进度 0..1 -> 帧号 0..16 -> 精灵名
+local function BarSprite(prefix, frac)
+    if frac == nil or frac ~= frac then frac = 0 end
+    if frac < 0 then frac = 0 end
+    if frac > 1 then frac = 1 end
+    local n = math.floor(frac * BAR_FRAMES + 0.5)
+    if n < 0 then n = 0 end
+    if n > BAR_FRAMES then n = BAR_FRAMES end
+    return string.format("%s_%02d", prefix, n)
+end
+ST.BarSprite = BarSprite
+local function IconName(slot)
+    return ICON_PREFIX .. tostring(slot)
+end
+local function CountName(slot)
+    return IconName(slot) .. "_N"
+end
+-- 配方预览：每个格子里的材料（tag 取第一个物品的图标）
+local function CellIngredient(recipe, row, col)
+    if recipe == nil or type(recipe.cells) ~= "table" then return nil end
+    local line = recipe.cells[row]
+    if type(line) ~= "table" then return nil end
+    return line[col]
+end
+local function IngredientIcon(ing)
+    if type(ing) ~= "table" then return nil end
+    if ing.tag ~= nil then
+        local items = U.TagItems(ing.tag)
+        if items ~= nil and items[1] ~= nil then return B.ItemIcon(items[1]) end
+        return nil
+    end
+    return B.ItemIcon(ing.item)
+end
+local function IngredientLabel(ing, count)
+    if type(ing) ~= "table" then return "?" end
+    if ing.tag ~= nil then
+        return string.format("%s x%d", U.TagLabel(ing.tag), count or ing.count or 1)
+    end
+    return string.format("%s x%d", B.ItemLabel(ing.item), count or ing.count or 1)
+end
+local function CraftRowText(recipe)
+    local parts = {}
+    for i = 1, #recipe.ingredients do
+        local ing = recipe.ingredients[i]
+        parts[#parts + 1] = IngredientLabel(ing, ing.count)
+    end
+    local text = string.format("%s x%d  <-  %s",
+        B.ItemLabel(recipe.output.item), recipe.output.count,
+        table.concat(parts, " + "))
+    return Truncate(text, 78)
+end
+local function SmeltRowText(recipe)
+    local text = string.format("%s x%d  <-  %s x%d",
+        B.ItemLabel(recipe.output.item), recipe.output.count,
+        B.ItemLabel(recipe.input.item), recipe.input.count)
+    return Truncate(text, 78)
+end
+local function CraftCan(recipe)
+    if recipe == nil or Craft == nil then return false end
+    return Craft.CanMake(recipe.id) == true
+end
+local function CraftStatusText()
+    local recipe = SelectedRecipe()
+    if recipe == nil then
+        return LangPick("没有可用配方", "No recipe available"), COL_NO
+    end
+    if CraftCan(recipe) then
+        return (LangPick("材料齐全，可以合成 ", "Materials ready, can craft ")
+            .. B.ItemLabel(recipe.output.item)), COL_OK
+    end
+    return (LangPick("材料不足：", "Missing: ")
+        .. IngredientLabel(recipe.ingredients[1])), COL_BAD
+end
+local function SetCount(iconName, slot, count)
+    local text = ""
+    count = math.floor(tonumber(count) or 0)
+    if count > 1 then text = tostring(count) end
+    SetText(iconName, CountName(slot), text)
+end
+--  箱子（普通箱子：单格 27 格，不做相邻大箱子合并）
+--  CHEST_COLS / CHEST_ROWS / CHEST_SLOTS 在文件前段（SeedChestAt 之前）已声明，
+--  这里不能再 local 一次，否则会遮蔽成新的 nil。
+local CHEST_ORIGIN = { x = 8, y = 18 }
+local CHEST_ICON = "MCFF_CHEST_SLOT_"
+local CHEST_COUNT = "MCFF_CHEST_CNT_"
+local function ChestIconName(index) return CHEST_ICON .. tostring(index) end
+local function ChestCountName(index) return CHEST_COUNT .. tostring(index) end
+--  文字 / 底板父节点选择：熔炉 / 箱子 / 商店的标题和状态行必须挂在面板贴图
+--  下面，工作台（旧合成列表）挂在右侧列表底板上；挂在 HUD 根节点的纯文本
+--  会被底板整块盖住（"提示看不见"的根因）。
+local function StatusParent()
+    if ST.kind == "crafting" then return LIST_BG end
+    return PANEL
+end
+--  商店货币是等级（Lv）。data 表按脚本隔离，本模块读不到 _MCF 的等级，
+--  等级由 _MCF 的 shop.lua 在打开 / 变化时经 mcf_functions_shop_wallet 推进来。
+local function ShopWallet(pid)
+    local level = ST.shopLevel
+    if level == nil then level = 1 end
+    return math.max(0, math.floor(tonumber(level) or 1))
+end
+--  接收 _MCF 推来的最新等级（变了才刷新面板）
+function ST.SetShopLevel(level)
+    level = math.max(0, math.floor(tonumber(level) or 1))
+    if ST.shopLevel == level then return true end
+    ST.shopLevel = level
+    if ST.visible == true and ST.kind == "shop" then ST.Refresh() end
+    return true
+end
+function ST.Refresh()
+    if not ST.built then return false end
+    if not Exists() then
+--  控件被引擎单方面清掉了（换局 / 切场景，没走我们的 Destroy）：缓存一律作废
+        ResetSetterCache()
+        return false
+    end
+    local list = ST.List()
+    local rows = RowsPerPage()
+    local pages = math.max(1, math.ceil(#list / rows))
+    if ST.page > pages then ST.page = pages end
+    if ST.page < 1 then ST.page = 1 end
+    local startIndex = (ST.page - 1) * rows
+    local recipe = SelectedRecipe()
+    WithScreen(function()
+        if ST.kind == "shop" then
+-- 商店：和箱子完全同款的格子，内容来自 ST.shopItems（虚拟，不碰 data.mcfChests）。
+--   每格只画图标 + 右下角数量，和普通物品一样；价钱 / 等级要求由
+--   ShopTipFrame 的悬停提示框和物品简介里的绿色一行负责，这里不再写文字。
+            local items = ST.shopItems or {}
+            for index = 1, CHEST_SLOTS do
+                local sku = items[index]
+                local count = 0
+                local sprite = EMPTY_SPRITE
+                if type(sku) == "table" then
+                    count = math.max(0, math.floor(tonumber(sku.count) or 1))
+                    local item = tostring(sku.item or "")
+                    if item ~= "" then sprite = B.ItemIcon(item) end
+                end
+                SetSprite("", ChestIconName(index), sprite)
+                SetColour("", ChestIconName(index), COL_WHITE)
+                local text = ""
+                if count > 1 then text = tostring(count) end
+                SetText(ChestIconName(index), ChestCountName(index), text)
+            end
+--  状态行只留"购买反馈"：物品的价钱 / 等级要求已经挪到物品简介和悬停提示框里了，
+--  那句「等级 %d · 点击箱子里的物品购买」按需求去掉，不再占一行。
+            if ST.status ~= "" and ST.statusUntil ~= nil
+                and (ST.frame or 0) > ST.statusUntil then
+                ST.status = ""
+            end
+            if ST.status ~= "" then
+                SetText(StatusParent(), STATUS, ST.status)
+                SetColour(StatusParent(), STATUS, ST.statusColour or COL_DARK)
+            else
+                SetText(StatusParent(), STATUS, "")
+            end
+            ST.RefreshInventory()
+        elseif ST.kind == "chest" then
+            local chest = ST.ChestState(false)
+            for index = 1, CHEST_SLOTS do
+                local stack = chest and chest.slots and chest.slots[index] or nil
+                local count = StackCount(stack)
+                local sprite = EMPTY_SPRITE
+                if count > 0 then sprite = B.ItemIcon(stack.item) end
+                SetSprite("", ChestIconName(index), sprite)
+                local text = ""
+                if count > 1 then text = tostring(count) end
+                SetText(ChestIconName(index), ChestCountName(index), text)
+            end
+            local hint = LangPick(
+                "左键拿起 / 放下，右键拿一半 / 放 1 个；Shift+左键整组转移",
+                "L-click pick/place, R-click half/one; Shift+L-click quick-move")
+            SetText(StatusParent(), STATUS, ST.status ~= "" and ST.status or hint)
+            SetColour(StatusParent(), STATUS, COL_DARK)
+            ST.RefreshInventory()
+        elseif ST.kind == "furnace" then
+            local state = ST.FurnaceState(false)
+            local input = state and state.input or nil
+            local fuel = state and state.fuel or nil
+            local output = state and state.output or nil
+            SetSprite("", IconName("input"), input and B.ItemIcon(input.item) or EMPTY_SPRITE)
+            SetCount(IconName("input"), "input", StackCount(input))
+            SetSprite("", IconName("fuel"), fuel and B.ItemIcon(fuel.item) or EMPTY_SPRITE)
+            SetCount(IconName("fuel"), "fuel", StackCount(fuel))
+            SetSprite("", IconName("output"), output and B.ItemIcon(output.item) or EMPTY_SPRITE)
+            SetCount(IconName("output"), "output", StackCount(output))
+-- 进度条（箭头 = 熔炼进度，火焰 = 燃料剩余）
+            local cookFrames0 = math.max(1, math.floor((tonumber(Config.SmeltSeconds) or 8) * 25))
+            local cookFrac = 0
+            if state ~= nil then
+                cookFrac = (tonumber(state.cook) or 0) / cookFrames0
+            end
+            if cookFrac < 0 then cookFrac = 0 end
+            if cookFrac > 1 then cookFrac = 1 end
+            local burnFrac = 0
+            if state ~= nil and (tonumber(state.burnMax) or 0) > 0 then
+                burnFrac = (tonumber(state.burn) or 0) / state.burnMax
+            end
+            if burnFrac < 0 then burnFrac = 0 end
+            if burnFrac > 1 then burnFrac = 1 end
+            SetSprite("", ARROW_BAR, ST.BarSprite("MCFF_ARROW", cookFrac))
+            SetSprite("", FLAME_BAR, ST.BarSprite("MCFF_FLAME", burnFrac))
+-- 进度只用一行小字，不再画整块说明文字（原版也没有）
+            local cookFrames = math.max(1, math.floor((tonumber(Config.SmeltSeconds) or 8) * 25))
+            local cook = 0
+            if state ~= nil then
+                cook = math.floor((tonumber(state.cook) or 0) / cookFrames * 100)
+            end
+            if cook < 0 then cook = 0 end
+            if cook > 100 then cook = 100 end
+            local burning = (state ~= nil and (tonumber(state.burn) or 0) > 0)
+            local hint = ""
+            if state == nil then
+                hint = ""
+            elseif input == nil and fuel == nil then
+                hint = "把矿石放进上面的格子，燃料放进下面的格子"
+            elseif not burning and fuel == nil then
+                hint = "还要加点燃料"
+            elseif cook > 0 then
+                hint = string.format("熔炼中 %d%%", cook)
+            elseif output ~= nil then
+                hint = "点产物格取走"
+            end
+            SetText(StatusParent(), STATUS, ST.status ~= "" and ST.status or hint)
+            SetColour(StatusParent(), STATUS, COL_DARK)
+-- 玩家物品栏
+            ST.RefreshInventory()
+        else
+-- 3x3（或 2x2）预览
+            for row = 1, 3 do
+                for col = 1, 3 do
+                    local slot = (row - 1) * 3 + col
+                    local ing = nil
+                    if recipe ~= nil and (ST.gridSize >= 3 or (row <= 2 and col <= 2)) then
+                        ing = CellIngredient(recipe, row, col)
+                    end
+                    SetSprite("", IconName(slot),
+                        ing and IngredientIcon(ing) or EMPTY_SPRITE)
+                    SetCount(IconName(slot), slot, 0)
+                end
+            end
+            SetSprite("", IconName("result"),
+                recipe and B.ItemIcon(recipe.output.item) or EMPTY_SPRITE)
+            SetCount(IconName("result"), "result", recipe and recipe.output.count or 0)
+            local text, colour = CraftStatusText()
+            SetText(StatusParent(), STATUS, text)
+            SetColour(StatusParent(), STATUS, colour)
+            SetColour("", CRAFT_BTN, CraftCan(recipe) and COL_OK or COL_NO)
+            if recipe ~= nil then
+                local pageFmt = LangPick("第 %d/%d 页 · %s", "page %d/%d · %s")
+                SetText("", PAGE_INFO, string.format(pageFmt, ST.page, pages,
+                    recipe.grid <= 2 and "2x2" or "3x3"))
+            end
+        end
+-- 行高亮：选中项绿色
+        for i = 1, rows do
+            local name = ROW_PREFIX .. tostring(i)
+            local index = startIndex + i
+            if index == ST.selected then
+                SetColour("", name, COL_OK)
+            else
+                SetColour("", name, COL_TEXT)
+            end
+        end
+    end)
+    return true
+end
+--  玩家物品栏（熔炉容器贴图自带 27+9 格）
+--  格子数据归 _MCF_players（和背包共用同一份），这里只负责：
+--    · 把每格的图标/数量画出来；
+--    · 点击时问玩家模块"这一格现在是什么"，再决定拿去熔炉还是放回背包。
+local INV_ICON = "MCFF_INV_SLOT_"
+local INV_COUNT = "MCFF_INV_CNT_"
+local INV_TOTAL = INV_COLS * (INV_ROWS + 1)
+function ST.SetBar(name, fullW, fullH, frac)
+    if not Exists() then return end
+    if frac == nil or frac ~= frac then frac = 0 end
+    if frac < 0 then frac = 0 end
+    if frac > 1 then frac = 1 end
+    local w = math.floor(fullW * frac + 0.5)
+    if w <= 0 then
+        SetSize("", name, 0, 0)
+        return
+    end
+    SetSize("", name, w, fullH)
+end
+-- 物品栏槽号 -> 屏幕矩形（槽号沿用玩家模块的 1..36）
+local function InvSlotRect(slot)
+    local px, py
+    if slot >= 1 and slot <= INV_COLS * INV_ROWS then
+        local idx = slot - 1
+        px = INV_ORIGIN.x + (idx % INV_COLS) * SLOT_STEP
+        py = INV_ORIGIN.y + math.floor(idx / INV_COLS) * SLOT_STEP
+    else
+        local idx = slot - INV_COLS * INV_ROWS - 1
+        px = HOTBAR_ORIGIN.x + idx * SLOT_STEP
+        py = HOTBAR_ORIGIN.y
+    end
+    return X + px * 2, Y + py * 2, ICON, ICON
+end
+ST.InvSlotRect = InvSlotRect
+-- 鼠标落在哪个物品栏槽（1..36）
+function ST.InvSlotAt(mx, my)
+    for slot = 1, INV_TOTAL do
+        local x, y, w, h = InvSlotRect(slot)
+        if mx >= x and mx < x + w and my >= y and my < y + h then return slot end
+    end
+    return nil
+end
+-- 鼠标落在熔炉哪个格子上（"input"/"fuel"/"output"）
+function ST.FurnaceSlotAt(mx, my)
+    local names = { "input", "fuel", "output" }
+    for i = 1, #names do
+        local name = names[i]
+        local pos = FURNACE_SLOTS[name]
+        local ix, iy = X + pos.x * 2, Y + pos.y * 2
+        if name == "output" then
+            ix = ix + 8
+            iy = iy + 8
+        end
+        if mx >= ix and mx < ix + ICON and my >= iy and my < iy + ICON then
+            return name
+        end
+    end
+    return nil
+end
+function ST.ChestState(create)
+    if ST.cell == nil or type(data) ~= "table" then return nil end
+    data.mcfChests = data.mcfChests or {}
+    local key = KeyOf(ST.cell.col, ST.cell.row)
+    local chest = data.mcfChests[key]
+    if type(chest) ~= "table" then
+        if create ~= true then return nil end
+        chest = { col = ST.cell.col, row = ST.cell.row, slots = {} }
+        data.mcfChests[key] = chest
+    end
+    chest.slots = chest.slots or {}
+    return chest
+end
+local function ChestRect(index)
+    local idx = math.floor(tonumber(index) or 0) - 1
+    if idx < 0 or idx >= CHEST_SLOTS then return nil end
+    local col = idx % CHEST_COLS
+    local row = math.floor(idx / CHEST_COLS)
+    local px = CHEST_ORIGIN.x + col * SLOT_STEP
+    local py = CHEST_ORIGIN.y + row * SLOT_STEP
+    return X + px * 2, Y + py * 2, ICON, ICON
+end
+ST.ChestSlotRect = ChestRect
+function ST.ChestSlotAt(mx, my)
+    for index = 1, CHEST_SLOTS do
+        local x, y, w, h = ChestRect(index)
+        if x ~= nil and mx >= x and mx < x + w and my >= y and my < y + h then
+            return index
+        end
+    end
+    return nil
+end
+-- 广播一格（col/row 显式传，拆箱子时界面可能已经关了）
+function ST.BroadcastChestSlot(col, row, index)
+    if type(SendScriptEvent) ~= "function" then return end
+    col, row, index = tonumber(col), tonumber(row), tonumber(index)
+    if col == nil or row == nil or index == nil then return end
+    local item, count = "", 0
+    if type(data) == "table" and type(data.mcfChests) == "table" then
+        local chest = data.mcfChests[KeyOf(col, row)]
+        local stack = type(chest) == "table" and type(chest.slots) == "table"
+            and chest.slots[index] or nil
+        if type(stack) == "table" and type(stack.item) == "string"
+            and StackCount(stack) > 0 then
+            item, count = stack.item, StackCount(stack)
+        end
+    end
+    local payload = table.concat({ tostring(col), tostring(row),
+        tostring(index), item, tostring(count) }, "|")
+    MCF_Invoke(SendScriptEvent, "MCF_ChestSet", string.format("%q", payload),
+        MCF_Target("_mcf_functions"), true)
+end
+-- 写一格并广播；item 为空 / count<=0 = 清空
+function ST.ChestSetSlot(index, item, count)
+    local chest = ST.ChestState(true)
+    if chest == nil then return false end
+    index = math.floor(tonumber(index) or 0)
+    if index < 1 or index > CHEST_SLOTS then return false end
+    count = math.floor(tonumber(count) or 0)
+    if type(item) ~= "string" or item == "" or count <= 0 then
+        chest.slots[index] = nil
+    else
+        chest.slots[index] = { item = item, count = count }
+    end
+    ST.BroadcastChestSlot(chest.col, chest.row, index)
+    return true
+end
+-- 接收端：幂等覆盖一格
+function ST.ApplyChestSlot(params)
+    if type(params) ~= "string" then return end
+    local colS, rowS, idxS, item, countS =
+        params:match("^([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)$")
+    local col, row, index = tonumber(colS), tonumber(rowS), tonumber(idxS)
+    if col == nil or row == nil or index == nil or type(data) ~= "table" then return end
+    col = math.floor(col)
+    row = math.floor(row)
+    index = math.floor(index)
+    if index < 1 or index > CHEST_SLOTS then return end
+    data.mcfChests = data.mcfChests or {}
+    local key = KeyOf(col, row)
+    local chest = data.mcfChests[key]
+    if type(chest) ~= "table" then
+        chest = { col = col, row = row, slots = {} }
+        data.mcfChests[key] = chest
+    end
+    chest.slots = chest.slots or {}
+    local count = math.floor(tonumber(countS) or 0)
+    if type(item) ~= "string" or item == "" or count <= 0 then
+        chest.slots[index] = nil
+    else
+        chest.slots[index] = { item = item, count = count }
+    end
+    if ST.cell ~= nil and ST.cell.col == col and ST.cell.row == row
+        and ST.kind == "chest" and type(ST.Refresh) == "function" then
+        MCF_Invoke(ST.Refresh)
+    end
+end
+-- 背包还能装多少个 item（空格按最大堆叠算）
+local function InventoryRoomFor(item)
+    local maxStack = B.MaxStackOf(item)
+    if maxStack == nil or maxStack <= 0 then maxStack = 64 end
+    local room = 0
+    for slot = 1, INV_TOTAL do
+        local entry = B.InventorySlot(slot)
+        if entry == nil then
+            room = room + maxStack
+        elseif entry.item == item and entry.count < maxStack then
+            room = room + (maxStack - entry.count)
+        end
+    end
+    return room
+end
+-- 箱子 -> 背包：点箱子格（右键只拿一半；左键整摞）
+function ST.ClickChestSlot(index, right)
+    return ST.TakeChestSlot(index, right)
+end
+-- 背包 -> 箱子：先找同种未满的格子，再找空格；一次只搬一格能装下的量
+function ST.ClickInventorySlotToChest(slot, right)
+    return ST.StoreChest(slot, right)
+end
+-- 方块被拆：把箱子里的东西全部丢到世界上，并清空数据
+function ST.OnChestBroken(col, row, seed)
+    col, row = tonumber(col), tonumber(row)
+    if col == nil or row == nil or type(data) ~= "table" then return 0 end
+    col, row = math.floor(col), math.floor(row)
+    data.mcfChests = data.mcfChests or {}
+    local key = KeyOf(col, row)
+    local chest = data.mcfChests[key]
+    if type(chest) ~= "table" then return 0 end
+    chest.slots = chest.slots or {}
+    local wx, wy = B.WorldFromCell(col, row)
+    local dropSequence = nil
+    if type(seed) == "string" and seed ~= "" then
+        dropSequence = "act_" .. seed
+    else
+        data.mcfContainerDropSequence = (data.mcfContainerDropSequence or 0) + 1
+        dropSequence = tostring(data.mcfContainerDropSequence)
+    end
+    local dropped = 0
+    for index = 1, CHEST_SLOTS do
+        local stack = chest.slots and chest.slots[index] or nil
+        local count = StackCount(stack)
+        if count > 0 and wx ~= nil and wy ~= nil then
+            local ok = B.DropItem(stack.item, count, wx, wy,
+                "chest_" .. tostring(col) .. "_" .. tostring(row) .. "_" .. tostring(dropSequence) .. "_" .. tostring(index))
+            if ok then dropped = dropped + count end
+        end
+        chest.slots[index] = nil
+        ST.BroadcastChestSlot(col, row, index)
+    end
+    data.mcfChests[key] = nil
+    if type(data.mcfChestSeeds) == "table" then data.mcfChestSeeds[key] = nil end
+    if ST.kind == "chest" and ST.cell ~= nil
+        and ST.cell.col == col and ST.cell.row == row then
+        ST.Close()
+    end
+    return dropped
+end
+function ST.BuildInventory()
+--  整片物品栏控件重建：值缓存作废
+    ResetSetterCache()
+-- 控件是全新的（空白），下一次刷新必须真画一遍，不能走"保留上一帧"的捷径
+    ST.invShown = nil
+    for slot = 1, INV_TOTAL do
+        local x, y, w, h = InvSlotRect(slot)
+        local icon = INV_ICON .. tostring(slot)
+        MCF_Invoke(AddSpriteControl, "", icon, EMPTY_SPRITE, ANCHOR_TL,
+            { x = w, y = h, z = 2 }, { x = x, y = y, z = 2 }, false)
+        MCF_Invoke(AddTextControl, icon, INV_COUNT .. tostring(slot), "",
+            ANCHOR_BR, { x = w - 3, y = h - 3, z = 3 }, false, "Normal")
+    end
+end
+function ST.DestroyInventory()
+    for slot = 1, INV_TOTAL do
+        local icon = INV_ICON .. tostring(slot)
+        DeleteOne(icon, INV_COUNT .. tostring(slot))
+        DeleteOne("", icon)
+    end
+end
+-- 从玩家模块读一格：{ item=, count= } 或 nil
+local function InvEntry(slot)
+    if type(B.InventorySlot) == "function" then
+        local ok, e = MCF_Invoke(B.InventorySlot, slot)
+        if ok and type(e) == "table" then return e end
+    end
+    return nil
+end
+function ST.RefreshInventory()
+--  ★ 一次跨模组调用拿整片背包（原来逐格问 36 次）。逐格读有个致命副作用：
+--    "格空"和"这一帧没读到"都返回 nil —— 购买结算那几帧玩家模块拿不到人时，
+--    36 格会在同一帧一起变空、15 帧后再恢复，看上去就是背包闪一下。
+--    现在：读不到（nil）就整片不动，保留上一帧画面；拿到表（哪怕是空表）才重画。
+    local map = nil
+    if type(B.InventorySlotMap) == "function" then
+        local ok, value = MCF_Invoke(B.InventorySlotMap)
+        if ok and type(value) == "table" then map = value end
+    end
+    if map == nil then
+        if ST.invShown == true then return end  -- 还没成功画过一次，才退回逐格读
+        for slot = 1, INV_TOTAL do
+            local entry = InvEntry(slot)
+            local sprite = EMPTY_SPRITE
+            local text = ""
+            if entry ~= nil then
+                sprite = B.ItemIcon(entry.item)
+                if entry.count > 1 then text = tostring(entry.count) end
+            end
+            local icon = INV_ICON .. tostring(slot)
+            SetSprite("", icon, sprite)
+            SetText(icon, INV_COUNT .. tostring(slot), text)
+        end
+        return
+    end
+    for slot = 1, INV_TOTAL do
+        local entry = map[slot]
+        local sprite = EMPTY_SPRITE
+        local text = ""
+        if entry ~= nil then
+            sprite = B.ItemIcon(entry.item)
+            if entry.count > 1 then text = tostring(entry.count) end
+        end
+        local icon = INV_ICON .. tostring(slot)
+        SetSprite("", icon, sprite)
+        SetText(icon, INV_COUNT .. tostring(slot), text)
+    end
+    ST.invShown = true
+end
+--  熔炉格子交互（和 MC 一样：点击格子拿放，不用按钮）
+--  三个格子的规则（尽量贴原版）：
+--    · 原料格：只能放"能烧的东西"（有熔炼配方）；
+--    · 燃料格：只能放燃料（Config.Fuels 里有秒数的）；
+--    · 产物格：只能往外拿，不能往里放。
+local FURNACE_MAX_INPUT = 64
+local FURNACE_MAX_FUEL = 64
+local FURNACE_MAX_OUTPUT = 64
+-- 前向声明：归还流程在文件后段实现，但这里的取物函数也要用它
+--  （背包满时把物品丢在脚下，而不是直接 B.Add 失败后凭空消失）
+local GiveToBagLater
+-- 前向声明：商店开面板 / 购买后清空容器手持（实现在光标工具函数之后）
+local ClearShopHand
+-- 前向声明：容器 -> 背包的原子搬运（先进包、再按实际进包数量扣容器格）
+local MoveContainerToBag
+-- 前向声明：取物护栏（几帧后对账，加货被回滚时把物品放回容器格）
+local QueueTakeGuard
+-- 某物品能不能当原料
+local function IsSmeltable(item)
+    if type(item) ~= "string" or item == "" then return false end
+    local list = Smelt.FindByInput(item)
+    return type(list) == "table" and #list > 0
+end
+-- 某物品能不能当燃料
+local function IsFuel(item)
+    if type(item) ~= "string" or item == "" then return false end
+    local fuels = Config.Fuels or {}
+    return (tonumber(fuels[item]) or 0) > 0
+end
+--  熔炉槽位同步（玩家手动放料/取料）
+function ST.BroadcastState(state)  -- 确定性逻辑推进，不进快照（否则各端互相覆盖会把进度算乱）。
+    if type(state) ~= "table" or state.col == nil or state.row == nil then return end
+    if type(SendScriptEvent) ~= "function" then return end
+    local function Pack(stack)
+        if type(stack) ~= "table" or type(stack.item) ~= "string"
+            or StackCount(stack) <= 0 then
+            return "", "0"
+        end
+        return stack.item, tostring(StackCount(stack))
+    end
+    local ii, ic = Pack(state.input)
+    local fi, fc = Pack(state.fuel)
+    local oi, oc = Pack(state.output)
+    local payload = table.concat({ tostring(state.col), tostring(state.row),
+        ii, ic, fi, fc, oi, oc }, "|")
+    MCF_Invoke(SendScriptEvent, "MCF_FurnaceSet", string.format("%q", payload),
+        MCF_Target("_mcf_functions"), true)
+end
+-- 接收端：应用一份槽位快照（幂等覆盖）；本机正开着这个炉子时刷新界面
+function ST.ApplySnapshot(params)
+    if type(params) ~= "string" then return end
+    local colS, rowS, ii, ic, fi, fc, oi, oc =
+        params:match("^([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)$")
+    local col, row = tonumber(colS), tonumber(rowS)
+    if col == nil or row == nil or type(data) ~= "table" then return end
+    col = math.floor(col)
+    row = math.floor(row)
+    data.mcfFurnace = data.mcfFurnace or {}
+    local key = KeyOf(col, row)
+    local state = data.mcfFurnace[key]
+    if type(state) ~= "table" then
+        state = { col = col, row = row, burn = 0, burnMax = 0, cook = 0, lit = false }
+        data.mcfFurnace[key] = state
+    end
+    local function Apply(field, item, count)
+        count = math.floor(tonumber(count) or 0)
+        if type(item) ~= "string" or item == "" or count <= 0 then
+            state[field] = nil
+        else
+            state[field] = { item = item, count = count }
+        end
+    end
+    Apply("input", ii, ic)
+    Apply("fuel", fi, fc)
+    Apply("output", oi, oc)
+    if ST.cell ~= nil and ST.cell.col == col and ST.cell.row == row
+        and type(ST.Refresh) == "function" then
+        MCF_Invoke(ST.Refresh)
+    end
+end
+-- 往熔炉某个格子放 count 个；返回实际放进去的数量
+function ST.FurnaceAdd(field, item, count)
+    local state = ST.FurnaceState(true)
+    if state == nil then return 0 end
+    count = math.floor(tonumber(count) or 0)
+    if count <= 0 then return 0 end
+    if field == "input" then
+        if not IsSmeltable(item) then return 0 end
+    elseif field == "fuel" then
+        if not IsFuel(item) then return 0 end
+    elseif field ~= "output" then
+        return 0
+    end
+    local maxStack = FURNACE_MAX_INPUT
+    if field == "fuel" then maxStack = FURNACE_MAX_FUEL end
+    if field == "output" then maxStack = FURNACE_MAX_OUTPUT end
+    local stack = state[field]
+    if type(stack) == "table" and stack.item == item then
+        local room = maxStack - StackCount(stack)
+        local add = math.min(room, count)
+        if add <= 0 then return 0 end
+        stack.count = StackCount(stack) + add
+        ST.BroadcastState(state)
+        return add
+    end
+    if stack ~= nil and StackCount(stack) > 0 then return 0 end
+    local add = math.min(maxStack, count)
+    state[field] = { item = item, count = add }
+    ST.BroadcastState(state)
+    return add
+end
+-- 从熔炉某个格子拿走 count 个；返回 (item, 实际拿出的数量)
+function ST.FurnaceTake(field, count)
+    local state = ST.FurnaceState(false)
+    if state == nil then return nil, 0 end
+    local stack = state[field]
+    local have = StackCount(stack)
+    if have <= 0 then return nil, 0 end
+    count = math.floor(tonumber(count) or have)
+    if count <= 0 or count > have then count = have end
+    local item = stack.item
+    local left = have - count
+    if left > 0 then
+        stack.count = left
+    else
+        state[field] = nil
+    end
+    ST.BroadcastState(state)
+    return item, count
+end
+-- 写熔炉某一格（光标交换 / 拖动共用）：调用方已经算好最终数量
+function ST.FurnaceSetSlot(field, item, count)
+    local state = ST.FurnaceState(true)
+    if type(state) ~= "table" then return false end
+    if field ~= "input" and field ~= "fuel" and field ~= "output" then return false end
+    count = math.floor(tonumber(count) or 0)
+    if type(item) ~= "string" or item == "" or count <= 0 then
+        state[field] = nil
+        ST.BroadcastState(state)
+        return true
+    end
+    if field == "output" then
+-- 产物格只出不进：允许“同物品、数量变少”（右键拿一半 / 全部拿走），
+--   但拒绝换物品或加数量 —— 否则右键拿一半时格子没扣，光标却多出一半。
+        local current = state.output
+        local currentCount = StackCount(current)
+        if type(current) ~= "table" or current.item ~= item
+            or count > currentCount then
+            return false
+        end
+        state.output = { item = item, count = count }
+        ST.BroadcastState(state)
+        return true
+    end
+    if field == "input" and not IsSmeltable(item) then return false end
+    if field == "fuel" and not IsFuel(item) then return false end
+    local maxStack = FURNACE_MAX_INPUT
+    if field == "fuel" then maxStack = FURNACE_MAX_FUEL end
+    if count > maxStack then count = maxStack end
+    state[field] = { item = item, count = count }
+    ST.BroadcastState(state)
+    return true
+end
+-- 产物格能装下多少（同种物品按上限叠）
+function ST.FurnaceOutputRoom(item)
+    local state = ST.FurnaceState(false)
+    if state == nil then return FURNACE_MAX_OUTPUT end
+    local stack = state.output
+    if type(stack) ~= "table" or StackCount(stack) <= 0 then
+        return FURNACE_MAX_OUTPUT
+    end
+    if stack.item ~= item then return 0 end
+    return FURNACE_MAX_OUTPUT - StackCount(stack)
+end
+--  熔炉点击（左键=整摞 / 右键=1 个）
+--  "背包 -> 炉子" 和 "炉子 -> 背包" 两个方向都要处理：
+--    · 点背包格：把东西搬进对应的炉子格（能不能放由 IsSmeltable / IsFuel 决定）；
+--    · 点产物格：产物搬回背包；
+--    · 点原料/燃料格：把东西退回背包。
+local function ShiftOrOne(count, right)  -- · 点原料/燃料格：把东西退回背包。
+    if right then return 1 end
+    return count
+end
+-- 背包某格 -> 熔炉某格
+--   rightOrCount：true = 只放 1 个，数字 = 放这么多，nil = 整摞
+local function MoveInvToFurnace(slot, field, rightOrCount)
+    local entry = B.InventorySlot(slot)
+    if entry == nil then return false end
+-- 目标格定了放哪种就只搬那种
+    local want = entry.count
+    if type(rightOrCount) == "number" then
+        want = math.max(1, math.floor(rightOrCount))
+    elseif rightOrCount == true then
+        want = 1
+    end
+    if want > entry.count then want = entry.count end
+    local moved = ST.FurnaceAdd(field, entry.item, want)
+    STLog("put slot=" .. tostring(slot) .. " " .. tostring(entry.item) .. "x" .. tostring(entry.count) .. " field=" .. tostring(field) .. " want=" .. tostring(want) .. " moved=" .. tostring(moved))
+    if moved <= 0 then
+        if field == "input" then
+            ST.status = StT("not_smeltable", B.ItemLabel(entry.item))
+        elseif field == "fuel" then
+            ST.status = StT("not_fuel", B.ItemLabel(entry.item))
+        end
+        return false
+    end
+    local left = entry.count - moved
+    local okSlot
+    if left > 0 then okSlot = B.SetInventorySlot(slot, entry.item, left)
+    else okSlot = B.SetInventorySlot(slot, "", 0) end
+-- 背包没扣掉：把刚放进炉子的那部分原样退回，绝不让同一样东西两边都有
+    if okSlot == false then
+        ST.FurnaceTake(field, moved)
+        ST.status = StT("bag_write_failed")
+        return false
+    end
+    ST.status = ""
+    return true
+end
+-- 熔炉某格 -> 背包（先进包、再按实际进包数量扣炉子；进不去就原样留着）
+--   rightOrCount：true = 只拿 1 个（老右键语义），数字 = 拿这么多，nil = 整摞
+local function MoveFurnaceToInv(field, rightOrCount)
+    local state = ST.FurnaceState(false)
+    local stack = type(state) == "table" and state[field] or nil
+    local have = StackCount(stack)
+    if have <= 0 then
+        ST.status = StT("slot_empty")
+        return false
+    end
+    local item = stack.item
+    local want = have
+    if type(rightOrCount) == "number" then
+        want = math.max(1, math.floor(rightOrCount))
+    elseif rightOrCount == true then
+        want = 1
+    end
+    if want > have then want = have end
+    local moved, added, dropped, unplaced = MoveContainerToBag(item, want,
+        StationNextTakeKey("furnace", item))
+    STLog("take field=" .. tostring(field) .. " item=" .. tostring(item) .. " want=" .. tostring(want)
+        .. " added=" .. tostring(added) .. " dropped=" .. tostring(dropped) .. " moved=" .. tostring(moved))
+    if moved <= 0 then
+        if ST.lastTakeCallOk == false then
+            ST.status = StT("take_failed_furnace")
+        else
+            ST.status = StT("bag_full_furnace")
+        end
+        return false
+    end
+    local target = ST.FurnaceState(true)
+    if type(target) == "table" then
+        local left = have - moved
+        if left > 0 then
+            target[field] = { item = item, count = left }
+        else
+            target[field] = nil
+        end
+        ST.BroadcastState(target)
+    end
+    if unplaced > 0 then
+        ST.status = StT("bag_full_left_furnace", unplaced)
+    elseif dropped > 0 then
+        ST.status = StT("bag_full_dropped", dropped)
+    else
+        ST.status = ""
+    end
+    return true
+end
+-- 点背包格：智能判断往哪个炉子格放
+function ST.ClickInventorySlot(slot, right)
+    local entry = B.InventorySlot(slot)
+    if entry == nil then return false end
+-- 先试原料，再试燃料
+    if IsSmeltable(entry.item) then
+        return MoveInvToFurnace(slot, "input", right)
+    end
+    if IsFuel(entry.item) then
+        return MoveInvToFurnace(slot, "fuel", right)
+    end
+    ST.status = StT("not_smeltable_fuel", B.ItemLabel(entry.item))
+    return false
+end
+-- 点熔炉格
+function ST.ClickFurnaceSlot(field, right)
+    if field == "output" then
+        return MoveFurnaceToInv("output", right)
+    end
+    return MoveFurnaceToInv(field, right)
+end
+-- Shift+点击熔炉格：整摞（右键拿一半）直接进背包，和箱子 Shift 操作一致
+function ST.FurnaceShiftTake(field, right)
+    local state = ST.FurnaceState(false)
+    local stack = type(state) == "table" and state[field] or nil
+    local have = StackCount(stack)
+    if have <= 0 then
+        ST.status = StT("slot_empty")
+        return false
+    end
+    local want = have
+    if right then want = math.max(1, math.ceil(have / 2)) end
+    return MoveFurnaceToInv(field, want)
+end
+-- 兼容旧按钮：整摞放料 / 放燃料 / 取产物
+function ST.FurnaceDumpBag(field)
+    local moved = 0
+    for slot = 1, 36 do
+        local entry = B.InventorySlot(slot)
+        if entry ~= nil then
+            local add = ST.FurnaceAdd(field, entry.item, entry.count)
+            if add > 0 then
+                local left = entry.count - add
+                if left > 0 then
+                    B.SetInventorySlot(slot, entry.item, left)
+                else
+                    B.SetInventorySlot(slot, "", 0)
+                end
+                moved = moved + add
+            end
+        end
+    end
+    return moved
+end
+--  建 / 拆
+function ST.Destroy()  -- 建 / 拆
+--  控件要整棵拆掉重建：值缓存必须一起清，否则新控件（初始为空）会被旧值挡住
+    ResetSetterCache()
+    WithScreen(function()
+-- 图标和数量文字先单独删（数量文字是图标的子控件）
+        local iconSlots = { "input", "fuel", "output", "result",
+            1, 2, 3, 4, 5, 6, 7, 8, 9 }
+        for i = 1, #iconSlots do
+            local icon = IconName(iconSlots[i])
+            DeleteOne(icon, CountName(iconSlots[i]))
+            DeleteOne("", icon)
+        end
+        for i = 1, 7 do DeleteOne("", ROW_PREFIX .. tostring(i)) end
+        for i = 1, CHEST_SLOTS do
+            DeleteOne(ChestIconName(i), ChestCountName(i))
+            DeleteOne("", ChestIconName(i))
+        end
+        DeleteOne("", CRAFT_BTN)
+        DeleteOne("", LOAD_INPUT)
+        DeleteOne("", LOAD_FUEL)
+        DeleteOne("", TAKE_OUTPUT)
+        DeleteOne("", PREV)
+        DeleteOne("", NEXT)
+        DeleteOne("", PAGE_INFO)
+-- 标题 / 状态行挂在面板下面，按真实父节点删一遍，再按旧版根节点删一遍兜底
+        DeleteOne(StatusParent(), STATUS)
+        DeleteOne(StatusParent(), TITLE)
+        DeleteOne("", STATUS)
+        DeleteOne("", INFO1)
+        DeleteOne("", INFO2)
+        DeleteOne("", INFO3)
+        DeleteOne("", TITLE)
+        DeleteOne("", CLOSE)
+        DeleteOne("", LIST_BG)
+-- 自定义的悬停提示框不在固定清单里，得单独删，否则换面板会留在屏幕上
+        ST.ShopTipDelete()
+        ST.DestroyInventory()
+        DeleteOne("", ARROW_BAR)
+        DeleteOne("", FLAME_BAR)
+        DeleteOne("", PANEL)
+    end)
+    ST.built = false
+end
+function ST.Build()
+    ST.Destroy()
+    if type(AddSpriteControl) ~= "function" or type(AddTextButtonControl) ~= "function" then
+        return false
+    end
+    local list = ST.List()
+    local rows = RowsPerPage()
+    local pages = math.max(1, math.ceil(#list / rows))
+    if ST.page > pages then ST.page = pages end
+    if ST.page < 1 then ST.page = 1 end
+    local startIndex = (ST.page - 1) * rows
+    if #list > 0 then
+        if ST.selected < 1 then ST.selected = 1 end
+        if ST.selected > #list then ST.selected = #list end
+    else
+        ST.selected = 1
+    end
+    local ok = WithScreen(function()  -- 处理箱子与熔炉中的回调逻辑 ok为调用成功标记
+        local bgSprite = "MCFF_UI_CRAFTING"
+        if ST.kind == "furnace" then
+            bgSprite = "MCFF_UI_FURNACE"
+        elseif ST.kind == "chest" or ST.kind == "shop" then
+            bgSprite = "MCFF_UI_CHEST"
+        end
+        local addOk, addRes = MCF_Invoke(AddSpriteControl, "", PANEL, bgSprite, ANCHOR_TL,
+            { x = W, y = H, z = 0 }, { x = X, y = Y, z = 0 }, false)
+        if not addOk or addRes == false then
+            MCF_Invoke(AddSpriteControl, "", PANEL, "MCF_GRID_TEX", ANCHOR_TL,
+                { x = W, y = H, z = 0 }, { x = X, y = Y, z = 0 }, false)
+            if Exists() then SetColour("", PANEL, MakeColour(40, 40, 46, 240)) end
+        end
+        if not Exists() then return false end
+-- 右侧配方列表底板：只有工作台的旧列表界面才需要；
+--  熔炉/箱子已经是纯格子界面，再画这块黑板会盖住进度条。
+        if ST.kind ~= "furnace" and ST.kind ~= "chest" and ST.kind ~= "shop" then
+            MCF_Invoke(AddSpriteControl, "", LIST_BG, "MCF_GRID_TEX", ANCHOR_TL,
+                { x = LW, y = LH, z = 0 }, { x = LX, y = LY, z = 0 }, false)
+            SetColour("", LIST_BG, COL_LIST_BG)
+        end
+        local title = LangPick("工作台", "Crafting")
+        if ST.kind == "furnace" then
+            title = LangPick("熔炉", "Furnace")
+        elseif ST.kind == "chest" then
+            title = LangPick("箱子", "Chest")
+        elseif ST.kind == "shop" then
+            title = (type(ST.shopTitle) == "string" and ST.shopTitle ~= "")
+                and ST.shopTitle or LangPick("村民商店", "Villager Shop")
+        elseif (ST.gridSize or 3) <= 2 then
+            title = LangPick("背包合成 (2x2)", "Inventory Crafting (2x2)")
+        end
+-- 熔炉 / 箱子没有右侧配方列表，标题和关闭按钮直接放在主面板顶部；
+-- 否则会飘在面板右侧的空白处。
+--  ★ 标题的 parent 必须写面板（StatusParent）：挂 HUD 根节点的纯文本会被面板盖住。
+        local titleParent = StatusParent()
+        local titleX, titleY = 10, 8
+        local closeX = LX + LW - 68
+        if ST.kind == "furnace" or ST.kind == "chest" or ST.kind == "shop" then
+            titleX, titleY = 8, 2
+            closeX = X + W - 68
+        end
+        MCF_Invoke(AddTextControl, titleParent, TITLE, title, ANCHOR_TL,
+            { x = titleX, y = titleY, z = 1 }, false, "Heading")
+        SetColour(titleParent, TITLE, (ST.kind == "crafting") and COL_TITLE or COL_DARK)
+        MCF_Invoke(AddTextButtonControl, "", CLOSE, LangPick("关闭", "Close"), ANCHOR_TL,
+            { x = closeX, y = LY + 8, z = 1 }, false, "Normal")
+        SetSize("", CLOSE, 60, 24)
+-- 配方行（熔炉/箱子没有列表，不建这些按钮）
+        for i = 1, ((ST.kind == "furnace" or ST.kind == "chest" or ST.kind == "shop") and 0 or rows) do
+            local name = ROW_PREFIX .. tostring(i)
+            local recipe = list[startIndex + i]
+            local text = " "
+            if recipe ~= nil then
+                if ST.kind == "furnace" then
+                    text = SmeltRowText(recipe)
+                else
+                    text = CraftRowText(recipe)
+                end
+            end
+            local y = LY + 38 + (i - 1) * 28
+            MCF_Invoke(AddTextButtonControl, "", name, text, ANCHOR_TL,
+                { x = LX + 8, y = y, z = 1 }, false, "Fine")
+            SetSize("", name, LW - 16, 26)
+        end
+        if ST.kind == "furnace" then
+-- 三个格子：原料 / 燃料 / 产物（坐标来自 furnace.png 实测）
+            local slots = { "input", "fuel", "output" }
+            for i = 1, #slots do
+                local name = slots[i]
+                local pos = FURNACE_SLOTS[name]
+                local ix, iy = X + pos.x * 2, Y + pos.y * 2
+-- 产物槽是 24x24，图标 16x16 居中放
+                if name == "output" then
+                    ix = ix + 8
+                    iy = iy + 8
+                end
+                MCF_Invoke(AddSpriteControl, "", IconName(name), EMPTY_SPRITE,
+                    ANCHOR_TL, { x = ICON, y = ICON, z = 2 },
+                    { x = ix, y = iy, z = 2 }, false)
+                MCF_Invoke(AddTextControl, IconName(name), CountName(name), "",
+                    ANCHOR_BR, { x = ICON - 3, y = ICON - 3, z = 3 }, false, "Normal")
+            end
+-- 熔炼进度：MC 原版遮罩帧，一张图按进度换精灵
+            local aw, ah = ARROW_POS.w * 2, ARROW_POS.h * 2
+            MCF_Invoke(AddSpriteControl, "", ARROW_BAR, "MCFF_ARROW_00", ANCHOR_TL,
+                { x = aw, y = ah, z = 3 },
+                { x = X + ARROW_POS.x * 2, y = Y + ARROW_POS.y * 2, z = 3 }, false)
+            local fw, fh = FLAME_POS.w * 2, FLAME_POS.h * 2
+            MCF_Invoke(AddSpriteControl, "", FLAME_BAR, "MCFF_FLAME_00", ANCHOR_TL,
+                { x = fw, y = fh, z = 3 },
+                { x = X + FLAME_POS.x * 2, y = Y + FLAME_POS.y * 2, z = 3 }, false)
+-- 状态一行，放在物品栏下面那条留白里
+            MCF_Invoke(AddTextControl, StatusParent(), STATUS, "", ANCHOR_TL,
+                { x = 16, y = 316, z = 3 }, false, "Fine")
+            SetColour(StatusParent(), STATUS, COL_DARK)
+-- 玩家物品栏
+            ST.BuildInventory()
+        elseif ST.kind == "chest" or ST.kind == "shop" then
+-- 3x9 箱子格 + 玩家物品栏（贴图自带下面的 27+9 格）
+--   商店复用同一套格子：内容来自 ST.shopItems（虚拟），点击 = 购买
+            for index = 1, CHEST_SLOTS do
+                local ix, iy = ChestRect(index)
+                MCF_Invoke(AddSpriteControl, "", ChestIconName(index), EMPTY_SPRITE,
+                    ANCHOR_TL, { x = ICON, y = ICON, z = 2 },
+                    { x = ix, y = iy, z = 2 }, false)
+                MCF_Invoke(AddTextControl, ChestIconName(index), ChestCountName(index), "",
+                    ANCHOR_BR, { x = ICON - 3, y = ICON - 3, z = 3 }, false, "Normal")
+            end
+            MCF_Invoke(AddTextControl, StatusParent(), STATUS, "", ANCHOR_TL,
+                { x = 16, y = 316, z = 3 }, false, "Fine")
+            SetColour(StatusParent(), STATUS, COL_DARK)
+            ST.BuildInventory()
+        else
+-- 3x3 / 2x2 预览槽 + 产物槽
+            for row = 1, 3 do
+                for col = 1, 3 do
+                    local slot = (row - 1) * 3 + col
+                    local sx = X + 62 + (col - 1) * 36
+                    local sy = Y + 36 + (row - 1) * 36
+                    MCF_Invoke(AddSpriteControl, "", IconName(slot), "MCF_GRID_TEX",
+                        ANCHOR_TL, { x = ICON, y = ICON, z = 2 },
+                        { x = sx, y = sy, z = 2 }, false)
+                    MCF_Invoke(AddTextControl, IconName(slot), CountName(slot), "",
+                        ANCHOR_BR, { x = ICON - 3, y = ICON - 3, z = 3 }, false, "Normal")
+                end
+            end
+            MCF_Invoke(AddSpriteControl, "", IconName("result"), "MCF_GRID_TEX",
+                ANCHOR_TL, { x = ICON, y = ICON, z = 2 },
+                { x = X + 250, y = Y + 72, z = 2 }, false)
+            MCF_Invoke(AddTextControl, IconName("result"), CountName("result"), "",
+                ANCHOR_BR, { x = ICON - 3, y = ICON - 3, z = 3 }, false, "Normal")
+            MCF_Invoke(AddTextButtonControl, "", CRAFT_BTN, LangPick("合成", "Craft"), ANCHOR_TL,
+                { x = LX + 8, y = LY + 240, z = 1 }, false, "Normal")
+            SetSize("", CRAFT_BTN, 120, 28)
+            SetColour("", CRAFT_BTN, COL_OK)
+            MCF_Invoke(AddTextControl, StatusParent(), STATUS, "", ANCHOR_TL,
+                { x = 8, y = 274, z = 2 }, false, "Fine")
+            SetColour(StatusParent(), STATUS, COL_TEXT)
+            MCF_Invoke(AddTextButtonControl, "", PREV, LangPick("上一页", "Prev"), ANCHOR_TL,
+                { x = LX + 8, y = LY + 302, z = 1 }, false, "Normal")
+            SetSize("", PREV, 82, 24)
+            MCF_Invoke(AddTextButtonControl, "", NEXT, LangPick("下一页", "Next"), ANCHOR_TL,
+                { x = LX + 96, y = LY + 302, z = 1 }, false, "Normal")
+            SetSize("", NEXT, 82, 24)
+            MCF_Invoke(AddTextControl, "", PAGE_INFO, "", ANCHOR_TL,
+                { x = LX + 188, y = LY + 307, z = 1 }, false, "Fine")
+            SetColour("", PAGE_INFO, COL_NO)
+        end
+        return true
+    end)
+    if not ok or not Exists() then
+        ST.Destroy()
+        return false
+    end
+    ST.built = true
+    ST.visible = true
+--  一次性诊断：确认面板和图标控件都真的建成了（排查"图标空白"，每次开面板一条）
+    if ST_DEBUG == true and ST.kind == "furnace" then
+        local okIcon, hasIcon = MCF_Invoke(ControlExists, "", IconName("input"))
+        STLog("build kind=furnace panel=" .. tostring(Exists())
+            .. " icon-input=" .. tostring(okIcon and hasIcon == true))
+    end
+    ST.Refresh()
+    return true
+end
+--  打开 / 关闭
+function ST.OpenCrafting(gridSize)  -- 打开 / 关闭
+    ST.kind = "crafting"
+    ST.gridSize = math.max(1, math.min(3, math.floor(tonumber(gridSize) or 3)))
+    ST.cell = nil
+    ST.selected = 1
+    ST.page = 1
+    ST.status = ""
+    local built = ST.Build()
+    if built then SetUIStateOpen("station", true) end
+    return built
+end
+function ST.OpenFurnace(col, row)
+    if col == nil or row == nil then return false end
+    ST.kind = "furnace"
+    ST.gridSize = 3
+    ST.cell = { col = col, row = row }
+    ST.selected = 1
+    ST.page = 1
+    ST.status = ""
+    local built = ST.Build()
+-- 熔炉开着：关掉玩家镜头控制（滚轮 / 拖动会和格子操作抢输入）
+    if built then
+        SetUIStateOpen("station", true)
+        MCFStationCursorOpen()  -- 容器光标：登记归属 + 恢复残留手持
+    end
+    return built
+end
+--  起床战争村民商店：打开**同一个箱子面板**，内容是传入的虚拟物品表。
+--    items = { { id = "wool_white", item = "white_wool", count = 8, price = 5,
+--                label = "白羊毛" }, ... }
+--    pid   = 买家（本机玩家编号，买东西时回传给 _MCF）
+function ST.OpenShop(pid, items, title, level)
+    if type(items) ~= "table" or #items == 0 then return false end
+    ST.kind = "shop"
+    ST.gridSize = 3
+    ST.cell = nil
+    ST.selected = 1
+    ST.page = 1
+    ST.status = ""
+    ST.statusColour = nil
+    ST.statusUntil = nil
+    ST.leftHeld = false
+    ST.rightHeld = false
+    ST.dragMode = nil
+    ST.dragDone = nil
+    ST.downRegion = nil
+    ST.shopItems = items
+    ST.shopPid = tonumber(pid)
+    ST.shopTitle = tostring(title or "")
+--  等级由 _MCF 随打开参数带过来（data 按脚本隔离，本模块读不到那张表）
+    ST.shopLevel = math.max(0, math.floor(tonumber(level) or 1))
+--  打开商店的这次右键往往还按着（引擎会连发 down）：等它松开才能买第一件
+    ST.shopPressKey = "mouse right"
+    local built = ST.Build()
+    if built then
+        SetUIStateOpen("station", true)
+--  商店不参与容器拿放：光标代理 / 残留手持都放到物理帧里处理
+--  （OpenShop 是在跨模组回调里被调到的，不能再嵌套 CallScript）。
+        ST.shopInit = true
+        ST.Refresh()
+    end
+    return built
+end
+function ST.OpenChest(col, row)
+    if col == nil or row == nil then return false end
+    ST.kind = "chest"
+    ST.gridSize = 3
+    ST.cell = { col = col, row = row }
+    ST.selected = 1
+    ST.page = 1
+    ST.status = ""
+--  诊断：这一箱打开时到底有几格内容（排查空箱时看这一行）
+    if type(data) == "table" and type(data.mcfChests) == "table" then
+        local chest = data.mcfChests[KeyOf(col, row)]
+        STLog("open-chest col=" .. tostring(col) .. " row=" .. tostring(row)
+            .. " slots=" .. tostring(ChestItemCount(chest)))
+    end
+    local built = ST.Build()
+    if built then
+        SetUIStateOpen("station", true)
+        MCFStationCursorOpen()  -- 容器光标：登记归属 + 恢复残留手持
+    end
+    return built
+end
+-- 右键功能方块：blockName 由框架直接传进来（避免嵌套 CallScript 回查）
+function ST.OpenAt(col, row, blockName)
+    if col == nil or row == nil then return false end
+    local block = blockName
+    if type(block) ~= "string" or block == "" then
+        block = B.BlockAt(col, row)
+    end
+    if block == nil then return false end
+    local def = FB.Get(block)
+    if def == nil then return false end
+    if def.kind == "furnace" then
+        return ST.OpenFurnace(col, row)
+    elseif def.kind == "chest" then
+        return ST.OpenChest(col, row)
+    end
+    return ST.OpenCrafting(def.grid or 3)
+end
+--  关闭面板：手上 / 归还队列里剩下的东西一律 "进背包 -> 装不下丢地上"
+local CLOSE_BAG_TRIES = 120
+local function BagBoxNow(box)  -- 返回 unplaced = 既没进包也没掉出来的数量
+    if type(box) ~= "table" then return 0 end
+    local item = box.item
+    local n = math.floor(tonumber(box.count) or 0)
+    if type(item) ~= "string" or item == "" or n <= 0 then return 0 end
+    local moved, added, dropped, unplaced = MoveContainerToBag(item, n, box.refundKey)
+    STLog("close-bag item=" .. tostring(item) .. " n=" .. tostring(n)
+        .. " added=" .. tostring(added) .. " dropped=" .. tostring(dropped)
+        .. " moved=" .. tostring(moved) .. " unplaced=" .. tostring(unplaced)
+        .. " refund=" .. tostring(box.refundKey))
+    return unplaced
+end
+local function BagHandOnClose()
+    local boxes = {}
+    if type(ST.cursor) == "table" and (tonumber(ST.cursor.count) or 0) > 0 then
+        boxes[#boxes + 1] = {
+            item = ST.cursor.item, count = ST.cursor.count,
+            kind = (ST.kind == "chest") and "H" or ((ST.kind == "furnace") and "F" or nil),
+            col = ST.cell and ST.cell.col,
+            row = ST.cell and ST.cell.row,
+        }
+    end
+    if type(ST.pendingReturn) == "table" then boxes[#boxes + 1] = ST.pendingReturn end
+    if type(ST.returnQueue) == "table" then
+        for i = 1, #ST.returnQueue do boxes[#boxes + 1] = ST.returnQueue[i] end
+    end
+    ST.cursor = nil
+    ST.pendingReturn = nil
+    ST.returnQueue = nil
+--  同一批退款共用稳定编号：按键回调里跨模组返回丢失、closeBag 再重试时，
+--  玩家模块据此保证同一批物品只入账一次（否则重试 = 第二份）。
+    ST.closeSeq = (tonumber(ST.closeSeq) or 0) + 1
+    for i = 1, #boxes do
+        local box = boxes[i]
+        box.refundKey = string.format("cb:%s:%s:%s", tostring(ST.closeSeq), tostring(i),
+            tostring(box.item))
+        local unplaced = BagBoxNow(box)
+        if unplaced > 0 then
+            ST.closeBag = ST.closeBag or {}
+            ST.closeBag[#ST.closeBag + 1] = {
+                item = box.item, count = unplaced, kind = box.kind, source = box.source,
+                col = box.col, row = box.row, field = box.field, index = box.index, tries = 0,
+                refundKey = box.refundKey,
+            }
+        end
+    end
+end
+function ST.Close()  -- 关闭容器并清理按键周期
+--  调试日志：关的是哪个容器、手下/归还队列里还剩多少，
+--    对照 close-bag item=... 那几行就能确认"拿走的东西到底进没进包"。
+    local handCount = 0
+    if type(ST.cursor) == "table" then handCount = math.floor(tonumber(ST.cursor.count) or 0) end
+    local returnCount = 0
+    if type(ST.pendingReturn) == "table" then
+        returnCount = math.floor(tonumber(ST.pendingReturn.count) or 0)
+    end
+    local queueCount = 0
+    if type(ST.returnQueue) == "table" then
+        for i = 1, #ST.returnQueue do
+            queueCount = queueCount + math.floor(tonumber(ST.returnQueue[i].count) or 0)
+        end
+    end
+    STLog("close kind=" .. tostring(ST.kind)
+        .. " col=" .. tostring(ST.cell and ST.cell.col)
+        .. " row=" .. tostring(ST.cell and ST.cell.row)
+        .. " pid=" .. tostring(ST.pid)
+        .. " cursor=" .. tostring(handCount)
+        .. " return=" .. tostring(returnCount)
+        .. " queue=" .. tostring(queueCount))
+    ST.rightHeld = false
+    ST.rightDone = nil
+-- 平分会话作废（面板要关了，鼠标上的东西下面会收进背包）
+    ST.splitSession = nil
+    ST.splitPressPending = false
+    ST.leftHeld = false
+--  先把手上 / 队列里的物品收进背包（装不下丢地上），再拆控件：
+    local okBag, bagErr = MCF_Invoke(BagHandOnClose)
+    if not okBag then STLog("close-bag failed: " .. tostring(bagErr)) end
+    ST.Destroy()
+    ST.visible = false
+--  光标控件 / 玩家记录里的光标登记还要清掉：箱子和熔炉都用光标拿放，
+--  关面板后记录里若还留着那一摞，下次开箱会被“恢复”出来 = 凭空多一份。
+    MCFStationCursorClose()
+--  商店关掉：通知 _MCF 清掉 data.mcfBWShopOpen，
+--  否则那边"面板还开着"的状态会把面板反复拉起来。
+--  ★ 按键 / 控件回调里不做跨模组调用：只记下来，物理帧里走 mcf_bw_close_request。
+    if ST.kind == "shop" and ST.shopPid ~= nil then
+        ST.shopClosePending = { pid = math.floor(ST.shopPid), tries = 0 }
+    end
+    ST.shopItems = nil
+    ST.shopLevel = nil
+    ST.shopPid = nil
+    ST.shopTitle = nil
+    ST.kind = nil
+    ST.cell = nil
+    ST.selected = 1
+    ST.page = 1
+    ST.status = ""
+    ST.statusColour = nil
+    ST.statusUntil = nil
+    ST.leftHeld = false
+    ST.dragMode = nil
+    ST.dragDone = nil
+    ST.downRegion = nil
+    ST.shopPressKey = nil
+    ST.shopClearHand = nil
+    ST.shopInit = nil
+-- 熔炉关了：把镜头控制权还回去
+    SetUIStateOpen("station", false)
+    return true
+end
+function ST.IsVisible()
+    return ST.visible == true
+end
+-- 延迟打开：只记一个请求，真正建控件在下一个物理帧（ST.ProcessPending）
+function ST.RequestOpenAt(col, row, block)
+    if col == nil or row == nil then return false end
+    ST.pending = { kind = "at", col = col, row = row, block = block }
+    return true
+end
+function ST.RequestOpenCraft(gridSize)
+    ST.pending = { kind = "craft", grid = gridSize }
+    return true
+end
+function ST.ProcessPending()
+    local pending = ST.pending
+    if pending == nil then return end
+    ST.pending = nil
+    if pending.kind == "craft" then
+        ST.OpenCrafting(pending.grid)
+    else
+        ST.OpenAt(pending.col, pending.row, pending.block)
+    end
+end
+--  操作
+function ST.CraftSelected()
+    local recipe = SelectedRecipe()
+    if recipe == nil then return false end
+    local ok, err = false, "unknown"
+    if Craft ~= nil then
+        ok, err = Craft.Make(recipe.id)
+    end
+    if ok then
+        ST.status = StT("crafted", B.ItemLabel(recipe.output.item))
+    else
+        ST.status = StT("craft_failed", tostring(err))
+    end
+    ST.Refresh()
+    return ok
+end
+function ST.LoadInput()
+    local recipe = SelectedRecipe()
+    if recipe == nil then
+        ST.status = StT("pick_recipe")
+        ST.Refresh()
+        return false
+    end
+    local state = ST.FurnaceState(true)
+    if state == nil then
+        ST.status = StT("furnace_unavailable")
+        ST.Refresh()
+        return false
+    end
+    local item = recipe.input.item
+    local maxInput = tonumber(Config.FurnaceMaxInput) or 64
+    if type(state.input) == "table" and state.input.item ~= item then
+        ST.status = StT("input_occupied")
+        ST.Refresh()
+        return false
+    end
+    local have = B.Count(nil, item)
+    if have <= 0 then
+        ST.status = StT("bag_missing", B.ItemLabel(item))
+        ST.Refresh()
+        return false
+    end
+    local room = maxInput - StackCount(state.input)
+    local want = math.min(tonumber(Config.FurnaceLoadCount) or 16, room, have)
+    if want <= 0 then
+        ST.status = StT("input_full")
+        ST.Refresh()
+        return false
+    end
+    if B.Remove(nil, item, want) then
+        AddStack(state, "input", item, want, maxInput)
+        ST.status = StT("input_added", B.ItemLabel(item), want)
+    else
+        ST.status = StT("input_add_failed")
+    end
+    ST.Refresh()
+    return true
+end
+-- 燃料优先级：先煤/木炭，再煤块，再木板/原木
+local FUEL_PREFERENCE = {
+    "coal", "charcoal", "coal_block",
+    "oak_planks", "spruce_planks", "birch_planks", "jungle_planks",
+    "acacia_planks", "dark_oak_planks", "cherry_planks",
+    "biomes_oak_log", "biomes_spruce_log", "biomes_birch_log",
+    "biomes_jungle_log", "biomes_acacia_log", "biomes_dark_oak_log",
+    "biomes_cherry_log",
+}
+local function PickFuel()
+    local fuels = Config.Fuels or {}
+    for i = 1, #FUEL_PREFERENCE do
+        local item = FUEL_PREFERENCE[i]
+        if (tonumber(fuels[item]) or 0) > 0 and B.Count(nil, item) > 0 then
+            return item
+        end
+    end
+    return nil
+end
+function ST.LoadFuel()
+    local state = ST.FurnaceState(true)
+    if state == nil then
+        ST.status = StT("furnace_unavailable")
+        ST.Refresh()
+        return false
+    end
+    local item = nil
+    if type(state.fuel) == "table" and StackCount(state.fuel) > 0 then
+        item = state.fuel.item
+    else
+        item = PickFuel()
+    end
+    if item == nil then
+        ST.status = StT("no_fuel")
+        ST.Refresh()
+        return false
+    end
+    local maxFuel = tonumber(Config.FurnaceMaxFuel) or 64
+    local have = B.Count(nil, item)
+    local room = maxFuel - StackCount(state.fuel)
+    local want = math.min(have, room, tonumber(Config.FurnaceLoadCount) or 16)
+    if want <= 0 then
+        ST.status = StT("fuel_full")
+        ST.Refresh()
+        return false
+    end
+    if B.Remove(nil, item, want) then
+        AddStack(state, "fuel", item, want, maxFuel)
+        ST.status = StT("fuel_added", B.ItemLabel(item), want)
+    else
+        ST.status = StT("fuel_add_failed")
+    end
+    ST.Refresh()
+    return true
+end
+function ST.TakeOutput()
+    local state = ST.FurnaceState(false)
+    if state == nil then return false end
+    local item = type(state.output) == "table" and state.output.item or nil
+    local count = StackCount(state.output)
+    if item == nil or count <= 0 then
+        ST.status = StT("no_output")
+        ST.Refresh()
+        return false
+    end
+    local moved, added, dropped, unplaced = MoveContainerToBag(item, count,
+        StationNextTakeKey("output", item))
+    if moved <= 0 then
+        if ST.lastTakeCallOk == false then
+            ST.status = StT("take_failed_output")
+        else
+            ST.status = StT("bag_full_output")
+        end
+        STLog("take-output FAILED item=" .. tostring(item) .. " count=" .. tostring(count)
+            .. " call=" .. tostring(ST.lastTakeCallOk))
+        ST.Refresh()
+        return false
+    end
+    local target = ST.FurnaceState(true)
+    if type(target) == "table" then
+        local left = count - moved
+        if left > 0 then
+            target.output = { item = item, count = left }
+        else
+            target.output = nil
+        end
+        ST.BroadcastState(target)
+    end
+    if unplaced > 0 then
+        ST.status = StT("take_output_left", B.ItemLabel(item), added, unplaced)
+    elseif dropped > 0 then
+        ST.status = StT("take_output_dropped", B.ItemLabel(item), added, dropped)
+    else
+        ST.status = StT("take_output", B.ItemLabel(item), moved)
+    end
+    STLog("take-output item=" .. tostring(item) .. " count=" .. tostring(count)
+        .. " added=" .. tostring(added) .. " dropped=" .. tostring(dropped) .. " moved=" .. tostring(moved))
+    ST.Refresh()
+    return true
+end
+--  控件点击
+--  容器面板鼠标手持（，对齐背包的 MC 式操作）
+--  光标本体在 ST.cursor；每次变化镜像进 _MCF_players 的 cursors.ch 记录
+--  （跨模组接口 mcf_players_station_cursor_*），与箱子/熔炉格子变更同走
+--  原子事务 —— 拒绝时整体回滚，权威值经 mcf_functions_station_cursor_sync
+--  写回这里。语义与背包一致：空手左键拿起整摞 / 右键拿一半；手持左键
+--  全放下（同类合并）/异类交换，右键放 1 个；Shift+左键仍是整组快速转移。
+local function MousePos()  -- 只在熔炉界面开着时生效：点格子就拿放，点面板外不处理。
+    if type(GetMousePos) ~= "function" then return nil, nil end
+    local ok, pos = MCF_Invoke(GetMousePos)
+    if not ok or type(pos) ~= "table" then return nil, nil end
+    local x, y = tonumber(pos.x), tonumber(pos.y)
+    if x == nil or y == nil or x ~= x or y ~= y then return nil, nil end
+    return x, y
+end
+
+ST.cursor = nil  -- { item = "...", count = n } 或 nil
+local CURSOR_CTL = "MCFF_CURSOR"  -- 光标图标控件名
+local CURSOR_CNT = "MCFF_CURSOR_CNT"  -- 光标数量角标控件名
+-- 调玩家模组的容器光标接口（失败按"没镜像成功"处理，不影响本机操作）
+local function CursorPlayersCall(fnName, args)
+    if type(CallScript) ~= "function" then return nil end
+    local ok, res = MCF_Invoke(CallScript, MCF_Target("_mcf_players"), -1, fnName, args, nil)
+    if not ok then return nil end
+    return res
+end
+-- 本机光标变化后镜像出去（item 空 = 清空）
+local function CursorMirror(item, count)
+    CursorPlayersCall("mcf_players_station_cursor_set", { tostring(item or ""), math.floor(tonumber(count) or 0) })
+end
+local function CursorClear()
+    ST.cursor = nil
+    CursorMirror("", 0)
+end
+local function CursorSet(item, count)
+    count = math.floor(tonumber(count) or 0)
+    if type(item) ~= "string" or item == "" or count <= 0 then
+        CursorClear()
+        return true
+    end
+    ST.cursor = { item = item, count = count }
+    CursorMirror(item, count)
+    return true
+end
+-- 权威值写回（回滚/死亡后由 _MCF_players 的 RestorePanels 调过来）
+function mcf_functions_station_cursor_sync(item, count)
+--  容器界面现在和背包同款用光标：光标是玩家记录里 cursors.ch 的一部分，
+--  事务被拒绝 / 人物死亡回滚时，记录里的值才是权威值，这里写回 ST.cursor
+--  （空串 = 空手）。
+    if ST.visible ~= true then return false end
+    CursorSet(item, count)
+    STLog("cursor-sync item=" .. tostring(item) .. " n=" .. tostring(count))
+    return true
+end
+-- 光标渲染：面板根级图标 + 数量角标，跟鼠标走（OnFrame 每帧调）
+local cursorSpriteCache = nil
+local cursorTextCache = nil
+local function CtlExists(parent, name)
+    if type(ControlExists) ~= "function" then return false end
+    local ok, value = MCF_Invoke(ControlExists, parent, name)
+    return ok and value == true
+end
+function CursorVisualUpdate()
+    local cursor = ST.cursor
+    if cursor == nil then
+        if cursorSpriteCache ~= nil or cursorTextCache ~= nil then
+            DeleteOne("", CURSOR_CNT)
+            DeleteOne("", CURSOR_CTL)
+            cursorSpriteCache = nil
+            cursorTextCache = nil
+        end
+        return
+    end
+    local mx, my = MousePos()
+    if mx == nil then return end
+    if not CtlExists("", CURSOR_CTL) then
+        local ok = MCF_Invoke(AddSpriteControl, "", CURSOR_CTL, EMPTY_SPRITE, ANCHOR_TL,
+            { x = ICON, y = ICON, z = 0 }, { x = mx + 6, y = my + 6, z = 60 }, false)
+        if not ok or not CtlExists("", CURSOR_CTL) then return end
+        cursorSpriteCache = nil
+        cursorTextCache = nil
+--  控件是新建的（初始空图标）：值缓存必须作废，否则 SetSprite 会被旧值挡住，光标永远空白
+        ResetSetterCache()
+    end
+    if not CtlExists(CURSOR_CTL, CURSOR_CNT) then
+        local textOk = MCF_Invoke(AddTextControl, CURSOR_CTL, CURSOR_CNT, "",
+            ANCHOR_BR, { x = ICON - 2, y = ICON - 2, z = 61 }, false, "Normal")
+        if not textOk then
+            MCF_Invoke(AddTextControl, CURSOR_CTL, CURSOR_CNT, "",
+                ANCHOR_BR, { x = ICON - 2, y = ICON - 2, z = 61 }, false, "Fine")
+        end
+        cursorTextCache = nil
+        ResetSetterCache()
+    end
+    local sprite = B.ItemIcon(cursor.item)
+    if cursorSpriteCache ~= sprite then
+        if SetSprite("", CURSOR_CTL, sprite) then cursorSpriteCache = sprite end
+    end
+    local text = cursor.count > 1 and tostring(cursor.count) or ""
+    if cursorTextCache ~= text then
+        if SetText(CURSOR_CTL, CURSOR_CNT, text) then cursorTextCache = text end
+    end
+    if type(SetControlRelativePos) == "function" then
+        MCF_Invoke(SetControlRelativePos, "", CURSOR_CTL,
+            { x = mx + 6, y = my + 6, z = 60 })
+    end
+end
+--  商店打开 / 购买后：清空容器手持，手上原有的物品退回背包。
+--  商店格子是虚拟商品，不参与拿放；点一下结算后不允许留下"拿起来"的状态。
+function ClearShopHand()
+    local cursor = ST.cursor
+    if type(cursor) == "table" and (tonumber(cursor.count) or 0) > 0 then
+        GiveToBagLater(cursor.item, cursor.count)
+    end
+    CursorClear()
+    DeleteOne("", CURSOR_CNT)
+    DeleteOne("", CURSOR_CTL)
+    cursorSpriteCache = nil
+    cursorTextCache = nil
+end
+-- 面板打开：登记归属并恢复记录里残留的光标（对应背包 Open 的同款恢复）
+function MCFStationCursorOpen()
+    local pid = B.PlayerId()
+    if pid == nil then return end
+    ST.pendingCursorClose = nil
+    ST.pid = pid  -- 记下归属：关界面时光标物品要还给他（那时人物可能已脱离操控）
+--  容器光标重新启用：ST.cursor 每次变化都镜像进玩家记录（cursors.ch），
+--  和箱子格子的变更走同一笔原子事务（拒绝就整体回滚，见 sync.lua 的 "ch"）。
+--  这里登记 proxy.visible / playerKey，CaptureCursors 才肯收。
+    local restored = CursorPlayersCall("mcf_players_station_cursor_open", { pid })
+    if type(restored) == "table" and (tonumber(restored.count) or 0) > 0 then
+--  上次退出/崩溃时手上还拿着东西：照背包的做法放回鼠标上（看得见、能放下），
+--  不是凭空补一份到背包里 —— 记录里的那份已经清掉了，不会复制。
+        CursorSet(restored.item, restored.count)
+        ST.status = LangPick("上次离开时手上还有物品，已放回鼠标上",
+            "Restored the item you were holding")
+        STLog("cursor-restore item=" .. tostring(restored.item)
+            .. " n=" .. tostring(restored.count) .. " pid=" .. tostring(pid))
+    end
+end
+--  面板关闭时鼠标上还拿着的物品：只登记，不在本函数里处理。
+--    本函数会在按键回调（OnKey）、控件回调（OnControlActivated）、
+--    引擎自动关面板（ST.Update）里被调到 —— 这些时刻跨模组 CallScript
+--    不可靠：mcf_player_input_state 拿不到人物时 x/y 会落到 0,0，
+--    掉落物于是被丢到地图原点（玩家看到的就是"物品瞬移到地图中心"）；
+--    B.Add / 掉落队列整次失败则是物品既没进背包也没掉出来。
+--    真正的归还在世界物理帧 ST.Update 里做（FlushCursorReturn）。
+ST.pendingReturn = nil  -- { item, count, kind, col, row, tries, key } 关闭界面时待归还的物品
+ST.returnQueue = nil  -- 前一件还在重试时又关了面板：排队等下一轮归还
+local cursorReturnSeq = 0  -- 归还批次序号：同批重试共用一把 key，掉落物不会重复生成
+local function EnqueueCursorReturn(box)  -- 进归还队列（同类物品合并，绝不覆盖还没还完的那件）
+    local current = ST.pendingReturn
+    if current == nil then
+        ST.pendingReturn = box
+        return
+    end
+    if current.item == box.item then
+        current.count = (tonumber(current.count) or 0) + (tonumber(box.count) or 0)
+        return
+    end
+    local queue = ST.returnQueue
+    if queue == nil then
+        queue = {}
+        ST.returnQueue = queue
+    end
+    for i = 1, #queue do
+        if queue[i].item == box.item then
+            queue[i].count = (tonumber(queue[i].count) or 0) + (tonumber(box.count) or 0)
+            return
+        end
+    end
+    queue[#queue + 1] = box
+end
+local function ShiftCursorReturn()  -- 上一件处理完：接着处理排队的那件
+    local queue = ST.returnQueue
+    ST.pendingReturn = (queue ~= nil and #queue > 0) and table.remove(queue, 1) or nil
+end
+local function TryGiveNow(item, count)  -- 立即尝试入包，返回真正收下的数量（0 = 背包没位置/没送到）
+    if type(item) ~= "string" or item == "" then return 0 end
+    count = math.floor(tonumber(count) or 0)
+    if count <= 0 then return 0 end
+    local got = CursorPlayersCall("mcf_players_give", { item, count, ST.pid })
+    if type(got) == "table" then got = got.added end
+    got = math.floor(tonumber(got) or 0)
+    if got < 0 then got = 0 end
+    if got > count then got = count end
+    return got
+end
+--  容器 <-> 背包 的原子搬运（重写版）
+--    现在改成和 MCFPlayers.Workbench（工作台）一样的搬法：
+--    一次点击 = 一次本地数据层搬运，先把物品放进背包，再按“真正进包的
+--    数量”扣容器格；进不去就一格都不扣。没有光标、没有队列、没有延迟，
+--    也就不存在“卡在中间”的窗口。
+local function InvCountOf(item)  -- 背包里这种物品的总数（回读校验用）
+    local n = tonumber(B.Count(nil, item))
+    if n == nil or n < 0 then return 0 end
+    return math.floor(n)
+end
+-- 从容器拿 count 个放进背包；背包装不下的部分由玩家模块直接丢到地上。
+--  返回 moved(真正离开容器的数量), added(进背包), dropped(掉在地上), unplaced(哪都没去)
+--  refundKey（可选）：关面板退款时传稳定的批次编号，玩家模块据此去重，
+--    同一批东西只会真正入账一次（跨模组返回值丢失时的复投兜底）。
+--  每次点击取物都生成一个独立批次号：跨脚本返回值被吞成 nil 时，
+--  用 mcf_players_take_result 把这个批次真正进包/掉地的数量查回来。
+--  （重试路径必须复用同一个号，所以 closeBag 里的箱子自带 refundKey。）
+local takeKeySeq = 0
+function StationNextTakeKey(tag, item)  -- 取物批次号（定义在后面也能被前面的取物函数调用）
+    takeKeySeq = takeKeySeq + 1
+    return string.format("mt:%s:%s:%s:%s", tostring(ST.closeSeq or 0),
+        tostring(takeKeySeq), tostring(tag), tostring(item))
+end
+MoveContainerToBag = function(item, count, refundKey)
+    if type(item) ~= "string" or item == "" then return 0, 0, 0, 0 end
+    count = math.floor(tonumber(count) or 0)
+    if count <= 0 then return 0, 0, 0, 0 end
+    local before = InvCountOf(item)
+--  每次取物都刷新一次归属：玩家重生后 playerId 可能已经变了，
+--  用打开面板时记下的旧 pid 会加到别人的记录上（取物消失的老根因）。
+    local livePid = B.PlayerId()
+    if livePid ~= nil then ST.pid = livePid end
+--  一次跨模组调用完成"进背包 + 装不下丢地上"，两件事在同一次背包事务里提交。
+    local args = { item, count, ST.pid }
+    if refundKey ~= nil then args[4] = tostring(refundKey) end
+    local got = CursorPlayersCall("mcf_players_take_to_bag", args)
+--  返回值被吞掉时，按批次号把玩家模块记下的真实结果捞回来：
+--  否则 added 还能靠背包回读凑出来，dropped（装不下丢地上的）永远看不到，
+--  那部分就会既留在地上又被容器当成“没搬走”再给一次。
+    if type(got) ~= "table" and refundKey ~= nil then
+        local recovered = CursorPlayersCall("mcf_players_take_result", { tostring(refundKey), item, count })
+        if type(recovered) == "table" then
+            got = recovered
+            STLog("toBag recovered refund=" .. tostring(refundKey))
+        end
+    end
+--  调用是否成功要和"背包满"分开报：拿不出来时状态栏写"背包已满"会把
+--  跨模组调用失败（按键回调里最常见）误导成玩家背包问题。
+    local callOk = type(got) == "table"
+    ST.lastTakeCallOk = callOk
+    local added, dropped = 0, 0
+    if type(got) == "table" then
+        added = math.floor(tonumber(got.added) or 0)
+        dropped = math.floor(tonumber(got.dropped) or 0)
+        if got.key ~= nil then ST.lastKey = tostring(got.key) end
+    end
+    if added < 0 then added = 0 end
+    if added > count then added = count end
+    if dropped < 0 then dropped = 0 end
+    if dropped > count - added then dropped = count - added end
+    local after = InvCountOf(item)
+    local gained = after - before
+    if gained > added then
+        added = math.min(count, gained)
+        if dropped > count - added then dropped = count - added end
+        STLog("toBag readback item=" .. item .. " gained=" .. tostring(gained)
+            .. " call=" .. tostring(callOk) .. " refund=" .. tostring(refundKey))
+    end
+    local moved = added + dropped
+    local unplaced = count - moved
+    STLog("toBag item=" .. item .. " want=" .. tostring(count)
+        .. " added=" .. tostring(added) .. " dropped=" .. tostring(dropped)
+        .. " moved=" .. tostring(moved) .. " unplaced=" .. tostring(unplaced)
+        .. " before=" .. tostring(before) .. " after=" .. tostring(after)
+        .. " pid=" .. tostring(ST.pid) .. " key=" .. tostring(ST.lastKey)
+        .. " call=" .. tostring(callOk) .. " refund=" .. tostring(refundKey))
+    return moved, added, dropped, unplaced
+end
+-- 点箱子格：直接进背包（左键整摞，右键一半）
+function ST.TakeChestSlot(index, right)
+    local chest = ST.ChestState(false)
+    if type(chest) ~= "table" or type(chest.slots) ~= "table" then return false end
+    index = math.floor(tonumber(index) or 0)
+    local stack = chest.slots[index]
+    local have = StackCount(stack)
+    if have <= 0 then
+        ST.status = StT("slot_empty")
+        return false
+    end
+    local item = stack.item
+    local want = have
+    if right then want = math.max(1, math.ceil(have / 2)) end
+    local moved, added, dropped, unplaced = MoveContainerToBag(item, want,
+        StationNextTakeKey("chest", item))
+    if moved <= 0 then
+        if ST.lastTakeCallOk == false then
+            ST.status = StT("take_failed_chest")
+        else
+            ST.status = StT("bag_full_chest")
+        end
+        STLog("take-slot chest idx=" .. tostring(index) .. " item=" .. item
+            .. " want=" .. tostring(want) .. " moved=0 (keep slot)"
+            .. " call=" .. tostring(ST.lastTakeCallOk))
+        return false
+    end
+    ST.ChestSetSlot(index, item, have - moved)
+    if unplaced > 0 then
+        ST.status = StT("bag_full_left_chest", unplaced)
+    elseif dropped > 0 then
+        ST.status = StT("bag_full_dropped", dropped)
+    else
+        ST.status = ""
+    end
+    STLog("take-slot chest idx=" .. tostring(index) .. " item=" .. item .. " have=" .. tostring(have)
+        .. " want=" .. tostring(want) .. " added=" .. tostring(added) .. " dropped=" .. tostring(dropped)
+        .. " moved=" .. tostring(moved) .. " left=" .. tostring(have - moved))
+    return true
+end
+-- 背包格 -> 箱子：返回实际搬进箱子的数量（0 = 没搬）
+function ST.StoreChest(slot, right)
+    local entry = B.InventorySlot(slot)
+    if type(entry) ~= "table" or type(entry.item) ~= "string" or entry.item == "" then
+        return 0
+    end
+    local chest = ST.ChestState(true)
+    if type(chest) ~= "table" then return 0 end
+    chest.slots = chest.slots or {}
+    local item = entry.item
+    local maxStack = tonumber(B.MaxStackOf(item)) or 64
+    if maxStack <= 0 then maxStack = 64 end
+    local target, targetCount = nil, 0
+    for index = 1, CHEST_SLOTS do
+        local stack = chest.slots[index]
+        local n = StackCount(stack)
+        if n > 0 and stack.item == item and n < maxStack then
+            target, targetCount = index, n
+            break
+        end
+    end
+    if target == nil then
+        for index = 1, CHEST_SLOTS do
+            if StackCount(chest.slots[index]) <= 0 then
+                target, targetCount = index, 0
+                break
+            end
+        end
+    end
+    if target == nil then
+        ST.status = StT("chest_full")
+        return 0
+    end
+    local room = maxStack - targetCount
+    local want = entry.count
+    if right then want = 1 end
+    local move = math.min(want, room)
+    if move <= 0 then
+        ST.status = StT("chest_full")
+        return 0
+    end
+-- 先扣背包：扣不动就整次不搬，箱子保持原样（宁可不动，也不复制/吞物品）
+    local left = entry.count - move
+    local okSlot
+    if left > 0 then okSlot = B.SetInventorySlot(slot, item, left)
+    else okSlot = B.SetInventorySlot(slot, "", 0) end
+    if okSlot == false then
+        ST.status = StT("bag_write_failed")
+        return 0
+    end
+    ST.ChestSetSlot(target, item, targetCount + move)
+    ST.status = ""
+    return move
+end
+--  取物护栏（take-guard）
+--  取物是“先加背包、再扣容器格”的两步，两步分别走不同模组的同步：
+--    背包写进 _MCF_actors 的预测记录，容器格走 _MCF_world 的容器事务。
+--  正常情况下两帧内都会落地；但如果背包那次写入随后被共同事务**回滚**
+--  （版本冲突 / 死亡 / 重进），容器格却已经扣掉了，物品就净损失——
+--  也就是玩家看到的“取出来东西没了”。
+--  护栏不改写任何同步逻辑，只在几帧后做一次对账：
+--    · 容器格确实已经变成 have-moved（扣减落地了），
+--    · 但背包里这种物品的数量回到了取物前（加货被回滚了），
+--  才把容器格恢复成 have，把物品原样放回去（净损失 → 复原）。
+--  如果物品只是被用掉了/挪走了（背包数量 > before），护栏只记录、不动手，
+--  所以不会复制物品。
+local TAKE_GUARD_CHECKS = 8  -- 取物后对账的物理帧数（约 0.3 秒，足够让事务回滚落地）
+local takeGuards = {}
+QueueTakeGuard = function(kind, col, row, key, item, have, moved, before)
+    takeGuards[#takeGuards + 1] = {
+        kind = kind, col = col, row = row, key = key,
+        item = item, have = have, moved = moved, before = before,
+        age = 0,
+    }
+end
+local function FlushTakeGuards(frame)
+    if #takeGuards == 0 then return end
+    local keep = {}
+    for i = 1, #takeGuards do
+        local g = takeGuards[i]
+        g.age = (g.age or 0) + 1
+        if g.age < TAKE_GUARD_CHECKS then
+            keep[#keep + 1] = g
+        else
+            local ok, err = MCF_Invoke(function()
+                local now = InvCountOf(g.item)
+                local hold = g.have - g.moved  -- 容器格扣减后应当剩下的数量
+                local gained = now - g.before  -- 背包实际多出来的数量
+                local missing = g.moved - gained  -- 没留在背包里的部分 = 需要放回容器的数量
+                if missing <= 0 then
+                    STLog("take-guard ok item=" .. g.item .. " bag=" .. tostring(now) .. " before=" .. tostring(g.before))
+                    return
+                end
+                --  只有容器格的扣减确实落地了（当前数量 == hold）才复原，
+                --  否则说明事务没提交，容器格本来就没少，复原会凭空多东西。
+                local restoreTo
+                if g.kind == "chest" then
+                    local chest = ST.ChestState(false)
+                    local stack = type(chest) == "table" and chest.slots and chest.slots[g.key] or nil
+                    local cur = StackCount(stack)
+                    local curItem = type(stack) == "table" and stack.item or ""
+                    if cur ~= hold or (cur > 0 and curItem ~= g.item) then
+                        STLog("take-guard skip chest idx=" .. tostring(g.key) .. " cur=" .. tostring(cur) .. " hold=" .. tostring(hold))
+                        return
+                    end
+                    restoreTo = cur + missing
+                    ST.ChestSetSlot(g.key, g.item, restoreTo)
+                    STLog("take-guard RESTORED chest idx=" .. tostring(g.key) .. " item=" .. g.item .. " n=" .. tostring(missing) .. " now=" .. tostring(restoreTo))
+                else
+                    local state = ST.FurnaceState(false)
+                    local stack = type(state) == "table" and state[g.key] or nil
+                    local cur = StackCount(stack)
+                    local curItem = type(stack) == "table" and stack.item or ""
+                    if cur ~= hold or (cur > 0 and curItem ~= g.item) then
+                        STLog("take-guard skip furnace field=" .. tostring(g.key) .. " cur=" .. tostring(cur) .. " hold=" .. tostring(hold))
+                        return
+                    end
+                    local target = ST.FurnaceState(true)
+                    if type(target) == "table" then
+                        target[g.key] = { item = g.item, count = cur + missing }
+                        ST.BroadcastState(target)
+                    end
+                    STLog("take-guard RESTORED furnace field=" .. tostring(g.key) .. " item=" .. g.item .. " n=" .. tostring(missing))
+                end
+            end)
+            if not ok then STLog("take-guard failed: " .. tostring(err)) end
+        end
+    end
+    takeGuards = keep
+end
+function GiveToBagLater(item, count, source)  -- 排队把一件物品塞进背包（背包满则由归还流程丢在脚下/退回原格）
+    if type(item) ~= "string" or item == "" then return false end
+    count = math.floor(tonumber(count) or 0)
+    if count <= 0 then return false end
+    local pid = ST.pid
+    local got = TryGiveNow(item, count)
+    count = count - got
+    if count <= 0 then
+        STLog("toBag immediate item=" .. item .. " n=" .. tostring(got))
+        return true
+    end
+    local col, row = nil, nil
+    if type(ST.cell) == "table" then  -- 容器格坐标：拿不到人物位置时丢回容器旁
+        col, row = tonumber(ST.cell.col), tonumber(ST.cell.row)
+    end
+    cursorReturnSeq = cursorReturnSeq + 1
+    local box = { item = item, count = count, kind = ST.kind, col = col, row = row, tries = 0,
+        pid = pid, key = "mcf:cursor:" .. tostring(cursorReturnSeq) .. ":" .. tostring(item) }
+    if type(source) == "table" then  -- 记住这件东西来自哪个容器格：全部投递失败时原样放回去
+        box.source = { kind = source.kind, field = source.field, index = source.index,
+            col = tonumber(source.col) or col, row = tonumber(source.row) or row }
+    end
+    EnqueueCursorReturn(box)
+    return true
+end
+local function QueueCursorReturn()  -- 登记关闭界面时光标里的物品
+    local cursor = ST.cursor
+    if type(cursor) ~= "table" then return false end
+    return GiveToBagLater(cursor.item, cursor.count)
+end
+function MCFStationCursorClose()
+    QueueCursorReturn()
+    ST.cursor = nil
+    CursorMirror("", 0)
+    CursorPlayersCall("mcf_players_station_cursor_close", {})
+    ST.pendingCursorClose = { pid = ST.pid, tries = 0 }
+-- 关面板后 OnFrame 提前返回，光标控件在这里显式删掉（否则冻在屏幕上）
+    DeleteOne("", CURSOR_CNT)
+    DeleteOne("", CURSOR_CTL)
+    cursorSpriteCache = nil
+    cursorTextCache = nil
+end
+--  世界物理帧里归还光标物品：背包优先 -> 丢在人物脚下（绝不再用 0,0 兜底）
+local RETURN_RETRY_FRAMES = 150  -- 投放失败时最多重试的帧数（约 6 秒）
+local RETURN_WAIT_FRAMES = 50  -- 人物坐标暂时拿不到时先等（约 2 秒；开着背包时就是这种情况）
+--  全部投递都失败时的最后一招：把物品原样放回它出来的那个容器格。
+local function RestoreToSource(box, item, count)
+    local source = box.source
+    if type(source) ~= "table" then return false end
+    if source.kind == "H" then
+        local chest = ST.ChestState(true)
+        if type(chest) ~= "table" or type(chest.slots) ~= "table" then return false end
+        local index = math.floor(tonumber(source.index) or 0)
+        if index < 1 then return false end
+        if StackCount(chest.slots[index]) > 0 then return false end
+        chest.slots[index] = { item = item, count = count }
+        ST.BroadcastChestSlot(index)
+        return true
+    elseif source.kind == "F" then
+        local furnace = ST.FurnaceState(true)
+        if type(furnace) ~= "table" then return false end
+        local field = source.field
+        if field ~= "input" and field ~= "fuel" and field ~= "output" then return false end
+        if StackCount(furnace[field]) > 0 then return false end
+        furnace[field] = { item = item, count = count }
+        ST.BroadcastState(furnace)
+        return true
+    end
+    return false
+end
+--  彻底投不出去时的收尾：放回原容器格 -> 挂回玩家光标 -> 放弃（绝不静默删除）
+local function GiveUpCursorReturn(box, item, left)
+    if RestoreToSource(box, item, left) then
+        STLog("return-cursor restored item=" .. item .. " n=" .. tostring(left)
+            .. " source=" .. tostring(box.source and (box.source.index or box.source.field)))
+        ShiftCursorReturn()
+        return
+    end
+    local ack = CursorPlayersCall("mcf_players_station_cursor_set", { item, left })
+    STLog("return-cursor parked item=" .. item .. " n=" .. tostring(left) .. " ack=" .. tostring(ack))
+    ShiftCursorReturn()
+end
+local function FlushCursorReturn(frame)
+    local box = ST.pendingReturn
+    if box == nil then return end
+    local item = box.item
+    local left = math.floor(tonumber(box.count) or 0)
+    if type(item) ~= "string" or item == "" or left <= 0 then
+        ShiftCursorReturn()
+        return
+    end
+    box.tries = (tonumber(box.tries) or 0) + 1
+-- 记录里的光标同步清掉：关面板那一下是按键/控件回调，跨模组 CallScript 可能没送到，
+--   残留在记录里的光标会在下次开箱时"复活"（和已经还进背包的那份重复）。物理帧里重试直到清掉。
+    CursorPlayersCall("mcf_players_station_cursor_close", {})
+-- 人物真实位置：只有在物理帧里查才可靠（回调里的 CallScript 会拿到空壳）
+    local px, py, alive = nil, nil, false
+    local info = CursorPlayersCall("mcf_player_input_state", {})
+    if type(info) == "table" then
+        alive = (info.alive == true)
+        px, py = tonumber(info.x), tonumber(info.y)
+        if px == nil or py == nil or px ~= px or py ~= py then px, py = nil, nil end
+    end
+-- 1) 背包：走玩家模组的数据层加货（不要求人物可操控，背包面板开着也能收）
+    local pid = box.pid
+    if pid == nil and type(info) == "table" then pid = tonumber(info.pid) end
+    local added = CursorPlayersCall("mcf_players_give", { item, left, pid })
+    if type(added) == "table" then added = added.added end  -- 跨脚本返回值走表，数字兜底
+    added = tonumber(added) or 0
+    if added > 0 then left = left - math.floor(added) end
+--  部分收进背包后立刻记下剩余量：这一件还要在后续物理帧重试，
+--  期间玩家再点同物品的容器格会合并计数（EnqueueCursorReturn），
+--  不先扣掉已收的那部分就会重复入包。
+    box.count = left > 0 and left or 0
+    if left <= 0 then
+        ShiftCursorReturn()
+        STLog("return-cursor bag item=" .. item)
+        return
+    end
+-- 2) 背包放不下：丢在人物脚下；坐标暂时取不到（开着背包/换界面）先等，最后才退回容器格
+    local dropX, dropY = px, py
+    if dropX == nil or dropY == nil then
+        if box.tries < RETURN_WAIT_FRAMES then return end  -- 等人物位置恢复，别急着用格子坐标
+        if box.col ~= nil and box.row ~= nil then dropX, dropY = B.WorldFromCell(box.col, box.row) end
+    end
+    if dropX == nil or dropY == nil then
+        if box.tries < RETURN_RETRY_FRAMES then return end  -- 下一帧再定位
+        GiveUpCursorReturn(box, item, left)  -- 放回原格 / 挂回光标，绝不删
+        return
+    end
+    box.count = left
+    local key = box.key or ("mcf:cursor:" .. tostring(math.floor(tonumber(frame) or 0)))
+    local dropped = false
+    if alive then  -- 玩家事务掉落队列（带归属和落地动画）
+        dropped = (CursorPlayersCall("mcf_items_drop_from_player",
+            { item, left, dropX, dropY - 24, key, 0, 0, 3, 0.94 }) == true)
+    end
+    if not dropped then  -- 人物已死/离线/跨脚本调用失败：直接在世界坐标生成掉落物
+        dropped = (B.DropItem(item, left, dropX, dropY, key) == true)
+    end
+    if dropped then
+        STLog("return-cursor drop item=" .. item .. " n=" .. tostring(left)
+            .. " at=" .. tostring(math.floor(dropX)) .. "," .. tostring(math.floor(dropY)))
+        ShiftCursorReturn()
+    elseif box.tries >= RETURN_RETRY_FRAMES then
+        GiveUpCursorReturn(box, item, left)  -- 放回原格 / 挂回光标，绝不删
+    end
+end
+-- 通用：光标与一个格子的 MC 式交换
+--   箱子格 / 熔炉格 / 背包格共用这一套（ST.ChestClick / ST.FurnaceClick /
+--   ST.BagClick）；熔炉靠 opts.canPlace 拦原料/燃料、pickOnly 让产物格只出不进。
+--   关面板时 BagHandOnClose 会把手上的东西收进背包，并清掉记录里的 cursors.ch，
+--   所以“拿起来又关掉”既不会丢、也不会在下次开面板时变出第二份。
+--   get() -> { item, count } | nil；set(item, count)（count<=0 = 清空）
+--   opts.maxStack(item) 堆叠上限；opts.canPlace(item) 能否放入；
+--   opts.pickOnly 只出不进（熔炉产物格）
+--   返回 true = 有变化（调用方负责 Refresh）
+local function CursorExchange(right, get, set, opts)
+    opts = opts or {}
+    local cur = ST.cursor
+    local slot = get()
+    local have = StackCount(slot)
+    local function maxOf(item)
+        if type(opts.maxStack) == "function" then return opts.maxStack(item) or 64 end
+        return 64
+    end
+    if cur == nil then
+        if have <= 0 then return false end
+        if right then
+            local take = math.ceil(have / 2)  -- 右键拿一半（向上取整，MC 同款）
+            if opts.toBag == true then  -- 容器格：单击拿起直接收进背包（背包满就原样留在格子里）
+                local name = slot.item  -- ★ 先取名字：set() 可能重建/清空同一个表
+                local got = TryGiveNow(name, take)  -- ★ 先进包再扣格子：一个都没进就原样留着
+                if got <= 0 then
+                    ST.status = LangPick("背包已满", "Inventory full")
+                    return false
+                end
+                set(name, have - got)
+                return true
+            end
+            CursorSet(slot.item, take)
+            set(slot.item, have - take)
+        else
+            if opts.toBag == true then
+                local name = slot.item
+                local got = TryGiveNow(name, have)  -- ★ 先进包再扣格子
+                if got <= 0 then
+                    ST.status = LangPick("背包已满", "Inventory full")
+                    return false
+                end
+                set(name, have - got)
+                return true
+            end
+            CursorSet(slot.item, have)
+            set(slot.item, 0)
+        end
+        return true
+    end
+-- 手持中
+    if opts.pickOnly == true then
+-- 产物格：同类合进光标，异类不动，永不放入
+        if have <= 0 then return false end
+        if opts.toBag == true then  -- 产物格：单击直接收进背包
+            local name = slot.item
+            local got = TryGiveNow(name, have)  -- ★ 先进包再扣格子
+            if got <= 0 then
+                ST.status = LangPick("背包已满", "Inventory full")
+                return false
+            end
+            set(name, have - got)
+            return true
+        end
+        if slot.item == cur.item then
+--  和箱子一致：左键把同类并进光标（不超堆叠上限），右键只拿 1 个
+            local room = maxOf(cur.item) - cur.count
+            if room <= 0 then return false end
+            local take = math.min(have, room)
+            if right then take = math.min(take, 1) end
+            if take <= 0 then return false end
+            CursorSet(cur.item, cur.count + take)
+            set(slot.item, have - take)
+            return true
+        end
+        return false
+    end
+    if have <= 0 then
+        if type(opts.canPlace) == "function" and not opts.canPlace(cur.item) then return false end
+        if right then
+            CursorSet(cur.item, cur.count - 1)
+            set(cur.item, 1)
+        else
+            CursorClear()
+            set(cur.item, cur.count)
+        end
+        return true
+    end
+    if slot.item == cur.item then
+        if right then
+            local room = maxOf(cur.item) - have
+            if room <= 0 then return false end
+            set(cur.item, have + 1)
+            CursorSet(cur.item, cur.count - 1)
+        else
+            local room = maxOf(cur.item) - have
+            if room <= 0 then return false end
+            local move = math.min(room, cur.count)
+            set(cur.item, have + move)
+            CursorSet(cur.item, cur.count - move)
+        end
+        return true
+    end
+    if right then return false end
+-- 异类交换
+    if type(opts.canPlace) == "function" and not opts.canPlace(cur.item) then return false end
+    if opts.toBag == true then  -- 容器格：换出来的旧物品直接进背包，不留在光标上
+        local oldItem, oldCount = slot.item, have  -- ★ 先存旧值：set() 之后 slot 可能失效
+        local got = TryGiveNow(oldItem, oldCount)  -- ★ 先把旧物品收进背包，失败就整个交换不生效
+        if got <= 0 then
+            ST.status = LangPick("背包已满", "Inventory full")
+            return false
+        end
+        set(cur.item, cur.count)
+        if got < oldCount then
+            CursorSet(oldItem, oldCount - got)
+        else
+            CursorClear()
+        end
+        return true
+    end
+    set(cur.item, cur.count)
+    CursorSet(slot.item, have)
+    return true
+end
+--  箱子 / 背包格子的“鼠标拿起 + 分组”操作（和背包面板同款）
+local function MaxStackFor(item)
+    local n = tonumber(B.MaxStackOf(item)) or 64
+    if n <= 0 then n = 64 end
+    return math.floor(n)
+end
+-- 调试流水：当前光标上拿着什么
+local function CursorLog(tag)
+    local cursor = ST.cursor
+    if type(cursor) ~= "table" or (tonumber(cursor.count) or 0) <= 0 then
+        STLog("cursor " .. tag .. " hand=empty")
+        return
+    end
+    STLog("cursor " .. tag .. " hand=" .. tostring(cursor.item) .. " x" .. tostring(cursor.count))
+end
+--  商店某一格：点一下（拿取）= 购买，不搬动任何物品。
+--    货币是等级 Lv：本机先校验等级，通过后发 MCF_BW_Buy 由共同帧统一扣等级 / 发货。
+--    ★ 购买后立刻清空容器手持：商店格是虚拟商品，不能进入"拿起来"的状态。
+function ST.ShopClick(index)
+    local items = ST.shopItems
+    if type(items) ~= "table" then return false end
+    local sku = items[math.floor(tonumber(index) or 0)]
+    if type(sku) ~= "table" then return false end
+--  点击 = 购买：拿取状态在物理帧里统一清掉（跨模组调用不能放在按键回调里）
+    ST.shopClearHand = true
+    local pid = ST.shopPid
+    if pid == nil then return false end
+    local price = math.max(1, math.floor(tonumber(sku.price) or 1))
+    local count = math.max(1, math.floor(tonumber(sku.count) or 1))
+    local level = ShopWallet(pid)
+    local now = math.floor(tonumber(ST.frame) or 0)
+    if level < price then
+        ST.status = string.format(LangPick("等级不足：需要 %d 级，当前 %d 级",
+            "Not enough levels: need %d, have %d"), price, level)
+        ST.statusColour = COL_BAD_DARK
+        ST.statusUntil = now + 60
+        STLog("shop denied-level pid=" .. tostring(pid) .. " sku=" .. tostring(sku.id)
+            .. " price=" .. tostring(price) .. " have=" .. tostring(level))
+        return true
+    end
+    if type(MCF_CallScript) ~= "function" or type(MCF_Target) ~= "function" then
+        return false
+    end
+    local payload = string.format("%d|%s", math.floor(pid), tostring(sku.id))
+--  按键回调里不做跨模组调用：排队，物理帧里交给 _MCF 的广播入口
+    ST.shopBuyQueue = ST.shopBuyQueue or {}
+    ST.shopBuyQueue[#ST.shopBuyQueue + 1] = payload
+    if #ST.shopBuyQueue > 8 then table.remove(ST.shopBuyQueue, 1) end
+    ST.status = string.format(LangPick("已购买 %s x%d（-%d 级）", "Bought %s x%d (-%d Lv)"),
+        tostring(sku.label or sku.item or sku.id), count, price)
+    ST.statusColour = COL_OK_DARK
+    ST.statusUntil = now + 60
+    STLog("shop buy pid=" .. tostring(pid) .. " sku=" .. tostring(sku.id))
+    return true
+end
+-- 光标 <-> 箱子某一格
+--   空手：左键拿起整摞 / 右键拿起一半（分组）
+--   手持：左键放下（同类合并、异类交换）/ 右键放 1 个
+function ST.ChestClick(index, right)
+    index = math.floor(tonumber(index) or 0)
+    if index < 1 then return false end
+    local chest = ST.ChestState(true)
+    if type(chest) ~= "table" then return false end
+    chest.slots = chest.slots or {}
+    local changed = CursorExchange(right,
+        function() return chest.slots[index] end,
+        function(item, count) ST.ChestSetSlot(index, item, count) end,
+        { maxStack = MaxStackFor })
+    CursorLog("chest" .. tostring(index) .. (right and "-right" or "-left")
+        .. " changed=" .. tostring(changed == true))
+    if changed then ST.status = "" end
+    return changed
+end
+-- 光标 <-> 背包某一格（同款语义：拿起 / 放下 / 分组 / 交换）
+function ST.BagClick(slot, right)
+    slot = math.floor(tonumber(slot) or 0)
+    if slot < 1 then return false end
+    if B.PlayerId() == nil then
+        ST.status = StT("no_actor")
+        return false
+    end
+    local function setSlot(item, count)
+        count = math.floor(tonumber(count) or 0)
+        if type(item) ~= "string" or item == "" or count <= 0 then
+            B.SetInventorySlot(slot, "", 0)
+        else
+            B.SetInventorySlot(slot, item, count)
+        end
+    end
+    local changed = CursorExchange(right,
+        function() return B.InventorySlot(slot) end,
+        setSlot,
+        { maxStack = MaxStackFor })
+    CursorLog("bag" .. tostring(slot) .. (right and "-right" or "-left")
+        .. " changed=" .. tostring(changed == true))
+    if changed then ST.status = "" end
+    return changed
+end
+-- 光标 <-> 熔炉某一格（和箱子 ChestClick 完全同款语义）
+--   空手：左键拿起整摞 / 右键拿起一半
+--   手持：左键放下（同类合并、异类交换）/ 右键放 1 个
+function ST.FurnaceClick(field, right)
+    local state = ST.FurnaceState(true)
+    if type(state) ~= "table" then return false end
+    local function canPlace(item)
+        if field == "input" then return IsSmeltable(item) end
+        if field == "fuel" then return IsFuel(item) end
+        return false
+    end
+    local changed = CursorExchange(right,
+        function() return state[field] end,
+        function(item, count) return ST.FurnaceSetSlot(field, item, count) end,
+        { maxStack = MaxStackFor, canPlace = canPlace,
+          pickOnly = (field == "output") })
+    CursorLog("furnace-" .. tostring(field) .. (right and "-right" or "-left")
+        .. " changed=" .. tostring(changed == true))
+    if changed then ST.status = "" end
+    return changed
+end
+--  Q 键：只丢鼠标悬浮的那一格
+--  优先级：光标里拖着的那摞 → 箱子格 / 熔炉格 → 背包格。
+--  整摞 or 1 个由 whole 决定（Ctrl+Q 只丢 1 个）。丢不出去就原样留着。
+-- 丢到世界里：优先人物脚下，其次容器旁边（拿到坐标才动手，绝不静默删除）
+local function DropToWorld(item, count, tag)
+    if type(item) ~= "string" or item == "" then return 0 end
+    count = math.floor(tonumber(count) or 0)
+    if count <= 0 then return 0 end
+    local x, y = nil, nil
+    local info = CursorPlayersCall("mcf_player_input_state", {})
+    if type(info) == "table" then
+        x, y = tonumber(info.x), tonumber(info.y)
+        if x == nil or y == nil then x, y = nil, nil end
+    end
+    if x == nil and ST.cell ~= nil and ST.cell.col ~= nil then
+        x, y = B.WorldFromCell(ST.cell.col, ST.cell.row)
+    end
+    if x == nil then return 0 end
+    ST.dropSeq = (tonumber(ST.dropSeq) or 0) + 1
+    local key = string.format("stq:%s:%s:%s",
+        tostring(math.floor(ST.dropSeq)), tostring(tag), tostring(item))
+    if B.DropItem(item, count, x, y, key) ~= true then return 0 end
+    return count
+end
+function ST.DropHovered(whole)
+    if not ST.visible or not Exists() then return false end
+    whole = (whole == true)
+    local cursor = ST.cursor
+    if type(cursor) == "table" and StackCount(cursor) > 0 then
+        local n = 1
+        if whole then n = StackCount(cursor) end
+        local dropped = DropToWorld(cursor.item, n, "cursor")
+        if dropped <= 0 then return false end
+        local left = StackCount(cursor) - dropped
+        if left > 0 then CursorSet(cursor.item, left) else CursorClear() end
+        ST.status = ""
+        return true
+    end
+    if ST.kind ~= "chest" and ST.kind ~= "furnace" then return false end
+    local mx, my = MousePos()
+    if mx == nil then return false end
+    if ST.kind == "chest" then
+        local index = ST.ChestSlotAt(mx, my)
+        if index ~= nil then
+            local chest = ST.ChestState(false)
+            local stack = type(chest) == "table" and chest.slots and chest.slots[index] or nil
+            local have = StackCount(stack)
+            if have <= 0 then return false end
+            local n = have
+            if not whole then n = 1 end
+            local dropped = DropToWorld(stack.item, n, "chest" .. tostring(index))
+            if dropped <= 0 then return false end
+            ST.ChestSetSlot(index, stack.item, have - dropped)
+            ST.status = ""
+            return true
+        end
+    else
+        local field = ST.FurnaceSlotAt(mx, my)
+        if field ~= nil then
+            local state = ST.FurnaceState(false)
+            local stack = type(state) == "table" and state[field] or nil
+            local have = StackCount(stack)
+            if have <= 0 then return false end
+            local n = have
+            if not whole then n = 1 end
+            local dropped = DropToWorld(stack.item, n, "furnace-" .. tostring(field))
+            if dropped <= 0 then return false end
+            ST.FurnaceSetSlot(field, stack.item, have - dropped)
+            ST.status = ""
+            return true
+        end
+    end
+    local slot = ST.InvSlotAt(mx, my)
+    if slot ~= nil then
+        local entry = B.InventorySlot(slot)
+        local have = StackCount(entry)
+        if have <= 0 then return false end
+        if B.PlayerId() == nil then
+            ST.status = StT("no_actor")
+            return false
+        end
+        local n = have
+        if not whole then n = 1 end
+        local dropped = DropToWorld(entry.item, n, "bag" .. tostring(slot))
+        if dropped <= 0 then return false end
+        if have - dropped > 0 then
+            B.SetInventorySlot(slot, entry.item, have - dropped)
+        else
+            B.SetInventorySlot(slot, "", 0)
+        end
+        ST.status = ""
+        return true
+    end
+    return false
+end
+-- 右键按住拖动：每经过一格取 1 个到光标（MC 同款；光标上已有别的物品就不动）
+local function DripPickup(get, set)
+    local slot = get()
+    local have = StackCount(slot)
+    if have <= 0 then return false end
+    local cursor = ST.cursor
+    local holding = 0
+    if type(cursor) == "table" then
+        if cursor.item ~= slot.item then return false end  -- 拖动不换物品
+        holding = math.floor(tonumber(cursor.count) or 0)
+    end
+    if holding >= MaxStackFor(slot.item) then return false end
+    set(slot.item, have - 1)
+    CursorSet(slot.item, holding + 1)
+    return true
+end
+function ST.ChestDripPickup(index)
+    index = math.floor(tonumber(index) or 0)
+    if index < 1 then return false end
+    local chest = ST.ChestState(true)
+    if type(chest) ~= "table" then return false end
+    chest.slots = chest.slots or {}
+    local changed = DripPickup(function() return chest.slots[index] end,
+        function(item, count) ST.ChestSetSlot(index, item, count) end)
+    CursorLog("chest" .. tostring(index) .. "-drip changed=" .. tostring(changed == true))
+    return changed
+end
+function ST.FurnaceDripPickup(field)
+    local state = ST.FurnaceState(false)
+    if type(state) ~= "table" then return false end
+--  和箱子一样：产物格也能右键拖着一个个拿（FurnaceSetSlot 允许产物格减量）
+    if field ~= "input" and field ~= "fuel" and field ~= "output" then return false end
+    local changed = DripPickup(function() return state[field] end,
+        function(item, count) ST.FurnaceSetSlot(field, item, count) end)
+    CursorLog("furnace-" .. tostring(field) .. "-drip changed=" .. tostring(changed == true))
+    return changed
+end
+function ST.BagDripPickup(slot)
+    slot = math.floor(tonumber(slot) or 0)
+    if slot < 1 then return false end
+    if B.PlayerId() == nil then return false end
+    local changed = DripPickup(function() return B.InventorySlot(slot) end,
+        function(item, count)
+            if type(item) ~= "string" or item == "" or (tonumber(count) or 0) <= 0 then
+                B.SetInventorySlot(slot, "", 0)
+            else
+                B.SetInventorySlot(slot, item, math.floor(tonumber(count) or 0))
+            end
+        end)
+    CursorLog("bag" .. tostring(slot) .. "-drip changed=" .. tostring(changed == true))
+    return changed
+end
+
+--  鼠标事件（由 _MCF_functions/script.lua 的 OnKey 转进来）
+--  只在熔炉界面开着时生效：点格子就拿放，点面板外不处理。
+--  快捷操作（补齐，和背包面板对齐）
+-- 数字键 1..9：把鼠标指着的那件物品送去快捷栏第 n 格
+function ST.QuickToHotbar(n)
+    n = math.floor(tonumber(n) or 0)
+    if n < 1 or n > 9 then return false end
+    local mx, my = MousePos()
+    if mx == nil then return false end
+    local slot = ST.InvSlotAt(mx, my)
+    if slot == nil then return false end
+-- 快捷栏是背包最后 9 格
+    local total = INV_TOTAL
+    local target = total - 9 + n
+    if target == slot then return true end
+    local src = B.InventorySlot(slot)  -- { item=, count= } 或 nil
+    if src == nil then return false end
+    local dst = B.InventorySlot(target)
+    local maxStack = B.MaxStackOf(src.item)
+    if dst ~= nil and dst.item == src.item and dst.count < maxStack then
+-- 同种合并
+        local move = math.min(maxStack - dst.count, src.count)
+        if move <= 0 then return false end
+        B.SetInventorySlot(target, dst.item, dst.count + move)
+        if src.count > move then
+            B.SetInventorySlot(slot, src.item, src.count - move)
+        else
+            B.SetInventorySlot(slot, "", 0)
+        end
+    else
+-- 异类 / 空格：交换
+        B.SetInventorySlot(target, src.item, src.count)
+        if dst ~= nil then
+            B.SetInventorySlot(slot, dst.item, dst.count)
+        else
+            B.SetInventorySlot(slot, "", 0)
+        end
+    end
+    return true
+end
+-- 数字键入口（由 _MCF_players 的 OnKey 转发进来）
+-- Shift 是否按着（由根脚本 OnKey 维护）
+function ST.shiftHeld()
+    if ST.shiftDown == true then return true end
+-- _MCF_players 可能先收到 Shift 并把它当成"人物操控键"吞掉，
+-- 导致本模组的 shiftDown 收不到；向玩家模组查实时状态兜底。
+    if type(CallScript) ~= "function" then return false end
+    local ok, held = MCF_Invoke(CallScript, MCF_Target("_mcf_players"), -1,
+        "mcf_players_shift_down", {})
+    return ok and held == true
+end
+function ST.OnDigitKey(n)
+    if not ST.visible or not Exists() then return false end
+    if ST.kind ~= "furnace" and ST.kind ~= "chest" then return false end
+    local ok = ST.QuickToHotbar(n)
+    if ok then ST.Refresh() end
+    return ok
+end
+--  箱子界面的"右键拖动平均分配"
+--  和背包 / 工作台同一套语义：手里拿着一摞，按住右键扫过箱子格 / 背包格，
+--  **每划过一格就立刻重新平分并刷新界面**；松手时再结算一次，零头留在鼠标上。
+--  一格都没扫到 = 一次普通右键（拿一半 / 放 1 个），单手点击手感不变。
+--  熔炉维持原来的"每格放 1 个"：炉子格子少、容量规则也多，平分意义不大。
+ST.splitSession = nil  -- 平分会话：{ item, total, slots = {{key, base, get, set}}, visited, remaining, start }
+
+local function SplitTargetAt(mx, my)
+    if ST.kind ~= "chest" then return nil end
+    local chestIndex = ST.ChestSlotAt(mx, my)
+    if chestIndex ~= nil then
+        local chest = ST.ChestState(true)
+        if type(chest) ~= "table" then return nil end
+        chest.slots = chest.slots or {}
+        local index = chestIndex
+        return {
+            key = "chest" .. tostring(index),
+            get = function() return chest.slots[index] end,
+            set = function(item, count) return ST.ChestSetSlot(index, item, count) end,
+        }
+    end
+    local slot = ST.InvSlotAt(mx, my)
+    if slot == nil then return nil end
+    return {
+        key = "bag" .. tostring(slot),
+        get = function() return B.InventorySlot(slot) end,
+        set = function(item, count)
+            if type(item) ~= "string" or item == "" or (tonumber(count) or 0) <= 0 then
+                return B.SetInventorySlot(slot, "", 0)
+            end
+            return B.SetInventorySlot(slot, item, math.floor(tonumber(count) or 0))
+        end,
+    }
+end
+
+--  重新平分并写回（每格先 floor(total/n)，余数从第一格起补 1，受堆叠上限限制）
+local function SplitRebalance()
+    local st = ST.splitSession
+    if type(st) ~= "table" then return 0 end
+    local n = #st.slots
+    local total = math.floor(tonumber(st.total) or 0)
+    if n < 1 or total <= 0 then return 0 end
+    local maxStack = MaxStackFor(st.item)
+    local share = math.floor(total / n)
+    local left = total
+    local i, slot
+    for i = 1, n do
+        slot = st.slots[i]
+        local room = maxStack - slot.base
+        if room < 0 then room = 0 end
+        local take = share
+        if take > room then take = room end
+        if take > left then take = left end
+        slot.alloc = take
+        left = left - take
+    end
+    local guard = 0
+    while left > 0 and guard <= maxStack + n do
+        local progressed = false
+        for i = 1, n do
+            if left <= 0 then break end
+            slot = st.slots[i]
+            if slot.alloc < (maxStack - slot.base) then
+                slot.alloc = slot.alloc + 1
+                left = left - 1
+                progressed = true
+            end
+        end
+        if not progressed then break end
+        guard = guard + 1
+    end
+    local written = 0
+    for i = 1, n do
+        slot = st.slots[i]
+        local want = slot.base + slot.alloc
+        local entry = slot.get()
+        local have = 0
+        if type(entry) == "table" then have = math.floor(tonumber(entry.count) or 0) end
+        if have ~= want then
+            if slot.set(st.item, want) ~= false then written = written + 1 end
+        end
+    end
+    local remain = left
+    if remain < 0 then remain = 0 end
+    st.remaining = remain
+    if remain > 0 then CursorSet(st.item, remain) else CursorClear() end
+    if written > 0 then ST.Refresh() end
+    return written
+end
+
+local function SplitBegin(startKey, keepStart)
+    ST.splitSession = nil
+    local cursor = ST.cursor
+    if type(cursor) ~= "table" then return false end
+    if type(cursor.item) ~= "string" or cursor.item == "" then return false end
+    local count = math.floor(tonumber(cursor.count) or 0)
+    if count < 2 then return false end
+    local st = {
+        item = cursor.item,
+        total = count,
+        slots = {},
+        visited = {},
+        remaining = count,
+    }
+    if startKey ~= nil then
+        if keepStart == true then st.start = startKey else st.visited[startKey] = true end
+    end
+    ST.splitSession = st
+    return true
+end
+
+local function SplitHover(mx, my)
+    local st = ST.splitSession
+    if type(st) ~= "table" then return false end
+    if mx == nil or my == nil then return false end
+    local target = SplitTargetAt(mx, my)
+    if target == nil then return false end
+--  还停在"按下那一格"：这一格不算划过（否则原地按住右键就变成把整摞倒进去）
+    if st.start ~= nil and target.key == st.start then return false end
+    local changed = false
+    local function Record(t)
+        if t == nil or st.visited[t.key] then return false end
+        local entry = t.get()
+        local base = 0
+        if type(entry) == "table" then base = math.floor(tonumber(entry.count) or 0) end
+        local maxStack = MaxStackFor(st.item)
+        if type(entry) == "table" and entry.item ~= st.item then
+            st.visited[t.key] = true
+            return false
+        end
+        if base >= maxStack then
+            st.visited[t.key] = true
+            return false
+        end
+        st.visited[t.key] = true
+        st.slots[#st.slots + 1] = { key = t.key, base = base, get = t.get, set = t.set }
+        return true
+    end
+    if st.start ~= nil then
+        local startKey = st.start
+        st.start = nil
+-- 起点格按当前鼠标位置反查（箱子格 / 背包格都能命中）
+        local startTarget = nil
+        if type(startKey) == "string" then
+            local idx = tonumber(string.match(startKey, "^chest(%d+)$"))
+            if idx ~= nil then
+                local chest = ST.ChestState(true)
+                if type(chest) == "table" then
+                    chest.slots = chest.slots or {}
+                    startTarget = {
+                        key = startKey,
+                        get = function() return chest.slots[idx] end,
+                        set = function(item, count) return ST.ChestSetSlot(idx, item, count) end,
+                    }
+                end
+            else
+                local bagSlot = tonumber(string.match(startKey, "^bag(%d+)$"))
+                if bagSlot ~= nil then
+                    startTarget = {
+                        key = startKey,
+                        get = function() return B.InventorySlot(bagSlot) end,
+                        set = function(item, count)
+                            if type(item) ~= "string" or item == "" or (tonumber(count) or 0) <= 0 then
+                                return B.SetInventorySlot(bagSlot, "", 0)
+                            end
+                            return B.SetInventorySlot(bagSlot, item, math.floor(tonumber(count) or 0))
+                        end,
+                    }
+                end
+            end
+        end
+        changed = Record(startTarget) or changed
+    end
+    changed = Record(target) or changed
+    if not changed then return false end
+    SplitRebalance()
+    return true
+end
+
+local function SplitRelease(mx, my)
+    if type(ST.splitSession) ~= "table" then return 0 end
+    if mx ~= nil and my ~= nil then SplitHover(mx, my) end
+    local written = SplitRebalance()
+    ST.splitSession = nil
+    return written
+end
+
+function ST.OnMouse(key, down)
+    if down ~= true then
+--  鼠标松开才允许下一次商店购买（按住右键时引擎会连发 down）
+        if key == "mouse left" or key == "mouse right" then
+            ST.shopPressKey = nil
+        end
+        if key == "mouse right" then
+-- 松开右键：平分会话最终结算（拖动中已经在每帧重分并刷新了界面）
+            local mx, my = MousePos()
+            local committed = SplitRelease(mx, my)
+            local pending = ST.splitPressPending == true
+            ST.splitPressPending = false
+            ST.rightHeld = false
+            ST.rightDone = nil
+-- 一格都没分出去 = 这一整次就是一次普通右键：补上原来的单击语义
+            if pending and committed < 1 and mx ~= nil and ST.visible and Exists()
+                and ST.kind == "chest" then
+                local chestIndex = ST.ChestSlotAt(mx, my)
+                if chestIndex ~= nil then
+                    if ST.ChestClick(chestIndex, true) then ST.Refresh() end
+                else
+                    local bagSlot = ST.InvSlotAt(mx, my)
+                    if bagSlot ~= nil then
+                        if ST.BagClick(bagSlot, true) then ST.Refresh() end
+                    end
+                end
+            end
+        end
+-- 松开：结束 Shift 拖动，但仍然吞掉
+        if key == "mouse left" then
+            ST.leftHeld = false
+            ST.dragMode = nil
+            ST.dragDone = nil
+            ST.downRegion = nil
+        end
+        if not ST.visible or not Exists() then return false end
+        return true
+    end
+    if not ST.visible or not Exists() then return false end
+    if ST.kind ~= "furnace" and ST.kind ~= "chest" and ST.kind ~= "shop" then return false end
+    local mx, my = MousePos()
+    if mx == nil then return true end
+--  商店：只认箱子里的那几格，点一下就买；面板其余位置一律吞掉（不会拖动物品）
+--  ★ 只认"按下沿"：引擎按住鼠标会连发 down，不去重会连续扣等级。
+    if ST.kind == "shop" then
+        if ST.shopPressKey ~= key then
+            ST.shopPressKey = key
+            local shopIndex = ST.ChestSlotAt(mx, my)
+            if shopIndex ~= nil and ST.ShopClick(shopIndex) then ST.Refresh() end
+        end
+        return true
+    end
+    local right = (key == "mouse right")
+    if right then
+        ST.rightDone = ST.rightDone or {}
+        local hit = ST.ChestSlotAt(mx, my)  -- 箱子目标槽位
+        local region = hit and ("chest" .. tostring(hit)) or nil  -- 当前鼠标操作区域
+        if ST.kind == "furnace" then region = ST.FurnaceSlotAt(mx, my) end
+        if region == nil then
+            hit = ST.InvSlotAt(mx, my)
+            region = hit and ("bag" .. tostring(hit)) or "outside"
+        end
+        if ST.rightDone[region] then return true end
+        ST.rightHeld = true
+        ST.rightDone[region] = true
+--  箱子：手里有整摞且没按 Shift → 进"平分拖动"，这一下先不放 1 个。
+--  熔炉维持原样（每格放 1 个）：炉子格子少、规则多，平分意义不大。
+        local shiftNow = (type(ST.shiftHeld) == "function") and ST.shiftHeld() or false
+        if ST.kind == "chest" and shiftNow ~= true then
+            local cursor = ST.cursor
+            local count = 0
+            if type(cursor) == "table" then count = math.floor(tonumber(cursor.count) or 0) end
+            if count >= 2 and region ~= "outside" then
+                if SplitBegin(region, true) then
+                    ST.splitPressPending = true
+                    return true
+                end
+            end
+        end
+    elseif key == "mouse left" and ST.leftHeld then
+        return true
+    end
+    local shift = (type(ST.shiftHeld) == "function") and ST.shiftHeld() or false
+-- 左键按下：开始一个新的拖动周期
+    if key == "mouse left" then
+        ST.leftHeld = true
+        ST.dragMode = nil
+        ST.dragDone = {}
+        ST.downRegion = nil
+        if ST.kind == "chest" then
+            if ST.ChestSlotAt(mx, my) ~= nil then
+                ST.downRegion = "take"
+            elseif ST.InvSlotAt(mx, my) ~= nil then
+                ST.downRegion = "store"
+            end
+        elseif ST.kind == "furnace" then
+            if ST.FurnaceSlotAt(mx, my) ~= nil then
+                ST.downRegion = "take"
+            elseif ST.InvSlotAt(mx, my) ~= nil then
+                ST.downRegion = "store"
+            end
+        end
+    end
+-- 箱子：和背包面板一样的操作（鼠标拿起 / 放下 / 右键分组）
+    ST.dragDone = ST.dragDone or {}
+    if ST.kind == "chest" then
+        local shift = (type(ST.shiftHeld) == "function") and ST.shiftHeld() or false
+        local chestIndex = ST.ChestSlotAt(mx, my)
+        if chestIndex ~= nil then
+            if shift then
+                ST.TakeChestSlot(chestIndex, right)
+            else
+                ST.ChestClick(chestIndex, right)
+            end
+            ST.dragMode = "take"
+            ST.dragDone[chestIndex] = true   -- 右键点击时没有上面的左键初始化
+            ST.Refresh()
+            return true
+        end
+        local invSlot = ST.InvSlotAt(mx, my)
+        if invSlot ~= nil then
+            if shift then
+-- Shift+左键：背包这一格整摞（右键一个）直接塞进箱子
+                local moved = ST.StoreChest(invSlot, right)
+                if moved > 0 then
+                    ST.dragMode = "store"
+                    ST.dragDone[invSlot] = true
+                end
+            else
+-- 普通点击：拿起背包这一格（空手）/ 把光标上的放回去（手持）
+                ST.BagClick(invSlot, right)
+                ST.dragMode = "store"
+                ST.dragDone[invSlot] = true
+            end
+            ST.Refresh()
+            return true
+        end
+        return true
+    end
+-- 熔炉三个格子：和箱子一致 —— 鼠标拿起 / 放下 / 右键分组
+--   Shift+点击 = 整摞（右键一半）快速转移：炉子格 -> 背包
+    local field = ST.FurnaceSlotAt(mx, my)
+    if field ~= nil then
+        if shift then
+            ST.FurnaceShiftTake(field, right)
+        else
+            ST.FurnaceClick(field, right)
+        end
+        ST.dragMode = "take"
+        ST.dragDone[field] = true
+        ST.Refresh()
+        return true
+    end
+-- 玩家物品栏：普通点击 = 光标拿起/放下；Shift+点击 = 直接塞进对应炉子格
+--  （能烧的进原料格，燃料进燃料格；右键只塞一半）
+    local slot = ST.InvSlotAt(mx, my)
+    if slot ~= nil then
+        if shift then
+            local entry = B.InventorySlot(slot)
+            local want = nil
+            if entry ~= nil then
+                want = entry.count
+                if right then want = math.max(1, math.ceil(entry.count / 2)) end
+            end
+            ST.ClickInventorySlot(slot, want)
+        else
+            ST.BagClick(slot, right)
+        end
+        ST.dragMode = "store"
+        ST.dragDone[slot] = true
+        ST.Refresh()
+        return true
+    end
+    return true
+end
+function ST.OnControlActivated(name)
+    if not ST.visible or type(name) ~= "string" then return false end
+    if name == CLOSE then
+        ST.Close()
+        return true
+    end
+    if name == PREV then
+        ST.page = ST.page - 1
+        if ST.page < 1 then ST.page = 1 end
+        ST.Build()
+        return true
+    end
+    if name == NEXT then
+        local list = ST.List()
+        local pages = math.max(1, math.ceil(#list / RowsPerPage()))
+        ST.page = ST.page + 1
+        if ST.page > pages then ST.page = pages end
+        ST.Build()
+        return true
+    end
+    if name == CRAFT_BTN then
+        ST.CraftSelected()
+        return true
+    end
+    if name == LOAD_INPUT then
+        ST.LoadInput()
+        return true
+    end
+    if name == LOAD_FUEL then
+        ST.LoadFuel()
+        return true
+    end
+    if name == TAKE_OUTPUT then
+        ST.TakeOutput()
+        return true
+    end
+    local index = tonumber(string.match(name, "^MCFF_STATION_ROW_(%d+)$"))
+    if index ~= nil then
+        local rows = RowsPerPage()
+        local target = (ST.page - 1) * rows + index
+        local list = ST.List()
+        if target >= 1 and target <= #list then
+            ST.selected = target
+            ST.Build()
+        end
+        return true
+    end
+    return false
+end
+--  生命周期
+-- 显示帧：面板开着时定期刷新（背包数量 / 熔炉进度会变）
+function ST.OnFrame()
+    ST.frame = (tonumber(ST.frame) or 0) + 1  -- 旧存档/热重载可能留下 nil，先兜底再自增
+    if not ST.visible then return end
+--  光标渲染：跟鼠标走（，面板根级控件 + 数量角标）
+    CursorVisualUpdate()
+--  按住右键的拖动（起 MC 语义）：
+--    · 手上拿着东西 -> 拖过箱子格 / 熔炉原料·燃料格，每格放 1 个（原版行为）
+--    · 空手 -> 保持原来的"背包 -> 容器"逐格补搬（一次 1 个的便捷搬运）
+    if ST.rightHeld == true then
+        local mx, my = MousePos()
+        if mx ~= nil and type(ST.splitSession) == "table" then
+--  箱子平分会话：每帧按当前鼠标位置重分一次并立刻刷新界面（不用等松手）
+            SplitHover(mx, my)
+        elseif mx ~= nil then
+            if ST.cursor ~= nil then
+--  手持拖动：每经过一个新格子放 1 个（箱子格 / 背包格都放，MC 同款）
+                local hitChest = (ST.kind == "chest") and ST.ChestSlotAt(mx, my) or nil
+                local hitBag = (ST.kind == "chest") and ST.InvSlotAt(mx, my) or nil
+                local hitField = (ST.kind == "furnace") and ST.FurnaceSlotAt(mx, my) or nil
+                local region = nil
+                if hitChest ~= nil then
+                    region = "chest" .. tostring(hitChest)
+                elseif hitBag ~= nil then
+                    region = "bag" .. tostring(hitBag)
+                elseif hitField ~= nil then
+                    region = tostring(hitField)
+                end
+                if region ~= nil then
+                    ST.rightDone = ST.rightDone or {}
+                    if not ST.rightDone[region] then
+                        ST.rightDone[region] = true
+                        local changed = false
+                        if hitChest ~= nil then
+-- 手持右键拖过箱子格：每格放 1 个
+                            changed = ST.ChestClick(hitChest, true)
+                        elseif hitBag ~= nil then
+-- 手持右键拖过背包格：每格放回 1 个
+                            changed = ST.BagClick(hitBag, true)
+                        elseif hitField ~= nil then
+                            changed = ST.FurnaceClick(hitField, true)
+                        end
+                        if changed then ST.Refresh() end
+                    end
+                end
+            else
+                local dragChest = (ST.kind == "chest") and ST.ChestSlotAt(mx, my) or nil
+                local dragBag = (ST.kind == "chest") and ST.InvSlotAt(mx, my) or nil
+                local dragField = (ST.kind == "furnace") and ST.FurnaceSlotAt(mx, my) or nil
+                if dragChest ~= nil or dragBag ~= nil or dragField ~= nil then
+                    ST.rightDone = ST.rightDone or {}
+                    local region = (dragChest ~= nil) and ("chest" .. tostring(dragChest))
+                        or ((dragBag ~= nil) and ("bag" .. tostring(dragBag)) or tostring(dragField))
+                    if not ST.rightDone[region] then
+                        ST.rightDone[region] = true
+                        local changed = false
+                        if dragChest ~= nil then
+                            changed = ST.ChestDripPickup(dragChest)
+                        elseif dragBag ~= nil then
+                            changed = ST.BagDripPickup(dragBag)
+                        elseif dragField ~= nil then
+                            changed = ST.FurnaceDripPickup(dragField)
+                        end
+                        if changed then ST.Refresh() end
+                    end
+                end
+            end
+        end
+    end
+-- 箱子/熔炉 Shift+左键拖动：OnKey 只在按下/松开时来一次，中间移动没有回调，
+-- 必须像背包的 Shift 拖动一样按当前鼠标位置每帧补搬。
+    if (ST.kind == "chest" or ST.kind == "furnace") and ST.leftHeld == true then
+        local shiftHeld = ST.shiftHeld()
+        if shiftHeld ~= true then
+            ST.dragMode = nil
+            ST.dragDone = nil
+        elseif ST.dragMode == nil and ST.downRegion ~= nil then
+-- 左键先按下、Shift 后补上：按按下时的区域补开拖动
+            ST.dragMode = ST.downRegion
+            ST.dragDone = {}
+            local mx0, my0 = MousePos()
+            if mx0 ~= nil then
+                local start
+                if ST.kind == "chest" then
+                    start = (ST.dragMode == "take")
+                        and ST.ChestSlotAt(mx0, my0) or ST.InvSlotAt(mx0, my0)
+                else
+                    start = (ST.dragMode == "take")
+                        and ST.FurnaceSlotAt(mx0, my0) or ST.InvSlotAt(mx0, my0)
+                end
+                if start ~= nil then ST.dragDone[start] = true end
+            end
+        end
+        if ST.dragMode ~= nil and shiftHeld == true then
+            local mx, my = MousePos()
+            if mx ~= nil then
+                local moved = false
+                if ST.dragMode == "take" then
+                    if ST.kind == "chest" then
+                        local index = ST.ChestSlotAt(mx, my)
+                        if index ~= nil and not (ST.dragDone and ST.dragDone[index]) then
+                            ST.dragDone = ST.dragDone or {}
+                            ST.dragDone[index] = true
+                            moved = ST.ClickChestSlot(index, false)
+                        end
+                    else
+                        local field = ST.FurnaceSlotAt(mx, my)
+                        if field ~= nil and not (ST.dragDone and ST.dragDone[field]) then
+                            ST.dragDone = ST.dragDone or {}
+                            ST.dragDone[field] = true
+                            moved = ST.FurnaceShiftTake(field, false)
+                        end
+                    end
+                elseif ST.dragMode == "store" then
+                    local slot = ST.InvSlotAt(mx, my)
+                    if slot ~= nil and not (ST.dragDone and ST.dragDone[slot]) then
+                        ST.dragDone = ST.dragDone or {}
+                        ST.dragDone[slot] = true
+                        if ST.kind == "chest" then
+                            moved = ST.ClickInventorySlotToChest(slot, false)
+                        else
+                            moved = ST.ClickInventorySlot(slot, false)
+                        end
+                    end
+                end
+                if moved == true then ST.Refresh() end
+            end
+        end
+    end
+    if ST.frame % 15 == 0 then
+        ST.Refresh()
+    end
+--  商店悬停提示框：面板是 _MCF_world 自己的控件，_MCF 那边的背包 tooltip 够不到，
+--  这里每帧跟着鼠标画（只在换格 / 等级变化时才重建控件）
+    ST.ShopTipFrame()
+end
+--  物理帧兜底：把"关面板时没送进背包"的物品继续送（进包 -> 丢地上 -> 退回原格）
+local function FlushCloseBag(frame)
+    local queue = ST.closeBag
+    if type(queue) ~= "table" then return end
+    if #queue == 0 then
+        ST.closeBag = nil
+        return
+    end
+    local index = 1
+    while index <= #queue do
+        local box = queue[index]
+        local n = math.floor(tonumber(box.count) or 0)
+        if n <= 0 then
+            table.remove(queue, index)
+        else
+            box.tries = (tonumber(box.tries) or 0) + 1
+            local moved, added, dropped = MoveContainerToBag(box.item, n, box.refundKey)
+            if moved > 0 then
+                box.count = n - moved
+                STLog("close-bag retry item=" .. tostring(box.item) .. " left=" .. tostring(box.count)
+                    .. " added=" .. tostring(added) .. " dropped=" .. tostring(dropped)
+                    .. " try=" .. tostring(box.tries))
+            end
+            if box.count <= 0 then
+                table.remove(queue, index)
+            elseif box.tries > CLOSE_BAG_TRIES then
+                table.remove(queue, index)
+                local left = box.count
+                local restored = RestoreToSource(box, box.item, left)  -- 最后一招 1：放回原容器格
+                if not restored and B.DropItem ~= nil and box.col ~= nil and box.row ~= nil then
+                    local wx, wy = B.WorldFromCell(box.col, box.row)  -- 最后一招 2：掉在容器旁边
+                    if wx ~= nil and wy ~= nil then
+                        restored = (B.DropItem(box.item, left, wx, wy,
+                            "closebag:" .. tostring(frame) .. ":" .. tostring(box.item)) == true)
+                    end
+                end
+                if not restored then
+-- 最后一招 3：再要一次玩家模块的"进包 / 装不下丢脚下"
+--   （容器格已经关了，退回原格也可能失败；这一步不依赖容器坐标）
+                    local moved3 = MoveContainerToBag(box.item, left, box.refundKey)
+                    if moved3 > 0 then
+                        left = left - moved3
+                        restored = left <= 0
+                    end
+                end
+                STLog("close-bag give-up item=" .. tostring(box.item) .. " n=" .. tostring(left)
+                    .. " restored=" .. tostring(restored))
+                if not restored then
+                    STLog("close-bag LOST item=" .. tostring(box.item) .. " n=" .. tostring(left))
+                end
+            else
+                index = index + 1
+            end
+        end
+    end
+end
+-- 物理帧：推进炉子；顺便处理“背包打开了 / 人物没了”时自动关闭
+function ST.Update(frame)
+    ST.frame = frame or ST.frame  -- 取物护栏/延迟流程要用当前物理帧
+    ST.ProcessPending()
+--  商店购买 / 关闭：按键回调里只排队，物理帧里交给 _MCF 自己的广播入口
+--  （跨模组 SendScriptEvent 从 _MCF_world 发不到 _mcf，必须由 _MCF 转发）。
+    if type(MCF_CallScript) == "function" and type(MCF_Target) == "function" then
+        local queue = ST.shopBuyQueue
+        if type(queue) == "table" and #queue > 0 then
+            ST.shopBuyQueue = nil
+            for i = 1, #queue do
+                local ok, ret = MCF_Invoke(MCF_CallScript, MCF_Target("_mcf"), -1,
+                    "mcf_bw_buy_request", { queue[i] }, nil)
+                STLog("shop-buy-request " .. tostring(queue[i])
+                    .. " ok=" .. tostring(ok) .. " ret=" .. tostring(ret))
+            end
+        end
+        if type(ST.shopClosePending) == "table" then
+            local pending = ST.shopClosePending
+            pending.tries = (tonumber(pending.tries) or 0) + 1
+            local ok, ret = MCF_Invoke(MCF_CallScript, MCF_Target("_mcf"), -1,
+                "mcf_bw_close_request", { pending.pid }, nil)
+            STLog("shop-close-request pid=" .. tostring(pending.pid)
+                .. " ok=" .. tostring(ok) .. " ret=" .. tostring(ret)
+                .. " try=" .. tostring(pending.tries))
+            if (ok == true and ret == true) or pending.tries >= 3 then
+                ST.shopClosePending = nil
+            end
+        end
+    end
+-- 关闭面板的跨模组通知在按键回调里可能整个丢掉：物理帧里补发两遍（幂等）。
+--   mcf_players_station_cursor_close 只清代理与 cursors.ch，多调几次没有副作用。
+    local pendingClose = ST.pendingCursorClose
+    if type(pendingClose) == "table" then
+        pendingClose.tries = (tonumber(pendingClose.tries) or 0) + 1
+        CursorPlayersCall("mcf_players_station_cursor_close", { pendingClose.pid })
+--  镜头状态同样补发：只在面板确实没开时发，避免把刚打开的工作台/合成台镜头又解锁
+        if not ST.visible then SetUIStateOpen("station", false) end
+        if pendingClose.tries >= 3 then ST.pendingCursorClose = nil end
+    end
+-- 关闭界面时拿着的物品在这里归还（背包 -> 脚下）。必须放在 visible 提前返回之前：
+--   关面板的那一帧 ST.visible 已经是 false 了。
+    local okReturn, returnErr = MCF_Invoke(FlushCursorReturn, frame or 0)
+    if not okReturn then STLog("return-cursor failed: " .. tostring(returnErr)) end
+    local okCloseBag, closeBagErr = MCF_Invoke(FlushCloseBag, frame or 0)
+    if not okCloseBag then STLog("close-bag flush failed: " .. tostring(closeBagErr)) end
+    local okGuard, guardErr = MCF_Invoke(FlushTakeGuards, frame or 0)
+    if not okGuard then STLog("take-guard failed: " .. tostring(guardErr)) end
+    ST.TickFurnaces(frame or 0)
+-- 箱子没有每帧逻辑，只在低频节拍做一次"方块还在不在"的自愈。
+--   不能放进 TickFurnaces：那里没有炉子数据会提前 return。
+    if (frame or 0) % 50 == 0 and type(data) == "table" then
+        ValidateChests()
+    end
+    if not ST.visible then return end
+--  商店：物理帧里登记光标代理（恢复上次残留手持），随后把手持退回背包 ——
+--  商店格是虚拟商品，不允许出现"拿起来"的状态。
+    if ST.shopInit == true then
+        ST.shopInit = nil
+        if ST.kind == "shop" then
+            MCFStationCursorOpen()
+            ST.shopClearHand = true
+        end
+    end
+    if ST.shopClearHand == true then
+        ST.shopClearHand = nil
+        if ST.kind == "shop" then
+            ClearShopHand()
+            ST.Refresh()
+        end
+    end
+    if (frame or 0) % 25 == 0 then
+        if B.InventoryVisible() or B.PlayerId() == nil then
+            ST.Close()
+        end
+    end
+end
+function ST.Reset()
+--  换局：控件由引擎自己清了，这里不走 Destroy，值缓存必须手工作废
+    ResetSetterCache()
+    ST.visible = false
+    ST.rightHeld = false
+    ST.rightDone = nil
+    ST.splitSession = nil
+    ST.splitPressPending = false
+    ST.built = false
+    ST.kind = nil
+    ST.cell = nil
+    ST.selected = 1
+    ST.page = 1
+    ST.status = ""
+    ST.statusColour = nil
+    ST.statusUntil = nil
+    ST.shopPressKey = nil
+    ST.shopClearHand = nil
+    ST.shopInit = nil
+    ST.shopBuyQueue = nil
+    ST.shopClosePending = nil
+    ST.shopItems = nil
+    ST.shopLevel = nil
+    ST.shopPid = nil
+    ST.shopTitle = nil
+    ST.pending = nil
+    ST.pid = nil
+    ST.pendingCursorClose = nil
+    ST.tipShown = nil
+    ST.tipKey = nil
+    ST.tipRetry = nil
+    ST.invShown = nil
+-- 容器光标一并清（换局不退款：物品随对局重置）
+    ST.pendingReturn = nil
+    ST.returnQueue = nil
+    ST.cursor = nil
+    if type(ST.closeBag) == "table" and #ST.closeBag > 0 then
+        local pending = ST.closeBag
+        ST.closeBag = nil
+        for i = 1, #pending do
+            local box = pending[i]
+            local n = math.floor(tonumber(box.count) or 0)
+            if n > 0 and type(box.item) == "string" then
+                local moved, added, dropped, unplaced = MoveContainerToBag(box.item, n,
+                    box.refundKey or StationNextTakeKey("reset", box.item))
+                if unplaced > 0 then
+                    local left = n - moved
+                    local wx, wy = B.WorldFromCell(box.col, box.row)
+                    local okDrop = B.DropItem(box.item, left, wx, wy,
+                        "closebag-reset:" .. tostring(i) .. ":" .. tostring(box.item))
+                    STLog("closebag-reset item=" .. tostring(box.item) .. " n=" .. tostring(n)
+                        .. " added=" .. tostring(added) .. " dropped=" .. tostring(dropped)
+                        .. " fallback=" .. tostring(left) .. " ok=" .. tostring(okDrop))
+                end
+            end
+        end
+    else
+        ST.closeBag = nil
+    end
+    CursorMirror("", 0)
+    CursorPlayersCall("mcf_players_station_cursor_close", {})
+    DeleteOne("", CURSOR_CNT)
+    DeleteOne("", CURSOR_CTL)
+-- 取物护栏清空：换局后旧容器已经不存在，留着只会空转刷日志
+    takeGuards = {}
+--  第一帧会直接抛 "attempt to perform arithmetic on field 'frame' (a nil value)"。
+    ST.frame = 0
+end
+

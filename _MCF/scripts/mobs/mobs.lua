@@ -1,0 +1,1059 @@
+--  scripts/mobs/mobs.lua —— 通用生物模块（村民 / 守卫 / 以后任何 NPC）
+--
+--  设计目标（需求：封装生物模块，快速注册动画与部件，提供生成接口，
+--  支持自动锁定并攻击玩家、设置所属队伍、穿戴护甲）：
+--    · 模型层直接复用玩家的分段骨架（MCFActors.Skin + MCFActors.Actor），
+--      所以"注册一个生物"= 注册一个皮肤 + 填一张属性表，不用再写渲染代码；
+--    · 共享状态全部落在 data.mcfMobs（共同 data），只在本文件的 Update(frame)
+--      这个共同物理帧里推进 —— 位置 / 朝向 / 血量 / 目标 / 攻击冷却各端一致；
+--    · 生物是实体：重力 / 落地 / 台阶 / 半格方块 / 卡模纠正与玩家同一套规则，
+--      固定 1/25 秒步长、按自己的维度读权威地形，各端结果逐位一致；
+--    · Draw 只读 data，只做本机表现（建特效、摆姿态），绝不写共享状态；
+--      只画"和本机视图同一个维度"的生物，切维度不会把别处的生物留在画面上；
+--    · 行为表：RegisterBehavior 注册"行为方式"（idle / wander / hostile / 村民交易），
+--      RegisterHostile 快速登记敌对实体，Attack 统一处理挥砍动画与出刀帧；
+--    · 交易：rec.trades 在生成时固定，单项缺货由 RefillTrades 按帧补货。
+--
+--  和玩家的关系：
+--    · 玩家有自己的 actors 表；生物是独立的一套，互不干扰。
+--    · 攻击伤害只由"被攻击者那一端"结算（HurtLocal），避免多端重复扣血。
+MCFMob = MCFMob or {}
+local M = MCFMob
+M.defs = {}      -- defId -> 属性表
+M.behaviors = {} -- 行为注册表：名字 -> fn(rec, def, env)
+M.views = {}     -- mobId -> { actor = , anim = , armorKey = }（本机表现）
+M.skinCache = {} -- mobId -> 已装配皮肤 id（本机缓存，脚本重载后自动失效）
+M.spawnSeq = 0   -- 生物编号计数器（写入共享 data，保证各端一致）
+--  注册一种行为：fn(rec, def, env) 在共同物理帧推进 rec 的位置 / 朝向 / 动画
+--  env = { frame = 物理帧号, unit = 一格世界单位,
+--          nearest = 取最近敌对玩家的函数, nearestAny = 取最近玩家的函数（不看队伍） }
+function M.RegisterBehavior(name, fn)
+    if type(name) ~= "string" or name == "" or type(fn) ~= "function" then return false end
+    M.behaviors[name] = fn
+    return true
+end
+function M.Behavior(name)
+    return M.behaviors[tostring(name or "")]
+end
+local ANCHOR = nil
+--  小工具
+local function Num(v, fallback)
+    local n = tonumber(v)
+    if n == nil or n ~= n then return fallback end
+    return n
+end
+local function CellSize()
+    if type(Grid) == "table" and type(Grid.Grid) == "table" then
+        local n = tonumber(Grid.Grid.cellSize)
+        if n ~= nil and n > 0 then return n end
+    end
+    return 128
+end
+local function UpSign()
+    local up = 1
+    if type(mcf_api_GetUpSign) == "function" then
+        local ok, sign = MCF_Invoke(mcf_api_GetUpSign)
+        if ok and tonumber(sign) ~= nil then up = tonumber(sign) end
+    end
+    if up == 0 then up = 1 end
+    return up
+end
+local function LogBoth(en, ...)
+    if type(Util) == "table" and type(Util.LogBoth) == "function" then
+        MCF_Invoke(Util.LogBoth, en, ...)
+    end
+end
+--  皮肤注册：把"部件 + 特效"直接交给 MCFActors.Skin
+--  def = { id, height, canvasPx, parts = { name = { ... } }, order, drawOrder }
+--  返回 skinId（注册失败返回 nil）
+function M.RegisterSkin(id, def)
+    if type(id) ~= "string" or id == "" then return nil end
+    if type(def) ~= "table" then return nil end
+    if type(MCFActors) ~= "table" or type(MCFActors.Skin) ~= "table" then return nil end
+    local skinDef = {}
+    for k, v in pairs(def) do skinDef[k] = v end
+    skinDef.id = id
+    skinDef.name = def.name or id
+    local out = MCFActors.Skin.Register(skinDef)
+    if out == nil then
+        LogBoth("mob skin register failed: " .. tostring(id),
+            L"[MCF] 生物皮肤注册失败: ", tostring(id))
+        return nil
+    end
+    return id
+end
+--  注册一段动画（"快速注册动画"的入口）
+--  def 的格式与 scripts/anim/*.lua 里的一致（frames / length / loop / events…）；
+--  注册完立刻编译进 MCFActors.Anim 注册表，生物的 anims 表就能直接引用这个名字。
+function M.RegisterAnim(name, def)
+    if type(name) ~= "string" or name == "" or type(def) ~= "table" then return false end
+    if type(MCFActors) ~= "table" or type(MCFActors.Anim) ~= "table" then return false end
+    local A = MCFActors.Anim
+    if type(A.Compile) ~= "function" then return false end
+    MCFActors.Defs = MCFActors.Defs or {}
+    MCFActors.Defs[name] = def
+    local C = A.Compile(def)
+    if C == nil then return false end
+    C.n = name
+    A.reg = A.reg or {}
+    A.reg[name] = C
+    return true
+end
+--  注册一种生物
+--  def = {
+--    name = 显示名, skin = 皮肤 id（分段部件）,
+--    hp = 最大血量, team = 默认队伍(nil = 中立),
+--    hostile = 是否主动攻击玩家, speed = 格/秒, aggroRange = 索敌半径(格),
+--    attackRange = 攻击距离(格), attackDamage = 伤害, attackCooldown = 攻击间隔(帧),
+--    armor = { head=, chest=, legs=, feet= } 护甲材质（可空）,
+--    anims = { idle=, walk=, run=, attack=, die= },
+--  }
+function M.Register(id, def)
+    if type(id) ~= "string" or id == "" then return nil end
+    if type(def) ~= "table" then return nil end
+    local anims = (type(def.anims) == "table") and def.anims or {}
+    local out = {
+        id = id,
+        name = def.name or id,
+        skin = def.skin or def.skinId,
+        hp = math.max(1, Num(def.hp, 20)),
+        team = tonumber(def.team),
+        hostile = def.hostile == true,
+        speed = math.max(0, Num(def.speed, 0)),
+        aggroRange = math.max(0, Num(def.aggroRange, 0)),
+        attackRange = math.max(0, Num(def.attackRange, 1.5)),
+        attackDamage = math.max(0, Num(def.attackDamage, 0)),
+        attackCooldown = math.max(1, math.floor(Num(def.attackCooldown, 25))),
+        --  巡逻半径（格）：追击时不会离开出生点太远，避免走出岛面悬空
+        roamRange = math.max(0, Num(def.roamRange, 6)),
+        --  下坡上限（格）：走到边缘时前方落差超过它就不迈，等于"看到深坑绕开"
+        --  0 = 只走一格台阶（旧行为），村民按 5 格配置
+        stepDownCells = math.max(0, Num(def.stepDownCells, 1.05)),
+        armor = (type(def.armor) == "table") and def.armor or nil,
+        wander = def.wander == true,
+        --  行为名：默认按 hostile / wander / idle 推断；村民等实体可注册新行为
+        behavior = def.behavior or (def.hostile and "hostile" or (def.wander and "wander" or "idle")),
+        --  可交互实体（右键开面板）；村民会在 opts.trades 里带固定交易表
+        tradeable = def.tradeable == true,
+        --  衣服样式 / 职业：村民靠这两个标记拼皮肤（见 villager_skin.lua），
+        --  其它生物留空，直接用 skin 指定的现成模型
+        style = def.style,
+        work = def.work,
+        anims = {
+            idle = anims.idle or "idle",
+            walk = anims.walk or "walk",
+            run = anims.run or "run",
+            attack = anims.attack or "swing",
+            die = anims.die or "die",
+        },
+    }
+    M.defs[id] = out
+    return out
+end
+function M.Def(id)
+    return M.defs[tostring(id or "")]
+end
+--  注册主动攻击型实体：hostile 行为 + 攻击参数（行为可用 RegisterBehavior 覆盖）
+function M.RegisterHostile(id, def)
+    if type(def) ~= "table" then return nil end
+    local out = {}
+    for k, v in pairs(def) do out[k] = v end
+    out.hostile = true
+    out.behavior = def.behavior or "hostile"
+    return M.Register(id, out)
+end
+--  共享状态：data.mcfMobs = { seq = 编号, list = { [id] = rec } }
+local function Shared(create)
+    if type(data) ~= "table" then return nil end
+    local box = data.mcfMobs
+    if type(box) ~= "table" then
+        if create ~= true then return nil end
+        box = { seq = 0, list = {} }
+        data.mcfMobs = box
+    end
+    if type(box.list) ~= "table" then
+        if create ~= true then return nil end
+        box.list = {}
+    end
+    return box
+end
+--  生成一只生物（共同物理帧里调用；x/y 是世界坐标，脚底中心）
+--  opts = { team =, armor =, hostile =, facing =, hp = }
+--  返回 rec（共享记录），失败返回 nil
+function M.Spawn(defId, x, y, opts)
+    local def = M.Def(defId)
+    if def == nil then return nil end
+    local box = Shared(true)
+    if box == nil then return nil end
+    opts = opts or {}
+    box.seq = math.floor(Num(box.seq, 0)) + 1
+    local id = "mob_" .. tostring(box.seq)
+    local seqNum = box.seq
+    local rec = {
+        id = id,
+        seq = seqNum,
+        def = def.id,
+        --  皮肤可逐只覆盖（村民按职业换腰带颜色）
+        skin = opts.skin or def.skin,
+        team = tonumber(opts.team) or def.team,
+        behavior = opts.behavior or def.behavior,
+        x = Num(x, 0),
+        y = Num(y, 0),
+        homeX = Num(x, 0),
+        homeY = Num(y, 0),
+        facing = (tonumber(opts.facing) == -1) and -1 or 1,
+        hp = math.max(1, Num(opts.hp, def.hp)),
+        maxHp = math.max(1, Num(opts.hp, def.hp)),
+        armor = (type(opts.armor) == "table") and opts.armor or def.armor,
+        hostile = (opts.hostile ~= nil) and (opts.hostile == true) or def.hostile,
+        alive = true,
+        target = nil,
+        cd = 0,
+        anim = "idle",
+        wanderT = 0,
+        --  trades：生成时固定下来的交易表（只有可交互实体才有）
+        trades = (type(opts.trades) == "table") and opts.trades or nil,
+        profession = opts.profession,
+        --  衣服样式 / 职业：村民皮肤的叠加标记，空表示不叠加那一层
+        style = opts.style or def.style,
+        work = opts.work or def.work,
+        --  srcKey：结构生成去重键，重进 / 重复回调不会刷出第二只
+        srcKey = opts.srcKey,
+        --  dim：所在维度索引（默认主世界 0），决定物理读哪一维的方块表、交互与渲染的隔离
+        dim = math.floor(Num(opts.dim, 0)),
+        --  vy / grounded：实体物理的竖直速度与落地状态（共同 data，各端同帧推进）
+        vy = 0,
+        grounded = true,
+        --  tag：调用方自定义标记（商店村民记"第几号商店"，守卫记"守哪座岛"）
+        tag = opts.tag,
+        spawnFrame = tonumber(data.mcfFrame) or 0,
+    }
+    box.list[id] = rec
+    return rec
+end
+--  皮肤 id 是否仍在注册表里：脚本重载会清空注册表，旧缓存必须作废
+local function SkinAlive(id)
+    if type(id) ~= "string" or id == "" then return false end
+    if type(MCFActors) ~= "table" or type(MCFActors.Skin) ~= "table" then return false end
+    return MCFActors.Skin.Get(id) ~= nil
+end
+--  解析一只生物最终该用哪份皮肤。
+--  村民按 (衣服样式, 职业) 现装配；装配失败逐级退到基础村民模型，最后才交默认模型。
+function M.SkinFor(rec)
+    if type(rec) ~= "table" then return nil end
+    local key = tostring(rec.id or "")
+    local cached = M.skinCache[key]
+    if SkinAlive(cached) then return cached end
+    local def = M.Def(rec.def)
+    local style = rec.style or ((def ~= nil) and def.style or nil)
+    local work = rec.work or ((def ~= nil) and def.work or nil)
+    local id = nil
+    if style ~= nil or work ~= nil then
+        if type(MCFVillagerSkin) == "table" and type(MCFVillagerSkin.Ensure) == "function" then
+            local ok, got = pcall(MCFVillagerSkin.Ensure, style, work)
+            if ok and type(got) == "string" then id = got end
+        end
+    end
+-- 逐级兜底：本只装配 -> def.skin 标记 -> 基础村民模型 -> 默认模型
+    if not SkinAlive(id) then id = rec.skin or ((def ~= nil) and def.skin or nil) end
+    if not SkinAlive(id) and type(MCFVillagerSkin) == "table"
+        and type(MCFVillagerSkin.EnsureBase) == "function" then
+        local okBase, base = pcall(MCFVillagerSkin.EnsureBase)
+        if okBase and type(base) == "string" then id = base end
+    end
+    if not SkinAlive(id) then
+        M.skinCache[key] = nil
+        return id
+    end
+    M.skinCache[key] = id
+    return id
+end
+--  移除一只生物（只删共享记录，表现层在 Draw 里自行回收）
+function M.Despawn(id)
+    local box = Shared(false)
+    if box == nil then return false end
+    box.list[tostring(id)] = nil
+    return true
+end
+--  按生物记录 id 排序遍历（各端顺序一致，AI 结算不会因为 pairs 顺序不同而分叉）
+function M.Sorted()
+    local box = Shared(false)
+    local out = {}
+    if box == nil then return out end
+    for id in pairs(box.list) do out[#out + 1] = id end
+    table.sort(out)
+    return out, box
+end
+--  队伍判定：nil 队伍 = 中立（谁都打）；否则同队不打
+local function SameTeam(a, b)
+    if a == nil or b == nil then return false end
+    return tonumber(a) == tonumber(b)
+end
+--  找最近的玩家（读共享玩家记录里的坐标），返回 pid, x, y
+--  ignoreTeam = true 时不看队伍：村民转向只看"谁离得近"，
+--  否则同队玩家（也就是来买东西的那位）永远选不中。
+local function NearestPlayerOf(rec, def, ignoreTeam)
+    if type(data) ~= "table" or type(data.mcfPlayers) ~= "table" then return nil end
+    local byId = data.mcfPlayers.byId
+    if type(byId) ~= "table" then return nil end
+    local unit = CellSize()
+    local reach = (def.aggroRange > 0) and (def.aggroRange * unit) or math.huge
+    local bestPid, bestX, bestY, bestD = nil, nil, nil, reach * reach
+    --  排序后再比：pairs 的遍历顺序在两端可能不同，遇到等距目标会选出不同的人
+    local keys = {}
+    for key in pairs(byId) do keys[#keys + 1] = key end
+    table.sort(keys)
+    for i = 1, #keys do
+        local p = byId[keys[i]]
+        if type(p) == "table" and p.online == true and p.dead ~= true
+            and (tonumber(p.worldIndex) or 0) == M.DimOf(rec) then
+            local px, py = tonumber(p.x), tonumber(p.y)
+            if px ~= nil and py ~= nil
+                and (ignoreTeam == true or not SameTeam(rec.team, p.teamId)) then
+                local dx, dy = px - rec.x, py - rec.y
+                local d2 = dx * dx + dy * dy
+                if d2 <= bestD then
+                    bestPid, bestX, bestY, bestD = tonumber(p.id) or tonumber(keys[i]), px, py, d2
+                end
+            end
+        end
+    end
+    return bestPid, bestX, bestY
+end
+local function NearestPlayer(rec, def)
+    return NearestPlayerOf(rec, def, false)
+end
+M.NearestPlayer = NearestPlayer
+--  不分队伍的最近玩家（村民转向用）
+function M.NearestAnyPlayer(rec, def)
+    return NearestPlayerOf(rec, def, true)
+end
+--  攻击行为：播放挥砍动画并写出刀帧（伤害由受击端 ApplyLocalHit 结算）
+--  targetX = 目标世界 x（用于朝向）；返回 true = 本帧出刀
+function M.Attack(rec, def, env, targetX)
+    if def.attackDamage <= 0 then return false end
+    if targetX ~= nil and math.abs(targetX - rec.x) > env.unit * 0.05 then
+        rec.facing = (targetX > rec.x) and 1 or -1
+    end
+    local hold = math.min(10, math.floor(def.attackCooldown * 0.5))
+    if rec.cd > def.attackCooldown - hold then
+        rec.anim = def.anims.attack
+    else
+        rec.anim = def.anims.idle
+    end
+    local struck = false
+    if rec.cd <= 0 then
+        rec.cd = def.attackCooldown
+        rec.attackFrame = env.frame
+        struck = true
+    end
+    return struck
+end
+--  交易补货：单项库存为 0 时，从缺货那一帧起 5 分钟补满
+function M.RefillTrades(rec, frame)
+    if type(rec.trades) ~= "table" then return end
+    local f = math.floor(Num(frame, 0))
+    for i = 1, #rec.trades do
+        local t = rec.trades[i]
+        if type(t) == "table" and (tonumber(t.stock) or 0) <= 0 then
+            local due = tonumber(t.refillFrame)
+            if due ~= nil and f >= due then
+                t.stock = math.max(1, math.floor(tonumber(t.maxStock) or 1))
+                t.refillFrame = nil
+            end
+        end
+    end
+end
+--  日志限流：同一个 key 只留首次 + 每 100 次一行
+local logTicks = {}
+local function MobLogLimited(key, text)
+    local k = tostring(key or "")
+    local n = (logTicks[k] or 0) + 1
+    logTicks[k] = n
+    if n == 1 or (n % 100) == 0 then LogBoth(text) end
+end
+--  物理模块缺失只提示一次；就绪 = 玩家物理已载入且有地形可读
+local controlMissing = false
+local function NoControl()
+    if controlMissing then return end
+    controlMissing = true
+    LogBoth("mob physics unavailable: player control module not loaded")
+end
+--  碰撞体高度 / 液体探测直接问方块表：
+--  players 的碰撞缓存按 col:row 存、不带维度键，跨维度会读到另一维度的格子
+--  ★ 网格外必须按实心处理（与 players 的 SolidHeight 同口径）：Blocks.SolidHeight
+--    对越界格返回 0，直接透传的话生物会一路走出地图边缘掉进虚空。
+local function SolidHeightProbe(col, row)
+    if type(Grid) ~= "table" or type(Grid.Grid) ~= "table" then return 0 end
+    local gg = Grid.Grid
+    if gg.InRange ~= nil and gg.InRange(col, row) ~= true then return 1 end
+    return Blocks.SolidHeight(col, row)
+end
+local function SolidCellProbe(col, row)
+    return SolidHeightProbe(col, row) > 0
+end
+local function LiquidProbe(x, y)
+    if type(Grid) ~= "table" or type(Grid.Grid) ~= "table" then return "none" end
+    local col, row = Grid.Grid.CellFromWorld(x, y)
+    if col == nil then return "none" end
+    local t = Blocks.At(col, row)
+    if t == 0 then return "none" end
+    local bd = Blocks.byId[t]
+    if bd == nil or bd.liquid == nil then return "none" end
+    return bd.liquid
+end
+--  就绪判定：玩家物理已载入且有地形可读
+--  Grid 正常由 players 模块注入；注入晚于本模块时在这里按网格几何补一份，
+--  否则生物会在最初几帧不受重力（站着不动）。
+local function PhysicsReady()
+    local C = type(MCFActors) == "table" and MCFActors.Control or nil
+    if type(C) ~= "table" or type(C.StepBody) ~= "function"
+        or type(C.MoveHorizontalStepped) ~= "function" then
+        NoControl()
+        return false
+    end
+    if type(C.Grid) ~= "table" and type(Grid) == "table" and type(Grid.Grid) == "table"
+        and Grid.Grid.ready == true then
+        local gg = Grid.Grid
+        C.Grid = {
+            originX = tonumber(gg.originX) or 0,
+            originY = tonumber(gg.originY) or 0,
+            cellSize = tonumber(gg.cellSize) or 128,
+            columns = tonumber(gg.columns) or 0,
+            rows = tonumber(gg.rows) or 0,
+        }
+        C.SolidHeightCell = SolidHeightProbe
+        C.SolidCell = SolidCellProbe
+        C.LiquidAt = LiquidProbe
+    end
+    if type(C.HasTerrain) == "function" and C.HasTerrain() ~= true then return false end
+    return type(Blocks) == "table" and type(Blocks.SetViewDim) == "function"
+end
+--  维度：生物记录用 dim 存所在维度，worldIndex 是同一份值的别名字段
+function M.DimOf(rec)
+    if type(rec) ~= "table" then return 0 end
+    local d = tonumber(rec.dim)
+    if d == nil then d = tonumber(rec.worldIndex) end
+    if d == nil then return 0 end
+    return math.floor(d)
+end
+--  本机视图维度：Dim 优先（与切换视图同源），拿不到退回方块表的视图维度
+function M.ViewDim()
+    if type(Dim) == "table" and type(Dim.LocalIndex) == "function" then
+        local ok, v = pcall(Dim.LocalIndex)
+        if ok and tonumber(v) ~= nil then return math.floor(tonumber(v)) end
+    end
+    if type(Blocks) == "table" and tonumber(Blocks.viewDim) ~= nil then
+        return math.floor(tonumber(Blocks.viewDim))
+    end
+    return 0
+end
+--  物理用的碰撞规则：与玩家同一份数值（格单位），拿不到配置就用玩家默认值
+--  jumpSpeed 必须与玩家同源，跃上一格用的就是玩家那一下起跳力
+local PHYS_DEFAULT = { gravity = 40, bodyHalfWidth = 0.16, bodyHeight = 1.75, jumpSpeed = 5.4 }
+local function PhysConfig()
+    local out = { gravity = PHYS_DEFAULT.gravity,
+        bodyHalfWidth = PHYS_DEFAULT.bodyHalfWidth,
+        bodyHeight = PHYS_DEFAULT.bodyHeight,
+        jumpSpeed = PHYS_DEFAULT.jumpSpeed }
+    local S = (type(MCFActors) == "table") and MCFActors.Settings or nil
+    if type(S) == "table" then
+        for key in pairs(out) do
+            local v = tonumber(S[key])
+            if v ~= nil and v > 0 then out[key] = v end
+        end
+    end
+    return out
+end
+--  物理环境：把视图维度切到目标维度、关闭放置预测、碰撞接口换成按维度读表的版本。
+--  fn 执行完（含异常）必定还原，玩家的物理环境不会被留下别的维度。
+--  每帧每个维度只调一次（Update 把生物按维度分组），不是每只生物一次。
+local function WithPhysicsEnv(dim, fn)
+    local C = MCFActors.Control
+    local prevDim = Blocks.viewDim
+    local prevLiquid, prevSolidCell, prevSolidHeight = C.LiquidAt, C.SolidCell, C.SolidHeightCell
+    local prevBlind = nil
+    if type(Blocks.SetPredictBlind) == "function" then
+        prevBlind = Blocks.SetPredictBlind(true)
+    end
+    Blocks.SetViewDim(dim)
+    C.SolidHeightCell = SolidHeightProbe
+    C.SolidCell = SolidCellProbe
+    C.LiquidAt = LiquidProbe
+    local ok, err = pcall(fn)
+    C.LiquidAt = prevLiquid
+    C.SolidCell = prevSolidCell
+    C.SolidHeightCell = prevSolidHeight
+    Blocks.SetViewDim(prevDim or 0)
+    if prevBlind ~= nil then Blocks.SetPredictBlind(prevBlind) end
+    return ok, err
+end
+--  一只生物的一帧物理：水平推进（含抬一格） -> 贴住后补跳 -> 主动下坡 -> 重力
+--  ★ 不做"提前起跳"：低速 NPC 起跳后上升那几帧水平位移不足以跨过半格边缘，
+--    会落回原地甚至掉进台阶内部。一格台阶由 MoveHorizontalStepped 的抬脚处理，
+--    跳跃只用于"贴住仍上不去"的少数情况。
+--  Return: true, movedHoriz, hopped
+--  stepDownCells = 这只生物允许主动迈下去的最大落差（格）；由 UpdateOne 从 def 传进来
+local function StepPhysicsIn(rec, unit, xBefore, xAfter, stepDownCells)
+    local C = MCFActors.Control
+    local cfg = PhysConfig()
+    local stepX = (tonumber(xAfter) or xBefore) - xBefore
+    local body = {
+        x = xBefore,
+        y = tonumber(rec.y) or 0,
+        facing = (rec.facing == -1) and -1 or 1,
+        unit = unit,
+        grounded = (rec.grounded ~= false),
+        moveState = {
+            vy = tonumber(rec.vy) or 0,
+            vx = 0,
+            grounded = (rec.grounded ~= false),
+            crouching = false,
+            hits = 0,
+        },
+    }
+    local movedHoriz = false
+    if stepX ~= 0 then
+        movedHoriz = C.MoveHorizontalStepped(body, cfg, stepX,
+            cfg.bodyHalfWidth, cfg.bodyHeight) == true
+    end
+--  贴住上不去（台阶上方有天花板 / 边缘卡住）才起跳，跳过之后同样要再推一次
+    local hopped = false
+    if not movedHoriz and stepX ~= 0 and C.Hop ~= nil then
+        local dir = (stepX > 0) and 1 or -1
+        if C.Hop(body, cfg, dir) then
+            hopped = true
+            movedHoriz = C.MoveHorizontalStepped(body, cfg, stepX,
+                cfg.bodyHalfWidth, cfg.bodyHeight) == true
+        end
+    end
+--  主动下坡：走到台阶边缘时先松开地面，让重力把人带下去。
+--  不松脚的话 SupportTop 每帧仍从旧高度找到台面，人就一直"站在半空"不落。
+--  stepDownCells 之外的深坑不松脚：身体仍站在边缘，下一步由 WanderBehavior 换向。
+    if movedHoriz and stepX ~= 0 and body.moveState.grounded == true and C.StepDown ~= nil then
+        local dir = (stepX > 0) and 1 or -1
+        C.StepDown(body, cfg, dir, stepDownCells)
+    end
+    C.StepBody(body, 1 / 25, cfg, movedHoriz, false)
+    rec.x, rec.y = body.x, body.y
+    rec.vy = body.moveState.vy
+    rec.grounded = body.grounded == true
+    rec.facing = body.facing
+    rec.inWater = body.inWater == true
+    return true, movedHoriz, hopped
+end
+--  单只生物的物理（自带环境切换，给外部调用方用；批量请走 Update 的分组路径）
+function M.StepPhysics(rec, def, unit, xBefore, xAfter)
+    if not PhysicsReady() then return false end
+    local limit = (type(def) == "table") and def.stepDownCells or nil
+    local ok, err = WithPhysicsEnv(M.DimOf(rec), function()
+        return StepPhysicsIn(rec, unit, xBefore, xAfter, limit)
+    end)
+    if not ok then
+        MobLogLimited("phys:" .. tostring(rec.id), "mob physics failed id=" .. tostring(rec.id)
+            .. " dim=" .. tostring(M.DimOf(rec)) .. " err=" .. tostring(err))
+        return false
+    end
+    return true, err
+end
+--  掉出网格下方：物理救不回来就整只移除，避免无限下坠
+local function OutOfWorld(rec)
+    if type(Grid) ~= "table" or type(Grid.Grid) ~= "table" then return false end
+    local gg = Grid.Grid
+    local cellSize = tonumber(gg.cellSize) or 128
+    local originY = tonumber(gg.originY) or 0
+    local rows = tonumber(gg.rows) or 0
+    if rows < 1 then return false end
+    local up = UpSign()
+    local bottom = (up > 0) and originY or (originY + rows * cellSize)
+    local depth = (bottom - (tonumber(rec.y) or bottom)) * up
+    return depth > cellSize * 8
+end
+--  活动范围：roamRange > 0 时按出生点左右拴绳，0 = 不限制。
+--  只认 roamRange，不认旧存档里的 bounds 字段（那一版只有 ±1.2 格，会盖掉跟随范围）。
+function M.ClampHome(rec, def, unit)
+    if def.roamRange <= 0 then return end
+    local lim = def.roamRange * unit
+    if rec.x > rec.homeX + lim then rec.x = rec.homeX + lim end
+    if rec.x < rec.homeX - lim then rec.x = rec.homeX - lim end
+end
+--  前方是不是走不过去的深洞（格数上限取 def.stepDownCells）
+--  判定落在实体物理的同一套探针上（rig/control 的 HoleAhead）：身体前缘前方
+--  没有可站的面、且落差达到上限就返回 true。物理不可用 / 没载入时返回 false，
+--  宁可照旧走（物理兜底也不会掉穿地图），也不要把 NPC 锁死在原地。
+--  行为总是在 UpdateOne 的 WithPhysicsEnv 里跑（维度已切好），这里不再套一层。
+function M.HoleAhead(rec, def, dir, unit)
+    local C = type(MCFActors) == "table" and MCFActors.Control or nil
+    if type(C) ~= "table" or type(C.HoleAhead) ~= "function" then return false end
+    if not PhysicsReady() then return false end
+    local d = tonumber(dir) or 1
+    if d < 0 then d = -1 else d = 1 end
+    local cfg = PhysConfig()
+--  探针只用坐标与格宽，不需要移动状态；y 取当前脚底
+    local body = {
+        x = tonumber(rec.x) or 0,
+        y = tonumber(rec.y) or 0,
+        unit = unit,
+        grounded = true,
+    }
+    local ok, blocked = pcall(C.HoleAhead, body, cfg, d, def.stepDownCells)
+    return ok == true and blocked == true
+end
+--  巡逻一步：走 100 帧 / 停 100 帧，按编号错开；附近有玩家时停下看他
+--  只给"想走到哪"（rec.wantX），真正落位由 StepPhysics 统一做
+function M.WanderBehavior(rec, def, env)
+    local pid, px, py = env.nearest()
+    if px ~= nil and math.abs(px - rec.x) <= env.unit * 2.5 then
+        rec.target = pid
+        rec.facing = (px > rec.x) and 1 or -1
+        rec.anim = def.anims.idle
+        return
+    end
+    rec.target = nil
+    if def.speed <= 0 then
+        rec.anim = def.anims.idle
+        return
+    end
+-- 撞墙后短暂闲置（见 UpdateOne 的 stuck 计数），让两头夹墙时不至于原地抖动
+    if rec.idleUntil ~= nil and env.frame < rec.idleUntil then
+        rec.anim = def.anims.idle
+        return
+    end
+    rec.idleUntil = nil
+-- 巡逻被挡住：朝被挡的方向再试一次是没用的，这里先换向再走
+    if rec.blockedDir ~= nil then
+        if (tonumber(rec.dir) or 1) == rec.blockedDir then
+            rec.dir = -rec.blockedDir
+        end
+        rec.blockedDir = nil
+    end
+    local phase = math.floor((env.frame + (rec.seq or 0) * 37) % 200)
+    if phase >= 100 then
+        rec.anim = def.anims.idle
+        return
+    end
+    local dir = tonumber(rec.dir) or 1
+    local nx = rec.x + dir * def.speed * env.unit / 25
+--  到活动范围边缘就掉头：先转向再走，避免被 ClampHome 夹在原地反复磨
+    if def.roamRange > 0 then
+        local lim = def.roamRange * env.unit
+        if nx > rec.homeX + lim then
+            dir, nx = -1, rec.x - def.speed * env.unit / 25
+        elseif nx < rec.homeX - lim then
+            dir, nx = 1, rec.x + def.speed * env.unit / 25
+        end
+    end
+    rec.dir = dir
+    rec.wantX = nx
+    if nx == rec.x or nx == nil then
+        rec.anim = def.anims.idle
+        return
+    end
+-- 深坑拦路：前方是落差 5 格以上的洞（或根本没有落点）就不迈这一步。
+-- 判定复用实体物理的探针（rig/control 的 HoleAhead），和"能不能站住"同源；
+-- 物理不可用时 HoleAhead 直接返回 false，不会把村民锁死在原地。
+-- 换向 + 短暂闲置：不然两头都是坑时每帧都会重算同一个方向、原地抖动。
+    if M.HoleAhead(rec, def, dir, env.unit) then
+        rec.dir = -dir
+        rec.anim = def.anims.idle
+        rec.idleUntil = env.frame + 10 + (tonumber(rec.seq) or 0) % 10
+        return
+    end
+    rec.facing = dir
+    rec.anim = def.anims.walk
+end
+--  敌对行为：索敌 -> 追击 -> 贴身攻击（攻击帧写进共享记录，由受击端结算）
+function M.HostileBehavior(rec, def, env)
+    local unit = env.unit
+    if def.attackDamage <= 0 then
+        rec.anim = def.anims.idle
+        return
+    end
+    local pid, px, py = env.nearest()
+    rec.target = pid
+    if pid == nil or px == nil then
+        rec.anim = def.anims.idle
+        return
+    end
+    local dx = px - rec.x
+    local dist = math.abs(dx)
+    local attackPx = def.attackRange * unit
+    if math.abs(dx) > unit * 0.05 then
+        rec.facing = (dx > 0) and 1 or -1
+    end
+    if dist > attackPx then
+        if def.speed > 0 then
+            local step = def.speed * unit / 25
+            if step > dist - attackPx then step = dist - attackPx end
+            if step > 0 then
+                rec.wantX = rec.x + ((dx > 0) and step or -step)
+                rec.anim = def.anims.walk
+            end
+        else
+            rec.anim = def.anims.idle
+        end
+    else
+        --  到位：交给攻击行为统一处理动画 / 冷却 / 出刀帧
+        M.Attack(rec, def, env, px)
+    end
+end
+--  待机行为：转向最近的玩家
+--  不按队伍过滤：idle 只负责"看人"，敌我判定由 hostile 行为负责。
+function M.IdleBehavior(rec, def, env)
+    local find = env.nearestAny or env.nearest
+    local pid, px = find()
+    rec.target = pid
+    if px ~= nil and math.abs(px - rec.x) > env.unit * 0.05 then
+        rec.facing = (px > rec.x) and 1 or -1
+    end
+    rec.anim = def.anims.idle
+end
+M.RegisterBehavior("idle", M.IdleBehavior)
+M.RegisterBehavior("wander", M.WanderBehavior)
+M.RegisterBehavior("hostile", M.HostileBehavior)
+--  行为错误的限频日志：同一个行为只留一条，避免每帧刷屏
+local behaviorErrors = {}
+--  单只生物的一帧：推进行为 -> 把"想走到哪"交给物理 -> 换动画 / 出界清理
+--  调用前物理环境必须已切到这只生物自己的维度（Update 按维度分组处理）
+local function UpdateOne(rec, def, f, unit, physicsOn)
+    if rec.cd > 0 then rec.cd = rec.cd - 1 end
+    M.RefillTrades(rec, f)
+    local behaviorName = rec.behavior or def.behavior or "idle"
+    local behavior = M.behaviors[behaviorName] or M.behaviors.idle
+    local env = {
+        frame = f,
+        unit = unit,
+        nearest = function() return NearestPlayer(rec, def) end,
+        --  不分队伍的最近玩家：村民转向 / 转头看人用（不受敌我判定影响）
+        nearestAny = function() return NearestPlayerOf(rec, def, true) end,
+    }
+    local ok, err = pcall(behavior, rec, def, env)
+    if not ok and behaviorErrors[behaviorName] ~= true then
+        behaviorErrors[behaviorName] = true
+        LogBoth("mob behavior failed: " .. tostring(behaviorName) .. " :: " .. tostring(err))
+    end
+--  行为只给"想走到哪"（wantX），真正落位交给实体物理：
+--  水平推进带台阶 / 半格碰撞，竖直跑重力与落地，卡模统一纠正。
+    local xBefore = rec.x
+    local wantX = tonumber(rec.wantX) or xBefore
+    rec.wantX = nil
+    rec.x = wantX
+    M.ClampHome(rec, def, unit)
+    wantX = rec.x
+    rec.x = xBefore
+    local movedHoriz = false
+    local hopped = false
+    if physicsOn then
+        rec.x = xBefore
+        local okStep, okPhys, moved, hop = pcall(StepPhysicsIn, rec, unit, xBefore, wantX,
+            def.stepDownCells)
+        if not okStep or okPhys ~= true then
+--  物理不可用（模块未载入 / 无地形 / 抛错）：退回直接落位
+            rec.x = wantX
+            if not okStep then
+                MobLogLimited("phys:" .. tostring(rec.id), "mob physics failed id=" .. tostring(rec.id)
+                    .. " dim=" .. tostring(M.DimOf(rec)) .. " err=" .. tostring(okPhys))
+            end
+        else
+            movedHoriz = moved == true
+            hopped = hop == true
+        end
+    else
+        rec.x = wantX
+    end
+--  跃上台阶那一帧保持走路动作，不要被判成"走不动"而掉头
+    if hopped and rec.anim ~= def.anims.walk then rec.anim = def.anims.walk end
+    if physicsOn and not movedHoriz and not hopped and rec.anim == def.anims.walk then
+--  走不动（撞墙 / 撞到两格以上的台阶）：这一帧不算在走，巡逻的当场换向。
+--  连续 3 次过不去就原地闲置一小会儿，否则窄缝两边夹墙时会一直抖。
+        rec.stuck = (tonumber(rec.stuck) or 0) + 1
+        rec.anim = def.anims.idle
+        if behaviorName == "wander" or behaviorName == "villager" then
+            if rec.stuck >= 3 then
+                rec.stuck = 0
+                rec.idleUntil = f + 25 + (tonumber(rec.seq) or 0) % 25
+            end
+--  直接写回朝向：行为下一次哪怕因 phase 提前返回，方向也已经翻了
+            local blocked = (wantX >= xBefore) and 1 or -1
+            if (tonumber(rec.dir) or 1) == blocked then rec.dir = -blocked end
+        end
+    else
+        rec.stuck = 0
+    end
+    M.ClampHome(rec, def, unit)
+    if OutOfWorld(rec) then
+        rec.alive = false
+        MobLogLimited("void:" .. tostring(rec.id), "mob fell out of world: id=" .. tostring(rec.id)
+            .. " dim=" .. tostring(M.DimOf(rec)))
+    end
+end
+--  共同物理帧：状态机推进（行为表分发 / 补货 / 范围夹紧 / 实体物理）
+--  按维度分组推进：物理环境每帧每维只切一次，不同维度的生物各读各的地形。
+function M.Update(frame)
+    local box = Shared(false)
+    if box == nil then return end
+    local f = math.floor(Num(frame, 0))
+    local unit = CellSize()
+    local up = UpSign()
+    local C = type(MCFActors) == "table" and MCFActors.Control or nil
+    if type(C) == "table" and C.UpSign ~= up then C.UpSign = up end
+    local physicsOn = PhysicsReady()
+    local ids = M.Sorted()
+--  先按维度分桶：排序好的 id 依次入桶，桶内顺序确定，各端推进顺序一致
+    local buckets, dims = {}, {}
+    for i = 1, #ids do
+        local rec = box.list[ids[i]]
+        if type(rec) == "table" and rec.alive == true then
+            local dim = M.DimOf(rec)
+            local bucket = buckets[dim]
+            if bucket == nil then
+                bucket = {}
+                buckets[dim] = bucket
+                dims[#dims + 1] = dim
+            end
+            bucket[#bucket + 1] = rec
+        end
+    end
+    table.sort(dims)
+    for d = 1, #dims do
+        local dim = dims[d]
+        local bucket = buckets[dim]
+        local function RunBucket()
+            for i = 1, #bucket do
+                local rec = bucket[i]
+                local def = M.Def(rec.def)
+                if def ~= nil and rec.alive == true then
+                    UpdateOne(rec, def, f, unit, physicsOn)
+                end
+            end
+        end
+        if physicsOn then
+            local ok, err = WithPhysicsEnv(dim, RunBucket)
+            if not ok then
+                MobLogLimited("dim:" .. tostring(dim), "mob physics failed dim=" .. tostring(dim)
+                    .. " err=" .. tostring(err))
+            end
+        else
+            RunBucket()
+        end
+    end
+end
+--  本机表现层：建 / 更 / 拆特效
+local function NewView(rec)
+    if type(MCFActors) ~= "table" or type(MCFActors.Actor) ~= "table" then return nil end
+    local New = MCFActors.Actor.New
+    if type(New) ~= "function" then return nil end
+    local def = M.Def(rec.def)
+    local skin = M.SkinFor(rec)
+    local ok, actor = MCF_Invoke(New, {
+        skin = skin, x = rec.x, y = rec.y, unit = CellSize(), upSign = UpSign(),
+    })
+    if not ok or type(actor) ~= "table" then return nil end
+    actor.facingManual = true
+    actor.facing = (rec.facing == -1) and -1 or 1
+    actor.aimEnabled = false
+-- 村民 / 守卫的腿遮罩跟着朝向一起翻（护腿、靴子贴图左右不对称）
+    actor.mirrorArmor = true
+    if type(rec.armor) == "table" and type(actor.SetArmor) == "function" then
+        MCF_Invoke(actor.SetArmor, actor, rec.armor)
+    end
+    MCF_Invoke(actor.Play, actor, (def ~= nil and def.anims.idle) or "idle")
+    return { actor = actor, anim = def ~= nil and def.anims.idle or "idle",
+        armorKey = (type(rec.armor) == "table") and "on" or "" }
+end
+--  攻击结算（本机）：生物每次"出手"都会在共享记录上写一个 attackFrame，
+--  各端看到这个帧号变化时各自判断"挨打的是不是我"——只有受害者那一端真的扣血。
+--  这样既不需要额外的网络事件，也不会出现多端重复扣血。
+local function ApplyLocalHit(rec, view)
+    if type(rec) ~= "table" or view == nil then return end
+    local f = tonumber(rec.attackFrame)
+    if f == nil or view.lastHitFrame == f then return end
+    view.lastHitFrame = f
+    local def = M.Def(rec.def)
+    if def == nil or def.attackDamage <= 0 then return end
+    --  只有"目标就是本机人物"才结算
+    if type(MCFPlayers) ~= "table" then return end
+    local pid = nil
+    if type(Grid) == "table" and type(Grid.BedWarsVillagers) == "table"
+        and type(Grid.BedWarsVillagers.LocalPid) == "function" then
+        pid = Grid.BedWarsVillagers.LocalPid()
+    end
+    if pid == nil or tonumber(rec.target) ~= tonumber(pid) then return end
+    local actor = nil
+    if type(MCFActors) == "table" and type(MCFActors.GetControlled) == "function" then
+        local ok, got = MCF_Invoke(MCFActors.GetControlled)
+        if ok then actor = got end
+    end
+    if type(actor) ~= "table" then return end
+    local vitals = MCFPlayers.Vitals
+    if type(vitals) ~= "table" or type(vitals.HurtLocal) ~= "function" then return end
+    MCF_Invoke(vitals.HurtLocal, actor, def.attackDamage, "mob", tonumber(data.mcfFrame) or 0)
+end
+--  村民死亡音效：按 mobId 记账，每只只播一次（Reset 清表）。
+--  记账不能挂在 view 上：view 会随维度切换 / 播完被销毁。
+local function PlayVillagerDeaths(rec, id)
+    local seen = M.villagerDeaths
+    if seen == nil then seen = {}; M.villagerDeaths = seen end
+    if type(rec) ~= "table" or seen[id] == true then return false end
+    if rec.def ~= "villager" and rec.def ~= "villager_shop" then return false end
+    if type(Grid) ~= "table" or type(Grid.Sound) ~= "table"
+        or type(Grid.Sound.VillagerAt) ~= "function" then return false end
+    seen[id] = true
+    MCF_Invoke(Grid.Sound.VillagerAt, "death", rec.x, rec.y)
+    return true
+end
+--  每显示帧调用：把共享记录摆成特效
+--  注意 dt 必须自己按 GetRealTime 求：本函数挂在 OnDraw 上，而引擎并没有
+--  把 timeDelta 传进 OnDraw（文档里只有 OnUpdate）。这里若信形参，dt 恒为 0，
+--  Tick 永远推不动时钟 —— 表现就是"村民腿不摆、只有手臂在动"。
+function M.Draw(nowSec, dt)
+    local box = Shared(false)
+    if box == nil then
+        --  战斗结束 / 换模式：把残留的表现层清掉
+        if next(M.views) ~= nil then M.ClearViews(true) end
+        return
+    end
+    local now = tonumber(nowSec) or 0
+--  自己算两帧间隔：优先用引擎秒表，拿不到就退回"物理帧固定 25Hz"
+    local frameDt = 0
+    local last = M.lastDrawNow
+    if last ~= nil and now > last then
+        frameDt = now - last
+    end
+    if frameDt <= 0 then
+        local f = tonumber(data ~= nil and data.mcfFrame) or 0
+        local prevF = M.lastDrawFrame
+        if prevF ~= nil and f > prevF then
+            frameDt = (f - prevF) / 25
+        end
+    end
+    M.lastDrawNow = now
+    M.lastDrawFrame = tonumber(data ~= nil and data.mcfFrame) or M.lastDrawFrame
+--  掉帧保护：一帧最多推进 0.1 秒，与玩家侧口径一致
+    if frameDt < 0 then frameDt = 0 end
+    if frameDt > 0.1 then frameDt = 0.1 end
+    if frameDt <= 0 then frameDt = tonumber(dt) or 0 end
+    local live = {}
+    local myDim = M.ViewDim()
+    local ids = M.Sorted()
+    for i = 1, #ids do
+        local rec = box.list[ids[i]]
+        --  死亡音效放在维度判断之外：别的维度死的村民也要响，
+        --  否则切过去才补播一声（听着像"到了才死"）。
+        if type(rec) == "table" and rec.alive ~= true then
+            PlayVillagerDeaths(rec, ids[i])
+        end
+--  ★ 维度隔离：生物只画"和本机视图同一维度"的那一份。
+--    别的维度的记录不建控件，已经在场的立刻收掉，切换维度不会留下残影；
+--    记录本身不动，切回来立刻重新出现。
+        if type(rec) == "table" and M.DimOf(rec) == myDim then
+            live[ids[i]] = true
+            local view = M.views[ids[i]]
+            if rec.alive ~= true then
+                --  死亡：播一次 die 就收掉
+                if view ~= nil and view.dying ~= true then
+                    view.dying = true
+                    local def = M.Def(rec.def)
+                    if def ~= nil then MCF_Invoke(view.actor.Play, view.actor, def.anims.die) end
+                    view.anim = "die"
+                end
+                if view ~= nil then
+                    MCF_Invoke(view.actor.Tick, view.actor, frameDt, now)
+                    MCF_Invoke(view.actor.ApplyPose, view.actor, now, frameDt)
+                    if view.diedAt == nil then view.diedAt = now end
+                    if now - (view.diedAt or now) > 2.5 then
+                        MCF_Invoke(view.actor.Destroy, view.actor)
+                        M.views[ids[i]] = nil
+                        live[ids[i]] = nil
+                    end
+                end
+            else
+                if view == nil then
+                    view = NewView(rec)
+                    M.views[ids[i]] = view
+                end
+                if view ~= nil then
+                    local actor = view.actor
+                    local prevX = actor.x
+                    actor.x, actor.y = rec.x, rec.y
+                    actor.facing = (rec.facing == -1) and -1 or 1
+--  水平速度（格/秒，与玩家 actor.speedX 同一单位）：供共用播放速度公式判断 idle / walk
+                    if frameDt > 1e-6 then
+                        local u = tonumber(actor.unit) or 0
+                        if u <= 0 then u = CellSize() end
+                        actor.speedX = ((actor.x or 0) - (prevX or 0)) / u / frameDt
+                    else
+                        actor.speedX = 0
+                    end
+                    local want = rec.anim or "idle"
+                    view.anim = want
+--  与玩家同一个动画驱动：换动作 / 播放速度 / 时钟推进。
+--  只有当前播的就是该生物的 walk 动作时才按走路口径算播放速度。
+                    local def = M.Def(rec.def)
+                    local moving = (def ~= nil) and (want == def.anims.walk)
+                    if type(actor.DriveAnim) == "function" then
+                        MCF_Invoke(actor.DriveAnim, actor, want, frameDt, now, moving)
+                    else
+                        MCF_Invoke(actor.Play, actor, want)
+                        MCF_Invoke(actor.Tick, actor, frameDt, now)
+                    end
+                    ApplyLocalHit(rec, view)
+                    MCF_Invoke(actor.ApplyPose, actor, now, frameDt)
+                end
+            end
+        end
+    end
+    --  共享记录没了的：直接销毁
+    for id, view in pairs(M.views) do
+        if live[id] ~= true then
+            MCF_Invoke(view.actor.Destroy, view.actor)
+            M.views[id] = nil
+        end
+    end
+end
+--  清空表现层
+function M.ClearViews(keepShared)
+    for id, view in pairs(M.views) do
+        if type(view) == "table" and view.actor ~= nil then
+            MCF_Invoke(view.actor.Destroy, view.actor)
+        end
+        M.views[id] = nil
+    end
+    if keepShared ~= true and type(data) == "table" then
+        data.mcfMobs = { seq = 0, list = {} }
+        data.mcfVillagerOpen = {}
+    end
+end
+--  新一局 / 换模式
+function M.Reset()
+    M.ClearViews(nil)
+    M.views = {}
+    M.skinCache = {}
+    M.villagerDeaths = {}
+end
+--  给外部（比如商店交互）用：按 id 取记录
+function M.Get(id)
+    local box = Shared(false)
+    if box == nil then return nil end
+    return box.list[tostring(id)]
+end
+--  命中测试：世界坐标 (x,y) 附近最近的生物；返回 rec, dist
+function M.HitTest(x, y, radius)
+    local box = Shared(false)
+    if box == nil then return nil end
+    local px, py = tonumber(x), tonumber(y)
+    if px == nil or py == nil then return nil end
+    local best, bestD = nil, (tonumber(radius) or math.huge)
+    local myDim = M.ViewDim()
+    local ids = M.Sorted()
+    for i = 1, #ids do
+        local rec = box.list[ids[i]]
+--  只认本机视图维度里的生物：别处维度的生物不可见，也不该被点到
+        if type(rec) == "table" and rec.alive == true and M.DimOf(rec) == myDim then
+            local dx, dy = rec.x - px, rec.y - py
+            local d = math.sqrt(dx * dx + dy * dy)
+            if d <= bestD then best, bestD = rec, d end
+        end
+    end
+    return best, bestD
+end

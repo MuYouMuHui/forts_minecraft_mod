@@ -1,0 +1,157 @@
+-- 按依赖顺序装配功能脚本；局部依赖显式保存在本机模块上下文。
+dofile("scripts/forts.lua")
+dofile(path .. "/sid.lua")
+MCFModules = MCFModules or {} -- 本机代码依赖，不写入共同 data
+MCFModules.core_entry = {} -- 本模块原有文件级局部变量
+local SID = MCF_SID -- 当前主包路径
+SID.Load("script/01_bootstrap.lua")
+SID.Load("script/02_world_api.lua")
+SID.Load("script/03_input_api.lua")
+SID.Load("script/05_dim_api.lua")
+SID.Load("script/06_structure_api.lua")
+SID.Load("script/07_blueprint_api.lua")
+-- 临时复活点：右键床登记的跨端事件入口
+-- 引擎只认根 script.lua 里的全局函数，所以这个入口必须留在这里。
+-- params = "pid|team|col|row|serial"，所有端（含本机）在同一共同帧写 data.mcfBedSpawns
+function MCF_BedSpawn(params)
+    if type(Blocks) ~= "table" or type(Blocks.BedSpawn) ~= "table" then return false end
+    if type(Blocks.BedSpawn.OnEvent) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(Blocks.BedSpawn.OnEvent, params)
+    return ok and applied == true
+end
+-- 跳过投票预设：所有端在同一共同帧写 data，params 是预设 id
+function MCF_PresetSkip(params)
+    if type(Grid) ~= "table" or type(Grid.Preset) ~= "table" then return false end
+    if type(Grid.Preset.Apply) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(Grid.Preset.Apply, params)
+    return ok and applied == true
+end
+-- 传送门使用事件入口（根脚本包装）：实现放在 script/07，事件名必须在这里可见
+function MCF_PortalUse(params)
+    if type(MCF_PortalUse_Impl) ~= "function" then
+        if type(Grid) == "table" and type(Grid.Utils) == "table"
+            and type(Grid.Utils.LogBoth) == "function" then
+            MCF_Invoke(Grid.Utils.LogBoth,
+                "[MCF.Blueprint] event MCF_PortalUse impl missing params=" .. tostring(params))
+        end
+        return false
+    end
+    return MCF_PortalUse_Impl(params)
+end
+-- 门户成形 / 拆除对账事件入口（根脚本包装）：实现放在 script/07
+function MCF_PortalSync(params)
+    if type(MCF_PortalSync_Impl) ~= "function" then
+        if type(Grid) == "table" and type(Grid.Utils) == "table"
+            and type(Grid.Utils.LogBoth) == "function" then
+            MCF_Invoke(Grid.Utils.LogBoth,
+                "[MCF.Blueprint] event MCF_PortalSync impl missing params=" .. tostring(params))
+        end
+        return false
+    end
+    return MCF_PortalSync_Impl(params)
+end
+-- 自然村民交互事件入口（根脚本包装）：实现放在 scripts/mobs/villager.lua
+function MCF_VillagerOpen(params)
+    if type(MCFVillagers) ~= "table" or type(MCFVillagers.OnOpen) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(MCFVillagers.OnOpen, params)
+    return ok and applied == true
+end
+function MCF_VillagerClose(params)
+    if type(MCFVillagers) ~= "table" or type(MCFVillagers.OnClose) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(MCFVillagers.OnClose, params)
+    return ok and applied == true
+end
+function MCF_VillagerBuy(params)
+    if type(MCFVillagers) ~= "table" or type(MCFVillagers.OnBuy) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(MCFVillagers.OnBuy, params)
+    return ok and applied == true
+end
+-- 村民交易音效广播（本机预检失败 / 其它端事件）：全端在玩家位置播放
+function MCF_VillagerSound(params)
+    if type(MCFVillagers) ~= "table" or type(MCFVillagers.OnSound) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(MCFVillagers.OnSound, params)
+    return ok and applied == true
+end
+-- 自然结构落成回调（_MCF_world 经 CallScript 调）：参数是 houses 表
+function mcf_villagers_house(spec)
+    if type(MCFVillagers) ~= "table" or type(MCFVillagers.OnHouseSpec) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(MCFVillagers.OnHouseSpec, spec)
+    return ok and applied == true
+end
+-- 药水饮用共同事件：params = "pid|seq|slot|item|scale"
+-- 引擎只认根脚本里的全局函数，所以入口必须留在这里；实现放在 modules/potions。
+function MCF_PotionDrink(params)
+    if type(MCFPotions) ~= "table" or type(MCFPotions.OnDrink) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(MCFPotions.OnDrink, params)
+    return ok and applied == true
+end
+-- 药水落点共同事件：params = "pid|base|kind|x|y|frame"
+function MCF_PotionImpact(params)
+    if type(MCFPotions) ~= "table" or type(MCFPotions.OnImpact) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(MCFPotions.OnImpact, params)
+    return ok and applied == true
+end
+-- 玻璃瓶装水音效广播：params = "pid"。水方块不变，没有方块编辑事件可搭，
+-- 所以由装水端发一次，各端在共同帧按同一份玩家坐标各播一声。
+function MCF_BottleFill(params)
+    if type(Grid) ~= "table" or type(Grid.Sound) ~= "table" then return false end
+    if type(Grid.Sound.BottleFillAtPid) ~= "function" then return false end
+    local pid = tonumber(tostring(params or ""):match("^(%d+)$"))
+    if pid == nil or pid <= 0 then return false end
+    local ok, played = MCF_Invoke(Grid.Sound.BottleFillAtPid, pid)
+    return ok and played == true
+end
+-- 酿造台格子同步：载荷 = "col|row|slot|count|item|extra|client"
+-- 引擎只认根脚本里的全局函数，所以入口必须留在这里；真正的应用在世界侧，
+-- 经一个 CallScript 转交（data.mcfBrewing 在世界侧那份 data 上）。
+-- 进度与 active 不在包内：各端按同一份共同帧自己推进。
+MCFBrewPending = MCFBrewPending or {}
+-- 交给世界侧应用；失败就留队列，由物理帧重试（嵌套调用期可能整条丢掉）
+local function BrewPush(params)
+    if type(params) ~= "string" or params == "" then return false end
+    if type(MCF_CallScript) ~= "function" or type(MCF_Target) ~= "function" then
+        return false
+    end
+    local ok, applied = MCF_Invoke(MCF_CallScript, MCF_Target("_mcf_functions"), -1,
+        "mcf_functions_brew_apply", { params }, nil)
+    return ok and applied == true
+end
+function MCF_BrewSet(params)
+    if type(params) ~= "string" or params == "" then return false end
+    if BrewPush(params) then return true end
+    MCFBrewPending[#MCFBrewPending + 1] = params
+    return false
+end
+-- 物理帧排空待应用的格子同步；积压过多就整批丢弃，避免队头堵死
+function MCF_BrewPump(frame)
+    local n = #MCFBrewPending
+    if n == 0 then return 0 end
+    local list = MCFBrewPending
+    MCFBrewPending = {}
+    local sent = 0
+    local i
+    for i = 1, #list do
+        if not BrewPush(list[i]) then
+            MCFBrewPending[#MCFBrewPending + 1] = list[i]
+        else
+            sent = sent + 1
+        end
+    end
+    if #MCFBrewPending > 64 then
+        MCFBrewPending = {}
+        if type(LogToFile) == "function" then
+            MCF_Invoke(LogToFile, "[MCF.Brew] backlog dropped")
+        end
+    end
+    return sent
+end
+-- _MSF 设置回调：框架按 CallScript(根脚本, "MCF_MSFOnSetting", { payload }) 调这里。
+-- 只把值落到本机透视模块（纯表现），不写共同 data。
+function MCF_MSFOnSetting(payload)
+    if type(MCF_MSF) ~= "table" or type(MCF_MSF.OnSetting) ~= "function" then
+        return { ok = false }
+    end
+    local ok, result = MCF_Invoke(MCF_MSF.OnSetting, payload)
+    if ok and type(result) == "table" then return result end
+    return { ok = false }
+end
