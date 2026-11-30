@@ -180,6 +180,8 @@ local ITEM_SPRITES = {
     "crying_obsidian",
 -- 经验球（矿物掉落实体，物品配置里 sprite 写的就是这个名字）
     "experience_orb",
+-- 普通书（附魔书另由 _MCF_enchant 按词条登记 MCF_ICON_BOOK_<词条>）
+    "book",
 }
 for i = 1, #ITEM_SPRITES do
     local itemName = ITEM_SPRITES[i]

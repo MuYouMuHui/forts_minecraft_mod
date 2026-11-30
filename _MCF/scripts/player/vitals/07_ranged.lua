@@ -372,14 +372,16 @@ function V.BowStart(actor, frame)
 -- 最后一个**已经广播出去**的阶段可能是 3，远端屏幕上那张弓会一直
 -- 停在 bow_pulling_2。这里先看旧的 syncedStage，非 0 就补发一条 0
 -- 把远端纠回来，然后再归零开始本轮计数。
+-- ★ 顺序不能反：BowStageSync 用 syncedStage 去重，先把 syncedStage 写 0
+--   的话这条补发会被自己判成"重复包"直接吞掉（以前就是这个写法）。
     local prevSynced = tonumber(V.bow.syncedStage) or 0
-    V.bow.syncedStage = 0
 -- 瞄准广播的"上次发了什么"也忘掉：新一轮拉弓必须重新发一条方向包，
 -- 否则远端会一直停在"没在瞄准"上（手臂不跟随）
     V.BowAimClear(actor)
     if prevSynced ~= 0 then
         V.BowStageSync(actor, 0, "start.reset")
     end
+    V.bow.syncedStage = 0
 -- 开始拉弓上报（播不播/播什么由 sound.lua 的 C.Ranged.draw 决定）
     BowSound("draw", actor, { stage = 0, charge = 0 }, now)
     RLog("start.ok", string.format(
@@ -446,7 +448,9 @@ function V.BowStage(actor)
 end
 -- 同步：把本机的拉弓阶段广播出去
 -- actor 可以传人物表，也可以直接传 playerId（BowCancel 里只有 pid）。
-function V.BowStageSync(actor, stage, reason)
+-- force = true 时绕过"阶段没变不发"的去重：只在"本地已经收弓、但远端可能
+-- 还停在上一次丢包的拉弓姿势"这种纠错场景用，正常赶路不要开。
+function V.BowStageSync(actor, stage, reason, force)
     local st = math.floor(tonumber(stage) or 0)
     if st < 0 then st = 0 end
 -- 4 = 已装填（仅弩）：装填完成的瞬间就广播，观测端不用再查共同记录反推
@@ -459,8 +463,8 @@ function V.BowStageSync(actor, stage, reason)
     end
     if pid == nil then pid = tonumber(V.bow.owner) end
     if pid == nil or pid == 0 then return false end
--- 阶段没变：不发（这条判断就是全部节流逻辑）
-    if (tonumber(V.bow.syncedStage) or 0) == st then return false end
+-- 阶段没变：不发（这条判断就是全部节流逻辑；force 时跳过）
+    if force ~= true and (tonumber(V.bow.syncedStage) or 0) == st then return false end
     V.bow.syncedStage = st
     if type(actor) == "table" and st > 0 and st < 4 then
         local ax, ay = tonumber(actor.x), tonumber(actor.y)
@@ -642,6 +646,13 @@ function V.BowFire(actor, frame)
         tonumber(V.bow.lastCharge) or 0))
 -- 没有活动拉弓 = 这一发不存在：面板取消、已经结算过的松手都不能再放箭
     if V.bow.startFrame == nil then
+-- 手里确实还是弓：远端可能还停在上一次"收弓包丢了"留下的拉弓姿势上，
+-- 这里强制补发一条 0 把远端纠回来（去重判断正是丢包后纠不回来的原因，
+-- 所以必须 force）。弩要排除：弩的"已装填"是阶段 4，补 0 会把举起姿势打掉
+-- （正常路径 CrossbowRelease 会先吞掉松开，这里只是兜底）。
+        if V.IsBow(actor) and not V.IsCrossbow(actor) then
+            V.BowStageSync(actor, 0, "fire.no-draw", true)
+        end
         FireLog("no-draw-active", "startFrame=nil (cancelled or already fired)")
         return false
     end
@@ -668,20 +679,11 @@ function V.BowFire(actor, frame)
 -- 缓存值只用来兜底（万一时钟异常导致重算值比缓存小）
     local cached = tonumber(V.bow.charge) or 0
     if cached > charge then charge = cached end
-    if charge < (tonumber(cfg.MinCharge) or 0.25) then
--- 蓄力不够：不射箭。★ 记一条日志，避免"点了没反应"完全无从下手
-        if type(LogToFile) == "function" then
-            MCF_Invoke(LogToFile, string.format(
-                "[MCF.Ranged] bow release below minCharge: charge=%.3f min=%.3f elapsed=%.3fs",
-                charge, tonumber(cfg.MinCharge) or 0.25, elapsed))
-        end
-        RLog("fire.aborted@minCharge", string.format(
-            "charge=%.3f min=%.3f elapsed=%.3fs cached=%.3f frame=%d start=%s chargeTime=%.3fs startReal=%s",
-            charge, tonumber(cfg.MinCharge) or 0.25, elapsed, cached, now,
-            tostring(V.bow.startFrame), chargeTime, tostring(V.bow.startReal)))
-        return false
-    end
--- 清状态：不管这一箭射没射出去，拉弓都算结束
+-- ★ 先清状态再判蓄力：以前 minCharge 分支直接 return，把"拉弓"留在了本机 ——
+-- 快速连点右键时每一发都不够力度，状态却一直是"还在拉"，BowStep 下一帧
+-- 又按真实时长补算蓄力，过几帧突然射出一箭（玩家手感：松手了还会自己射），
+-- 而且这一路反复发 stage 包，远端的手臂就在"拉弓 / 收弓"之间来回抖。
+-- 拉弓结束就是结束：不管这一箭出不出，状态一律清掉。
     V.bow.startFrame = nil
     V.bow.startReal = nil
     V.bow.owner = nil
@@ -696,9 +698,8 @@ function V.BowFire(actor, frame)
                 charge, tonumber(cfg.MinCharge) or 0.25, elapsed))
         end
         RLog("fire.aborted@minCharge", string.format(
-            "charge=%.3f min=%.3f elapsed=%.3fs cached=%.3f frame=%d start=%s chargeTime=%.3fs startReal=%s",
-            charge, tonumber(cfg.MinCharge) or 0.25, elapsed, cached, now,
-            tostring(V.bow.startFrame), chargeTime, tostring(V.bow.startReal)))
+            "charge=%.3f min=%.3f elapsed=%.3fs cached=%.3f frame=%d chargeTime=%.3fs",
+            charge, tonumber(cfg.MinCharge) or 0.25, elapsed, cached, now, chargeTime))
         return false
     end
     V.bow.lastFireFrame = now

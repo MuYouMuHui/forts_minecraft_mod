@@ -76,7 +76,7 @@ function ST.ChestClick(index, right)
 -- 需求 2026-11-22：set 第三参带上耐久（工具放回箱子 / 交换不回满）
     local changed = CursorExchange(right,
         function() return chest.slots[index] end,
-        function(item, count, dur) ST.ChestSetSlot(index, item, count, dur) end,
+        function(item, count, dur, ench) ST.ChestSetSlot(index, item, count, dur, ench) end,
         { maxStack = MaxStackFor })
     CursorLog("chest" .. tostring(index) .. (right and "-right" or "-left")
         .. " changed=" .. tostring(changed == true))
@@ -92,12 +92,13 @@ function ST.BagClick(slot, right)
         return false
     end
 -- 需求 2026-11-22：set 第三参带上耐久（工具放回背包另一格 / 交换不回满）
-    local function setSlot(item, count, dur)
+-- 第四参附魔同理：带词条的剑在背包格里挪位置，不能把词条扔掉
+    local function setSlot(item, count, dur, ench)
         count = math.floor(tonumber(count) or 0)
         if type(item) ~= "string" or item == "" or count <= 0 then
             B.SetInventorySlot(slot, "", 0)
         else
-            B.SetInventorySlot(slot, item, count, dur)
+            B.SetInventorySlot(slot, item, count, dur, nil, ench)
         end
     end
     local changed = CursorExchange(right,
@@ -134,10 +135,14 @@ end
 -- 优先级：光标里拖着的那摞 → 箱子格 / 熔炉格 → 背包格。
 -- 整摞 or 1 个由 whole 决定（Ctrl+Q 只丢 1 个）。丢不出去就原样留着。
 -- 丢弃与对应背包或容器槽位更新共用同一笔玩家事务。
-local function DropToWorld(item, count, dur)
+local function DropToWorld(item, count, dur, ench)
     if type(item) ~= "string" or item == "" then return 0 end
     count = math.floor(tonumber(count) or 0)
     if count <= 0 then return 0 end
+    if type(ench) == "table" and type(MCF_ENCH) == "table"
+        and type(MCF_ENCH.Pack) == "function" then
+        ench = MCF_ENCH.Pack(ench)
+    end
     local info = CursorPlayersCall("mcf_player_input_state", {})
     if type(info) ~= "table" or not info.alive then return 0 end
     local x, y = tonumber(info.x), tonumber(info.y)
@@ -145,7 +150,7 @@ local function DropToWorld(item, count, dur)
     ST.dropSeq = (tonumber(ST.dropSeq) or 0) + 1
     local key = "stq:" .. ST.dropSeq
     if CursorPlayersCall("mcf_items_drop_from_player",
-        { item, count, x, y, key, 0, 0, 0.5, 0.8, 0, dur }) ~= true then return 0 end
+        { item, count, x, y, key, 0, 0, 0.5, 0.8, 0, dur, ench }) ~= true then return 0 end
     return count, key
 end
 local function CancelDrop(key)
@@ -168,17 +173,23 @@ function ST.FlushDropHovered()
         or request.kind ~= ST.kind or request.cell ~= ST.cell or request.cursor ~= ST.cursor then return false end
     local whole, cursor = request.whole, ST.cursor
     if type(cursor) == "table" and StackCount(cursor) > 0 then
-        local dropped, key = DropToWorld(cursor.item, whole and StackCount(cursor) or 1, cursor.dur)
+        local dropped, key = DropToWorld(cursor.item, whole and StackCount(cursor) or 1,
+            cursor.dur, cursor.ench)
         if dropped <= 0 then return false end
         local left = StackCount(cursor) - dropped
         if CursorPlayersCall("mcf_players_station_cursor_set",
-            { left > 0 and cursor.item or "", left, cursor.dur }) ~= true then return CancelDrop(key) end
-        ST.cursor = left > 0 and { item = cursor.item, count = left, dur = cursor.dur } or nil
+            { left > 0 and cursor.item or "", left, cursor.dur, cursor.ench }) ~= true then return CancelDrop(key) end
+        ST.cursor = left > 0 and { item = cursor.item, count = left, dur = cursor.dur,
+            ench = cursor.ench } or nil
         ST.status = ""
         return true
     end
-    if ST.kind ~= "chest" and ST.kind ~= "furnace" then return false end
     local mx, my = request.x, request.y
+    -- 附魔台 / 铁砧：容器格由 87_ench 丢到方块旁边（背包格已在上面的光标段处理）
+    if ST.kind == "ench" and type(ST.EnchDropAt) == "function" then
+        return ST.EnchDropAt(mx, my, whole) == true
+    end
+    if ST.kind ~= "chest" and ST.kind ~= "furnace" then return false end
     if mx == nil then return false end
     if ST.kind == "chest" then
         local index = ST.ChestSlotAt(mx, my)
@@ -189,9 +200,9 @@ function ST.FlushDropHovered()
             if have <= 0 then return false end
             local n = have
             if not whole then n = 1 end
-            local dropped, key = DropToWorld(stack.item, n, stack.dur)
+            local dropped, key = DropToWorld(stack.item, n, stack.dur, stack.ench)
             if dropped <= 0 then return false end
-            if ST.ChestSetSlot(index, stack.item, have - dropped, stack.dur) ~= true then return CancelDrop(key) end
+            if ST.ChestSetSlot(index, stack.item, have - dropped, stack.dur, stack.ench) ~= true then return CancelDrop(key) end
             ST.status = ""
             return true
         end
@@ -204,7 +215,7 @@ function ST.FlushDropHovered()
             if have <= 0 then return false end
             local n = have
             if not whole then n = 1 end
-            local dropped, key = DropToWorld(stack.item, n, stack.dur)
+            local dropped, key = DropToWorld(stack.item, n, stack.dur, stack.ench)
             if dropped <= 0 then return false end
             if ST.FurnaceSetSlot(field, stack.item, have - dropped, stack.dur) ~= true then return CancelDrop(key) end
             ST.status = ""
@@ -222,10 +233,11 @@ function ST.FlushDropHovered()
         end
         local n = have
         if not whole then n = 1 end
-        local dropped, key = DropToWorld(entry.item, n, entry.dur)
+        local dropped, key = DropToWorld(entry.item, n, entry.dur, entry.ench)
         if dropped <= 0 then return false end
         local left = have - dropped
-        if B.SetInventorySlot(slot, left > 0 and entry.item or "", left, entry.dur) ~= true then return CancelDrop(key) end
+        if B.SetInventorySlot(slot, left > 0 and entry.item or "", left, entry.dur, nil,
+            left > 0 and entry.ench or nil) ~= true then return CancelDrop(key) end
         ST.status = ""
         return true
     end
@@ -245,8 +257,9 @@ local function DripPickup(get, set)
         holding = math.floor(tonumber(cursor.count) or 0)
     end
     if holding >= MaxStackFor(slot.item) then return false end
-    set(slot.item, have - 1)
-    CursorSet(slot.item, holding + 1, slot.dur)
+-- 拖动取 1 个也要把耐久 / 词条挂到光标，否则附魔剑拖一下就洗白
+    set(slot.item, have - 1, slot.dur, slot.ench)
+    CursorSet(slot.item, holding + 1, slot.dur, slot.ench)
     return true
 end
 function ST.ChestDripPickup(index)
@@ -256,7 +269,7 @@ function ST.ChestDripPickup(index)
     if type(chest) ~= "table" then return false end
     chest.slots = chest.slots or {}
     local changed = DripPickup(function() return chest.slots[index] end,
-        function(item, count) ST.ChestSetSlot(index, item, count) end)
+        function(item, count, dur, ench) ST.ChestSetSlot(index, item, count, dur, ench) end)
     CursorLog("chest" .. tostring(index) .. "-drip changed=" .. tostring(changed == true))
     return changed
 end
@@ -266,7 +279,7 @@ function ST.FurnaceDripPickup(field)
 -- 和箱子一样：产物格也能右键拖着一个个拿（FurnaceSetSlot 允许产物格减量）
     if field ~= "input" and field ~= "fuel" and field ~= "output" then return false end
     local changed = DripPickup(function() return state[field] end,
-        function(item, count) ST.FurnaceSetSlot(field, item, count) end)
+        function(item, count, dur) ST.FurnaceSetSlot(field, item, count, dur) end)
     CursorLog("furnace-" .. tostring(field) .. "-drip changed=" .. tostring(changed == true))
     return changed
 end
@@ -275,11 +288,11 @@ function ST.BagDripPickup(slot)
     if slot < 1 then return false end
     if B.PlayerId() == nil then return false end
     local changed = DripPickup(function() return B.InventorySlot(slot) end,
-        function(item, count)
+        function(item, count, dur, ench)
             if type(item) ~= "string" or item == "" or (tonumber(count) or 0) <= 0 then
                 B.SetInventorySlot(slot, "", 0)
             else
-                B.SetInventorySlot(slot, item, math.floor(tonumber(count) or 0))
+                B.SetInventorySlot(slot, item, math.floor(tonumber(count) or 0), dur, nil, ench)
             end
         end)
     CursorLog("bag" .. tostring(slot) .. "-drip changed=" .. tostring(changed == true))
@@ -301,8 +314,10 @@ function ST.QuickToHotbar(n)
         local dst = B.InventorySlot(target)
         local oldItem, oldCount = dst and dst.item, dst and dst.count
 -- 需求 2026-11-22：光标上的工具放去快捷栏带耐久；换下来的旧物品挂回光标也带耐久
-        if B.SetInventorySlot(target, ST.cursor.item, ST.cursor.count, ST.cursor.dur) == false then return false end
-        if oldItem then CursorSet(oldItem, oldCount, dst and dst.dur) else CursorClear() end
+-- 2026-11-30：词条同样要跟着走（第六参）
+        if B.SetInventorySlot(target, ST.cursor.item, ST.cursor.count, ST.cursor.dur, nil,
+            ST.cursor.ench) == false then return false end
+        if oldItem then CursorSet(oldItem, oldCount, dst and dst.dur, dst and dst.ench) else CursorClear() end
         ST.Refresh()
         return true
     end
@@ -327,9 +342,11 @@ function ST.QuickToHotbar(n)
     if src == nil and dst == nil then return false end
     local srcItem, srcCount = src and src.item or "", src and src.count or 0
     local dstItem, dstCount = dst and dst.item or "", dst and dst.count or 0
--- 需求 2026-11-22：对调双方各自带原耐久（工具交换不回满）
-    if B.SetInventorySlot(target, srcItem, srcCount, src and src.dur) == false then return false end
-    if B.SetInventorySlot(slot, dstItem, dstCount, dst and dst.dur) == false then return false end
+-- 需求 2026-11-22：对调双方各自带原耐久（工具交换不回满）；2026-11-30 补词条
+    if B.SetInventorySlot(target, srcItem, srcCount, src and src.dur, nil,
+        src and src.ench) == false then return false end
+    if B.SetInventorySlot(slot, dstItem, dstCount, dst and dst.dur, nil,
+        dst and dst.ench) == false then return false end
     return true
 end
 -- 数字键入口（由 _MCF_players 的 OnKey 转发进来）
@@ -365,8 +382,11 @@ function ST.ChestSwapToHotbar(index, n)
     local srcItem, srcCount = src and src.item or "", StackCount(src)
     local dstItem, dstCount = dst and dst.item or "", StackCount(dst)
 -- 需求 2026-11-22：对调双方各自带原耐久（工具箱子 ↔ 快捷栏交换不回满）
-    if B.SetInventorySlot(target, srcItem, srcCount, src and src.dur) == false then return false end
-    if ST.ChestSetSlot(index, dstItem, dstCount, dst and dst.dur) == false then return false end
+-- 2026-11-30：词条一起搬（箱子里的附魔剑换到快捷栏不掉词条）
+    if B.SetInventorySlot(target, srcItem, srcCount, src and src.dur, nil,
+        src and src.ench) == false then return false end
+    if ST.ChestSetSlot(index, dstItem, dstCount, dst and dst.dur,
+        dst and dst.ench) == false then return false end
     return true
 end
 -- 背包 <-> 快捷栏 整组快速转移（Shift+点击；商店面板的背包区用）。
@@ -410,7 +430,7 @@ function ST.BagQuickMove(slot, right)
             if B.InventorySlot(t) == nil then
                 local put = math.min(maxStack, left)
 -- 需求 2026-11-23：占空格带上原耐久（工具在主栏 ↔ 快捷栏快速转移不回满）
-                B.SetInventorySlot(t, src.item, put, src.dur)
+                B.SetInventorySlot(t, src.item, put, src.dur, nil, src.ench)
                 left = left - put
             end
         end
@@ -429,6 +449,12 @@ end
 function ST.OnDigitKey(n)
     if not ST.visible or not Exists() then return false end
 -- 商店也算：商店面板下方的玩家物品栏同样支持"数字键送去快捷栏"
+    if ST.kind == "ench" then
+        if type(ST.EnchQuickToHotbar) ~= "function" then return false end
+        local okEnch = ST.EnchQuickToHotbar(n)
+        if okEnch then ST.Refresh() end
+        return okEnch
+    end
     if ST.kind ~= "furnace" and ST.kind ~= "chest" and ST.kind ~= "shop" then return false end
     local ok = ST.QuickToHotbar(n)
     if ok then ST.Refresh() end
@@ -526,6 +552,17 @@ local function SplitTargetByKey(key)
             end,
         }
     end
+    local enchBody = type(key) == "string" and key:match("^ench:(.+)$") or nil
+    if enchBody ~= nil then
+        return {
+            key = key,
+            get = function() return ST.EnchSlotGet(key) end,
+            set = function(item, count, dur)
+                return ST.EnchSlotSet(key, item, count, dur)
+            end,
+            accept = function(item) return ST.EnchSlotAccepts(key, item) end,
+        }
+    end
     local slot = type(key) == "string" and tonumber(key:match("^bag(%d+)$")) or nil
     if slot == nil then return nil end
     return {
@@ -540,6 +577,10 @@ local function SplitTargetByKey(key)
     }
 end
 local function SplitTargetAt(mx, my)
+    if ST.kind == "ench" and type(ST.EnchSlotAt) == "function" then
+        local ek = ST.EnchSlotAt(mx, my)
+        if ek ~= nil then return SplitTargetByKey(ek) end
+    end
     if ST.kind == "chest" then
         local i = ST.ChestSlotAt(mx, my)
         if i ~= nil then return SplitTargetByKey("chest" .. tostring(i)) end

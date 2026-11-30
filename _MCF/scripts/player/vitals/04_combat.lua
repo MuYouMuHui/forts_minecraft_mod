@@ -300,6 +300,12 @@ function __MCF_SCOPE.V.Attack(actor, frame, nowSec, forceSwing)
 -- 击退棒这类"推人"武器不参与横扫：横扫分支硬编码 source = "sweep"，
 -- 会把慢速普通击退一起带出去，等于把推人武器降级成短距离木棍。
     local knockbackHeld = (__MCF_SCOPE.V.HeldKnockbackCells(actor) ~= nil)
+-- 手持剑的词条：击退 / 火焰附加在下面命中段生效（锋利在 V.HeldDamage）
+    local heldEnch = __MCF_SCOPE.V.HeldEnch(actor)
+    local kbEnchLv = math.floor(tonumber(heldEnch.knockback) or 0)
+    if kbEnchLv < 0 then kbEnchLv = 0 elseif kbEnchLv > 2 then kbEnchLv = 2 end
+    local fireEnchLv = math.floor(tonumber(heldEnch.fire_aspect) or 0)
+    if fireEnchLv < 0 then fireEnchLv = 0 elseif fireEnchLv > 2 then fireEnchLv = 2 end
     if s.sweepEnabled == true and isSword == true
         and knockbackHeld ~= true
         and charge >= (tonumber(s.heavyChargeThreshold) or 0.90) then
@@ -437,8 +443,18 @@ function __MCF_SCOPE.V.Attack(actor, frame, nowSec, forceSwing)
     end
     if damage > 0 then
 -- 击退棒这类"推人"武器：命中来源换成 knockback，接收端据此换用大力度击退
-        local hitSource = knockbackHeld and "knockback" or "melee"
+-- 击退附魔：来源带等级，接收端把玩家击退量再放大
+        local hitSource = "melee"
+        if knockbackHeld then
+            hitSource = "knockback"
+        elseif kbEnchLv > 0 then
+            hitSource = "melee_kb" .. tostring(kbEnchLv)
+        end
         __MCF_SCOPE.SendHit(pid, damage, hitSource, frame, kbDir)
+-- 火焰附加：2D 版没有跨端燃烧计时，按每级 1 点火焰伤害立即结算（免护甲）
+        if fireEnchLv > 0 then
+            __MCF_SCOPE.SendHit(pid, fireEnchLv, "fire", frame, kbDir)
+        end
     end
 -- 重击命中成功：免本次摔落伤害（重置摔落基准；与珍珠传送同机制）。
 -- 未命中不打折——摔伤照算（原版口径：成功命中才重置）。
@@ -616,6 +632,25 @@ function __MCF_SCOPE.V.HeldDamageRaw(actor)
     end
     return s.fistDamage
 end
+-- 当前手持格的附魔表；拿不到时返回空表
+function __MCF_SCOPE.V.HeldEnch(actor)
+    if type(actor) ~= "table" then return {} end
+    local slot = nil
+    if type(MCFActors) == "table" and type(MCFActors.SelectedBagSlot) == "function" then
+        local ok, got = MCF_Invoke(MCFActors.SelectedBagSlot, actor)
+        if ok then slot = got end
+    end
+    if slot == nil then return {} end
+    local entry = __MCF_SCOPE.P.Slot(actor, slot)
+    if type(entry) ~= "table" then return {} end
+    local ench = entry.ench
+    if type(ench) == "string" and type(MCF_ENCH) == "table"
+        and type(MCF_ENCH.Unpack) == "function" then
+        ench = MCF_ENCH.Unpack(ench)
+    end
+    if type(ench) ~= "table" then return {} end
+    return ench
+end
 -- 对外入口：先算基础伤害，再让注册器上的"手持物品效果"改它。
 -- 外部模组这么写就能做出一把吸血/增伤的武器：
 -- mcf_effect_bind("mymod:flame_sword", "item.attack", function(ctx)
@@ -624,6 +659,9 @@ end
 -- 只有当前手持的那件物品的效果会被触发（EmitItem 内部按 owner 过滤）。
 function __MCF_SCOPE.V.HeldDamage(actor)
     local damage = __MCF_SCOPE.V.HeldDamageRaw(actor)
+    -- 锋利：每级 +0.5，取整后 I=+1 / III=+2 / V=+3
+    local sharp = math.floor(tonumber(__MCF_SCOPE.V.HeldEnch(actor).sharpness) or 0)
+    if sharp > 0 then damage = damage + math.floor(0.5 * sharp + 0.5) end
     if type(MCFRegistry) ~= "table" or type(MCFRegistry.EmitItem) ~= "function" then
         return damage
     end

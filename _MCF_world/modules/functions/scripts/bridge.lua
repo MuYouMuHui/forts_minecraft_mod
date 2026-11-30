@@ -13,6 +13,14 @@ local function CallScriptSafe(filename, fnName, args)
     if type(ret) == "table" and ret.data ~= nil then return ret.data end
     return ret
 end
+-- 词条跨脚本一律打包串，嵌套表在 CallScript 参数里不稳。
+local function EnchArg(ench)
+    if type(ench) == "table" and type(MCF_ENCH) == "table"
+        and type(MCF_ENCH.Pack) == "function" then
+        return MCF_ENCH.Pack(ench)
+    end
+    return ench
+end
 -- 当前被操控人物 id；没有返回 nil
 function B.PlayerId()
     local id = CallScriptSafe(MCF_Target("_mcf_players"), "actors_controlled", {})
@@ -52,8 +60,9 @@ function B.Remove(playerId, item, count)
         { playerId, item, count })
     return ok == true
 end
--- 读一格的原始数据：{ item=, count=, dur=? } 或 nil
+-- 读一格的原始数据：{ item=, count=, dur=?, ench=? } 或 nil
 -- 需求 2026-11-22：dur 一并带出（工具/护具在容器面板里挪动不丢耐久）
+-- 附魔同样必须带出：少了它，"拿起来再放下"就等于把词条洗掉。
 function B.InventorySlot(slot, playerId)
     if playerId == nil then playerId = B.PlayerId() end
     if playerId == nil then return nil end
@@ -63,7 +72,7 @@ function B.InventorySlot(slot, playerId)
     if type(entry.item) ~= "string" or entry.item == "" then return nil end
     local count = math.floor(tonumber(entry.count) or 0)
     if count <= 0 then return nil end
-    return { item = entry.item, count = count, dur = tonumber(entry.dur) }
+    return { item = entry.item, count = count, dur = tonumber(entry.dur), ench = entry.ench }
 end
 -- 读整片背包槽位：{ [slot] = { item=, count= } }，读不到（没人 / 调用失败）返回 nil。
 -- 和 B.InventorySlot 的区别：一次调用拿全部（原来刷 36 格 = 36 次跨模组调用），
@@ -88,7 +97,10 @@ function B.InventorySlotMap(playerId)
             local count = math.floor(tonumber(entry.count) or 0)
             if index > 0 and count > 0 then
 -- 耐久一并带出（容器面板 / 背包格画耐久条用；nil = 满耐久 / 无耐久）
-                out[index] = { item = entry.item, count = count, dur = tonumber(entry.dur) }
+-- 附魔一并带出（包串 "sharpness:1+unbreaking:2"）：面板的光标交换靠它把词条搬运过去，
+-- 少了这一项"拿起来再放下"就等于把附魔洗掉了。
+                out[index] = { item = entry.item, count = count, dur = tonumber(entry.dur),
+                    ench = entry.ench }
             end
         end
     end
@@ -98,15 +110,24 @@ end
 -- dur（可选）：显式指定耐久（需求 2026-11-22）。不传时由 players 侧
 -- actors_inventory_slot_set 的"同物品保留旧耐久"规则兜底（残量回写不丢耐久）；
 -- 工具搬到**另一个槽位**（拿起放下 / 对调）必须显式带上原槽的 dur。
-function B.SetInventorySlot(slot, item, count, dur, playerId)
+function B.SetInventorySlot(slot, item, count, dur, playerId, ench)
     if playerId == nil then playerId = B.PlayerId() end
     if playerId == nil then return false end
     if type(item) ~= "string" then item = "" end
     count = math.floor(tonumber(count) or 0)
+    ench = EnchArg(ench)
     local args = { playerId, slot, item, count }
     if tonumber(dur) ~= nil then args[5] = math.floor(tonumber(dur)) end
     local ok = CallScriptSafe(MCF_Target("_mcf_players"), "actors_inventory_slot_set", args)
-    return ok == true
+    if ok ~= true then return false end
+-- 附魔单独补一下：slot_set 的第 6 参在跨脚本表里要跳过空的耐久段（稀疏表会被引擎吞掉），
+-- 所以拆成一次"整格写入 + 一次词条写入"。同物品残量回写时 SetSlot 本来就会沿用旧词条，
+-- 这里补的是"带词条的物品搬到另一个格子"那种，不补就会洗成干净物品。
+    if ench ~= nil then
+        CallScriptSafe(MCF_Target("_mcf_players"), "actors_inventory_slot_ench_set",
+            { playerId, slot, ench })
+    end
+    return true
 end
 -- 加物品
 function B.Add(playerId, item, count)
@@ -269,13 +290,13 @@ function B.InventoryVisible()
     return value == true
 end
 -- 共同炉子结算保留物品耐久。
-function B.DropItem(item, count, x, y, key, dur)
+function B.DropItem(item, count, x, y, key, dur, ench)
     if type(item) ~= "string" or item == "" then return false end
     return CallScriptSafe(MCF_Target("_mcf_items"), "mcf_items_spawn_shared",
-        { item, count, x, y, key, 0, 0, 0.5, 0.8, 0, dur }) == true
+        { item, count, x, y, key, 0, 0, 0.5, 0.8, 0, dur, EnchArg(ench) }) == true
 end
 -- 本机归还失败时，交由共同生成事件处理。
-function B.DropItemLocal(item, count, x, y, key, dim, dur)
+function B.DropItemLocal(item, count, x, y, key, dim, dur, ench)
     return CallScriptSafe(MCF_Target("_mcf_items"), "mcf_items_spawn_later",
-        { item, count, x, y, key, tonumber(dim) or 0, dur }) == true
+        { item, count, x, y, key, tonumber(dim) or 0, dur, EnchArg(ench) }) == true
 end

@@ -1,6 +1,8 @@
 -- scripts/01_bridge.lua —— 本模组访问核心模组的唯一通道。
--- 跨模组只能调根 script.lua 里的全局函数，所以这里把每个用到的主包入口
--- 包一层：解析目标路径 → 调 → 失败回退到明确的默认值（绝不返回半张表）。
+-- 跨模组只能调根 script.lua 里的全局函数，所以这里把用到的入口包一层：
+-- 解析目标路径 -> 调 -> 失败回退到明确的默认值（绝不返回半张表）。
+-- 只保留注册链与三叉戟回收真正用到的接口；界面相关的查询已随界面一起
+-- 迁到 _MCF_world 的功能站框架，本模组不再需要它们。
 MCFE = MCFE or {}
 local B = {}
 MCFE.Bridge = B
@@ -44,8 +46,8 @@ function B.CallRaw(token, name, args)
     return value
 end
 -- 共同事件发件箱：{ name = ..., payload = ... } 的有界队列。
--- 点击发生在面板回调里，此时直接 SendScriptEvent 会被引擎丢弃；
--- 统一攒到本脚本自己的物理帧再发。载荷按 %q 包裹后受 112 字节上限约束。
+-- 统一攒到本脚本自己的物理帧再发：点击发生在面板回调里，直接 SendScriptEvent
+-- 会被引擎丢弃。载荷按 %q 包裹后受 112 字节上限约束。
 local outbox = {}
 local OUTBOX_MAX = 64
 local PAYLOAD_MAX = 112
@@ -93,37 +95,6 @@ end
 function B.ResetEvents()
     outbox = {}
 end
--- 本机操控人物的稳定编号（引擎 id 会复用，只有它跨重建稳定）
-function B.LocalPid()
-    local v = Call("_mcf_players", "mcf_player_local_id", {})
-    local pid = tonumber(v)
-    if pid == nil or pid <= 0 then return nil end
-    return math.floor(pid)
-end
--- 整片背包快照：{ ok=true, items={ {slot,item,count,dur,ench}, ... } }；读不到返回 nil
-function B.SlotMap(pid)
-    local ret = Call("_mcf_players", "actors_inventory_slot_map", { pid })
-    if type(ret) ~= "table" or ret.ok ~= true then return nil end
-    if type(ret.items) ~= "table" then ret.items = {} end
-    return ret
-end
--- 单格读取：{ item=,count=,dur=,ench= } 或 nil
-function B.SlotGet(pid, slot)
-    local ret = Call("_mcf_players", "actors_inventory_slot_get", { pid, slot })
-    if type(ret) ~= "table" or type(ret.item) ~= "string" then return nil end
-    return ret
-end
--- 写一格（本机预测 + 事务广播）：item 为空 = 清格
-function B.SetSlot(pid, slot, item, count, dur, ench)
-    local pack = ench
-    if type(ench) == "table" and type(MCF_ENCH) == "table"
-        and type(MCF_ENCH.Pack) == "function" then
-        pack = MCF_ENCH.Pack(ench)
-    end
-    local ok = Call("_mcf_players", "actors_inventory_slot_set",
-        { pid, slot, item or "", tonumber(count) or 0, dur, pack })
-    return ok == true
-end
 -- 带附魔的发放：写入第一个能盛的格子并广播；返回是否落地
 function B.GiveEnchanted(pid, item, count, dur, ench)
     if type(item) ~= "string" or item == "" then return false end
@@ -136,76 +107,6 @@ function B.GiveEnchanted(pid, item, count, dur, ench)
         { pid, item, math.floor(tonumber(count) or 1), dur, pack })
     return ok == true
 end
--- 扣经验等级：核心模组在同一共同帧内完成"先验后扣"，返回 true 才算扣成功
-function B.XpSpend(pid, levels, token)
-    if type(token) ~= "string" or token == "" then return false end
-    local payload = string.format("%d|%d|%s", math.floor(tonumber(pid) or 0),
-        math.max(1, math.floor(tonumber(levels) or 1)), token)
-    local ok = Call("_mcf", "MCF_XP_Spend", { payload })
-    return ok == true
-end
--- 经验快照："level|frac|pool"；拿不到返回 0|0|0
-function B.XpSnapshot(pid)
-    local text = Call("_mcf", "mcf_xp_snapshot", { tostring(math.floor(tonumber(pid) or 0)) })
-    if type(text) ~= "string" then return 0, 0, 0 end
-    local l, f, p = text:match("^(%-?%d+)|([%-%d%.]+)|(%-?%d+)$")
-    return math.floor(tonumber(l) or 0), tonumber(f) or 0, math.floor(tonumber(p) or 0)
-end
--- 某一格的方块名；空气 / 查询失败返回 nil
-function B.BlockAt(col, row)
-    if col == nil or row == nil then return nil end
-    local name = Call("_mcf", "mcf_api_GetBlockAt", { col, row })
-    if type(name) == "string" and name ~= "" then return name end
-    return nil
-end
--- 格子中心的世界坐标
-function B.WorldFromCell(col, row)
-    local pos = Call("_mcf", "mcf_api_WorldFromCell", { col, row })
-    if type(pos) ~= "table" then return nil, nil end
-    return tonumber(pos.x), tonumber(pos.y)
-end
--- 共同帧掉落生成（各端同帧生成同一颗）；key 必须全局唯一
-function B.SpawnShared(item, count, x, y, key, vx, vy, delay, drag, dim, dur, ench)
-    local pack = ench
-    if type(ench) == "table" and type(MCF_ENCH) == "table"
-        and type(MCF_ENCH.Pack) == "function" then
-        pack = MCF_ENCH.Pack(ench)
-    end
-    local ok = Call("_mcf_items", "mcf_items_spawn_shared", { item, count, x, y, key,
-        vx or 0, vy or 0, delay or 0, drag or 0.94, math.floor(tonumber(dim) or 0),
-        dur, pack })
-    return ok == true
-end
--- 物品定义查询：返回 def 表（label / sprite / blockIcon / maxStack / durability）
-function B.ItemDef(item)
-    if type(item) ~= "string" or item == "" then return nil end
-    local ret = Call("_mcf_items", "mcf_items_define", { item })
-    if type(ret) ~= "table" then return nil end
-    local def = (type(ret.data) == "table") and ret.data or ret
-    if type(def) ~= "table" then return nil end
-    return def
-end
--- 物品最大堆叠
-function B.MaxStack(item)
-    local n = tonumber(Call("_mcf_items", "mcf_items_max_stack", { item }))
-    if n == nil or n < 1 then return 64 end
-    return math.floor(n)
-end
--- 面板互斥：占用核心模组的镜头锁，打开界面期间玩家不能拖镜头
-function B.UiAcquire(key)
-    local ok = Call("_mcf_players", "mcf_ui_acquire", { tostring(key or "enchant") })
-    return ok == true
-end
-function B.UiRelease(key)
-    local ok = Call("_mcf_players", "mcf_ui_release", { tostring(key or "enchant") })
-    return ok == true
-end
--- 全家族是否已有界面开着（背包 / 工作台 / 酿造台 / 商店）
-function B.AnyPanelOpen()
-    local ret = Call("_mcf_players", "mcf_ui_state", {})
-    if type(ret) == "table" and ret.anyOpen == true then return true end
-    return false
-end
 -- 共同帧号：本模组自己的 data 里没有核心模组的帧号，由 Update(frame) 存进来。
 -- 只在物理帧可信；显示帧读到的仍是上一个物理帧的值（表现层够用）。
 local frameCache = 0
@@ -215,17 +116,4 @@ function B.SetFrame(frame)
 end
 function B.Frame()
     return frameCache
-end
--- 当前维度：方块表上的视图维度优先。
--- 共同事件里各端的本机维度可能不同，只有 Blocks.viewDim 被事件上下文压成
--- 目标维度（方块破坏链就是这么做的），所以它才是一致的那一份。
-function B.Dim()
-    if type(Blocks) == "table" and tonumber(Blocks.viewDim) ~= nil then
-        return math.floor(tonumber(Blocks.viewDim))
-    end
-    if Dim ~= nil and type(Dim.LocalIndex) == "function" then
-        local ok, v = MCF_Invoke(Dim.LocalIndex)
-        if ok and tonumber(v) ~= nil then return math.floor(tonumber(v)) end
-    end
-    return 0
 end

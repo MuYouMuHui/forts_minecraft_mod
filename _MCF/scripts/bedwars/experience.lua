@@ -169,10 +169,40 @@ local function HotbarGeom()
     out.height = HOTBAR_ATLAS_H * out.scale
     return out
 end
--- 经验条该不该显示：床战局要求村民表已布好（这张表会从上一局留到下一局，
--- 不判模式的话打生存对抗时经验条会一直挂着）；生存 / 饥饿局按 SurvivalBar 开关常开。
+-- 读取模式与详情投票的活动状态。
+local function VotingNow()
+    return (Vote and type(Vote.IsActive) == "function" and Vote.IsActive())
+        or (Grid.DetailVote and type(Grid.DetailVote.IsActive) == "function" and Grid.DetailVote.IsActive())
+end
+-- 等待本局投票提交，也兼容恢复对局与直接铺块。
+local function VotesSettled()
+    local api = Grid.Api -- 当前世界的生命周期状态。
+    if type(api) ~= "table" or api.lastFrame == nil then return false end
+    if api.commitDone == true then return true end
+    local sample = type(Terrain) == "table" and Terrain.Sample or nil -- 地形采样阶段。
+    if type(sample) == "table" and sample.scanned == true and sample.deferred ~= true then return true end
+    if api.terrainFromData ~= true and api.lateJoin ~= true then return false end
+    if data.mcfModeDone == true then return true end
+    return Vote and type(Vote.IsDone) == "function" and Vote.IsDone() == true
+        and Grid.DetailVote and type(Grid.DetailVote.IsDone) == "function"
+        and Grid.DetailVote.IsDone() == true
+end
+-- 加载界面还挂着：经验条必须等它收起之后再初始化。
+-- 判据取 Grid.Load 的三态（shown / userHidden / timeoutHidden）：
+-- · hidden 才是"已经收起了"，shown 期间一个控件都不建；
+-- · 开局按 H 主动隐藏（userHidden）也算收起，否则玩家永远看不到经验条。
+local function LoadingScreenUp()
+    local load = (type(Grid) == "table") and Grid.Load or nil
+    if type(load) ~= "table" then return false end
+    if load.shown ~= true then return false end
+    if load.userHidden == true or load.timeoutHidden == true then return false end
+    return true
+end
+-- 显示与占位共用同一条件。
 function E.ShouldShow()
     if type(data) ~= "table" then return false end
+    if LoadingScreenUp() then return false end
+    if VotingNow() then return false end
     local mode = nil
     if type(Grid) == "table" and type(Grid.Mode) == "table"
         and type(Grid.Mode.Current) == "function" then
@@ -195,7 +225,7 @@ end
 function E.Reserve()
     local cfg = Cfg()
     if type(cfg) ~= "table" or cfg.Enabled == false then return 0 end
-    if not E.ShouldShow() then return 0 end
+    if not E.ShouldShow() or not VotesSettled() then return 0 end
     local bar = (type(cfg.Bar) == "table") and cfg.Bar or {}
 -- 条高口径必须与 OnDraw 完全一致，否则状态条与经验条之间会差几个像素
     local barH = math.max(4, tonumber(bar.height) or 12)
@@ -282,7 +312,7 @@ function E.OnDraw()
         if E.built then E.Destroy() end
         return
     end
-    if not ShouldShow() then
+    if not ShouldShow() or not VotesSettled() then
         if E.built then E.Destroy() end
         return
     end
@@ -500,6 +530,29 @@ function MCF_XP_Spend(params)
     if cost <= 0 or pool < cost then return false end
     data.mcfXPSpendTokens[token] = true
     data.mcfXP[pid] = pool - cost
+    return true
+end
+-- 直接加等级（调试 / 快进用）：payload "pid|levels"。
+-- 与 MCF_BW_AddExp 的区别：那个按"点"加、走拾取路径；这个按"级"加，
+-- 一次把总点顶到 ExpTotalForLevel(当前等级 + levels)，正好跨过整级边界。
+-- 铁砧 / 附魔台结算要 level >= 消耗，这里给个整数级最省事。
+function MCF_XP_GrantLevels(params)
+    local pidS, levelsS = tostring(params or ""):match("^(%d+)|(%d+)$")
+    local pid, levels = tonumber(pidS), tonumber(levelsS)
+    if pid == nil or pid <= 0 or levels == nil or levels < 1 or levels > 1000
+        or type(data) ~= "table" or type(Grid) ~= "table"
+        or type(Grid.ExpLevelFromTotal) ~= "function"
+        or type(Grid.ExpTotalForLevel) ~= "function" then return false end
+    if type(data.mcfXP) ~= "table" then data.mcfXP = {} end
+    local pool = math.floor(tonumber(data.mcfXP[pid]) or 0)
+    local level = Grid.ExpLevelFromTotal(pool)
+-- 目标总点用"新等级的下界"，进度条从 0 开始，看得见涨了整级
+    local target = math.floor(tonumber(levels) or 0) + level
+    data.mcfXP[pid] = Grid.ExpTotalForLevel(target)
+    if type(MCFLog) == "table" and type(MCFLog.Write) == "function" then
+        pcall(MCFLog.Write, "MCF.XP grant pid=" .. tostring(pid)
+            .. " +" .. tostring(levels) .. "lv -> " .. tostring(target), "", true)
+    end
     return true
 end
 -- 经验快照（本机表现查询，拓展模组面板用）：返回 "level|frac|pool" 扁平串。

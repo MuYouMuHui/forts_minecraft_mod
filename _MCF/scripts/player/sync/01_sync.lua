@@ -208,6 +208,7 @@ function N.RestorePanels(pid, rec, reset)
             local value = rec.cursors and rec.cursors[cursors[index]] -- 当前投影手持
             local changed = not N.Equal(panel.cursor, value)
                 or (panel.cursor and panel.cursor.dur) ~= (value and value.dur) -- 耐久变化也需回写
+                or (panel.cursor and panel.cursor.ench) ~= (value and value.ench) -- 词条变化同理
             panel.cursor = N.Copy(value)
             if reset then
                 panel.paintDone, panel.paintCellDone, panel.splitSession = nil, nil, nil
@@ -218,7 +219,8 @@ function N.RestorePanels(pid, rec, reset)
             elseif index == 2 then panel.cells = N.Copy(rec.benchSlots or {})
             elseif (reset or changed) and panel.visible == true then
                 MCF_Invoke(WorldCall, "mcf_functions_station_cursor_sync",
-                    value and value.item or "", value and tonumber(value.count) or 0, value and tonumber(value.dur) or nil)
+                    value and value.item or "", value and tonumber(value.count) or 0,
+                    value and tonumber(value.dur) or nil, value and value.ench or nil)
             end
         end
     end

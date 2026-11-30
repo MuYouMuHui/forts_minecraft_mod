@@ -53,6 +53,10 @@ function __MCF_SCOPE.Actors.Tick(nowSec)
     __MCF_SCOPE.Actors.ApplyPendingSkin()
 -- 右键工作台：这里才真正建 3x3 界面（输入回调里不建控件）
     __MCF_SCOPE.Actors.ApplyPendingWorkbench()
+-- Alt+E 加经验：输入回调里只入队，这里才跨脚本加
+    if type(__MCF_SCOPE.Actors.ApplyPendingXpGrant) == "function" then
+        MCF_Invoke(__MCF_SCOPE.Actors.ApplyPendingXpGrant)
+    end
     local tick = (__MCF_SCOPE.State.tickCount or 0) + 1
     __MCF_SCOPE.State.tickCount = tick
 -- 复活时间：每秒从共同 data 对齐一次（需求 m00003）。

@@ -227,6 +227,8 @@ local function PaletteRoles(def)
             end
         end
     end
+    -- L 恒为岩浆：落地阶段有兜底，角色表必须一致，否则建计划阶段会逐格报缺字符
+    if out["L"] == nil then out["L"] = "liquid" end
     roleCache[def] = out
     return out
 end
@@ -282,7 +284,8 @@ local function ValidateStructure(key, def)
             if #line > maxW then return false, "too_wide" end
             for ci = 1, #line do
                 local ch = string.sub(line, ci, ci)
-                if ch ~= " " and palette[ch] == nil then
+                -- L 在落地阶段恒按岩浆兜底（见 PatchLavaGlyph），校验不必再报缺字符
+                if ch ~= " " and ch ~= "L" and palette[ch] == nil then
 -- 调色板缺字符只告警，不整座丢弃：该格会空出来，但结构其它部分照常生成。
                     WarnOnce("glyph:" .. tostring(key) .. tostring(ch),
                         "structure " .. tostring(key) .. " glyph not in palette: "

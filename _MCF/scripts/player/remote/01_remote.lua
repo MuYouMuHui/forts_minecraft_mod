@@ -14,6 +14,12 @@ R.MAX_GHOSTS = 16
 R.ghosts = {}  -- playerId(number) -> ghost
 -- 远端玩家当前的拉弓阶段（playerId -> 0..3）
 R.stageByPid = {}
+-- 姿态包里的阶段连续为 0 的包数（playerId -> n）：收弓要连续两包才认，
+-- 见 OnPose 的说明
+R.zeroStreak = {}
+-- 姿态包里的阶段连续非 0 的包数（playerId -> n）：起弓同样要连续两包 ——
+-- 收弓事件之后还会飞来一包"开弓前生成的"旧姿态，单包就信会抖一下
+R.liveStreak = {}
 -- 远端玩家当前的瞄准方向（playerId -> { dx = 整数, dy = 整数 }）
 R.aimByPid = {}
 R.selfId = nil  -- 本机 playerId（自己的人物不建 ghost）
@@ -198,10 +204,15 @@ end
 local function SyncGhostDraw(g)
     if type(g) ~= "table" or type(g.actor) ~= "table" then return end
     local st = tonumber(R.stageByPid[g.playerId]) or 0
-    local aiming = (R.aimByPid[g.playerId] ~= nil)
+-- 只有手里真的是弓（含弩）才认"拉弓姿势"：阶段缓存可能比换手晚一帧，
+-- 光看阶段会让拿着剑 / 镐的人也摆出拉弓的手臂。
+-- 姿势只由阶段决定，不再"或有瞄准"：瞄准包是另一条流，收弓包漏掉时
+-- 残留的瞄准会把 drawActive 永远顶住 —— 就是别人屏幕上的"卡在拉弓"。
+    local _, _, kind = GhostHoldParts(g)
+    local isBow = (kind == "bow")
 -- 4 = 已装填：不是"拉弓中"，不压蹲速语义
-    g.actor.drawActive = (st > 0 and st < 4) or aiming
-    local raised = (st >= 4)
+    g.actor.drawActive = isBow and (st > 0 and st < 4)
+    local raised = isBow and (st >= 4)
     local heldItem = Clean(g.held)
     local isCrossbow = (heldItem ~= "" and type(MCFPlayers) == "table"
         and type(MCFPlayers.WeaponKindOf) == "function"
@@ -248,6 +259,19 @@ local function ApplyGhostAim(g)
     MCF_Invoke(actor.SetAim, actor, wx, wy, true)
     SyncGhostDraw(g)
 end
+-- 把"当前阶段缓存"整份落到 ghost 身上：手持阶段贴图 + 拉弓 / 举起姿势。
+-- 阶段事件（MCF_BowStage）和姿态包兜底都走这里，避免两条路各改一半。
+-- 阶段归 0 时顺带清瞄准：收弓包晚到时残留的方向包会让手臂一直指着老方向。
+local function ApplyBowState(g, pid)
+    if type(g) ~= "table" or type(g.actor) ~= "table" then return end
+    local st = math.floor(tonumber(R.stageByPid[pid]) or 0)
+    if st <= 0 and R.aimByPid[pid] ~= nil then
+        R.aimByPid[pid] = nil
+        ApplyGhostAim(g)
+    end
+    ApplyGhostHold(g, st)
+    SyncGhostDraw(g)
+end
 -- 这个 playerId 是不是"本机自己的人"（被操控的 / 测试假人 / 本机其它人物）
 local function IsSelf(pid)
     if pid == nil then return false end
@@ -274,14 +298,22 @@ end
 -- 接收端：pose / gone 事件
 function R.OnPose(params)
     if type(params) ~= "string" then return end
--- 新格式 "pid|dim|x|y|facing|anim|skin|held|alive|head"
-    local pidS, dimS, xs, ys, fs, anim, skin, held, aliveS, headS =
-        params:match("^([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)$")
+-- 新格式 "pid|dim|x|y|facing|anim|skin|held|alive|head|stage"
+-- 末尾的阶段段是收弓兜底：只有它能让"漏掉的收弓包"在 0.1 秒内自愈。
+    local pidS, dimS, xs, ys, fs, anim, skin, held, aliveS, headS, stageS =
+        params:match("^([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)$")
+    if pidS == nil then
+-- 旧 10 段（没有 stage 字段）：拉弓阶段只认事件包
+        pidS, dimS, xs, ys, fs, anim, skin, held, aliveS, headS =
+            params:match("^([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)$")
+        stageS = nil
+    end
     if pidS == nil then
 -- 兼容旧 9 段广播（没有 dim 字段）：按主世界处理
         pidS, xs, ys, fs, anim, skin, held, aliveS, headS =
             params:match("^([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)$")
         dimS = nil
+        stageS = nil
     end
     if pidS == nil then
 -- 兼容更旧的 8 段广播（没有 head 字段）
@@ -289,6 +321,7 @@ function R.OnPose(params)
             params:match("^([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)$")
         headS = nil
         dimS = nil
+        stageS = nil
     end
     if pidS == nil then return end
     local pid = tonumber(pidS)
@@ -364,6 +397,8 @@ function R.OnPose(params)
 -- （否则复活后会挂着死前的贴图和死前瞄准的手臂角度）
         R.stageByPid[pid] = 0
         R.aimByPid[pid] = nil
+        R.zeroStreak[pid] = 0
+        R.liveStreak[pid] = 0
         if g.actor ~= nil then
             g.actor.drawActive = false
             ApplyGhostAim(g)
@@ -465,6 +500,37 @@ function R.OnPose(params)
     end
 -- 手持物品：远端只发物品名，工具/武器/食物分类在本机查
     local heldItem = Clean(held)
+-- 姿态包里的阶段（0..4）是周期快照，比 MCF_BowStage 事件晚一帧，只当兜底：
+-- · 非 0：连续两包都是非 0、且缓存还是 0 才补抬（阶段事件漏包时弓能挂上图）。
+--   收弓事件之后还会飞来一包"开弓前生成的"旧姿态，单包就信会把收弓打回去；
+-- · 0：连续两包都 0 才认定收弓。事件刚把阶段抬到 1 的那一帧，姿态包里
+--   还带着上一帧的 0，单包就信会把刚开始的拉弓打回去（手一抖一抖）。
+    local poseStage = tonumber(stageS)
+    if poseStage ~= nil then
+        poseStage = math.floor(poseStage)
+        if poseStage < 0 then poseStage = 0 end
+        if poseStage > 4 then poseStage = 4 end
+    end
+    local stageChanged = false
+    if poseStage == nil then
+-- 旧格式没有阶段段：保持事件口径
+    elseif poseStage == 0 then
+        R.liveStreak[pid] = 0
+        local streak = (tonumber(R.zeroStreak[pid]) or 0) + 1
+        R.zeroStreak[pid] = streak
+        if streak >= 2 and (tonumber(R.stageByPid[pid]) or 0) ~= 0 then
+            R.stageByPid[pid] = 0
+            stageChanged = true
+        end
+    else
+        R.zeroStreak[pid] = 0
+        local live = (tonumber(R.liveStreak[pid]) or 0) + 1
+        R.liveStreak[pid] = live
+        if live >= 2 and (tonumber(R.stageByPid[pid]) or 0) == 0 then
+            R.stageByPid[pid] = poseStage
+            stageChanged = true
+        end
+    end
     if heldItem ~= g.held then
 -- 换手 = 必然已经收弓：把残留的拉弓阶段清掉，否则新物品会带着旧的阶段去挂图
 -- （只在"原来确实拿着一件东西"时清：新建 ghost 的 g.held 是空串，
@@ -479,23 +545,10 @@ function R.OnPose(params)
             end
         end
         g.held = heldItem
-        local tool, tier, kind = nil, 0, nil
-        if heldItem ~= "" and MCFPlayers ~= nil then
-            if type(MCFPlayers.ToolOf) == "function" then
-                tool, tier = MCFPlayers.ToolOf(heldItem)
-            end
-            if tool == nil and type(MCFPlayers.HoldKindOf) == "function" then
-                local okK, got = MCF_Invoke(MCFPlayers.HoldKindOf, heldItem)
-                if okK and type(got) == "string" then kind = got end
-            end
-        end
--- 阶段：取自 MCF_BowStage 事件（对方真实的拉弓进度），没有就是 0（收弓）
-        local stageKnown = 0
-        if kind == "bow" then stageKnown = tonumber(R.stageByPid[pid]) or 0 end
-        MCF_Invoke(g.actor.SetHold, g.actor, heldItem, tool, tonumber(tier) or 0,
-            kind, stageKnown)
-        if kind == "bow" then SyncGhostDraw(g) end
+        stageChanged = true
     end
+-- 阶段 / 手持任一变了就把贴图和姿势整份重挂（SetHold 内部同值会自己跳过）
+    if stageChanged then ApplyBowState(g, pid) end
 end
 -- 接收端：对方拉弓阶段
 -- params = "pid|stage"（两段，越小越好；由 MCFPlayers.Remote.SendBowStage 发）
@@ -517,34 +570,20 @@ function R.OnBowStage(params)
     for _ in pairs(R.stageByPid) do stageCount = stageCount + 1 end
     if stageCount > R.MAX_GHOSTS * 2 and R.ghosts[pid] == nil then
         R.stageByPid = {}
+        R.zeroStreak = {}
+        R.liveStreak = {}
     end
     R.stageByPid[pid] = st
+-- 阶段事件是"当前真值"，姿态包的两个计数从这里重新起算
+    R.zeroStreak[pid] = 0
+    R.liveStreak[pid] = 0
     local g = R.ghosts[pid]
     if g == nil or type(g.actor) ~= "table" then return end
--- 用 ghost 当前记着的手持物品重算 tool / tier / kind（与 OnPose 同一入口）
-    local heldItem = Clean(g.held)
-    local tool, tier, kind = nil, 0, nil
-    if heldItem ~= "" and MCFPlayers ~= nil then
-        if type(MCFPlayers.ToolOf) == "function" then
-            tool, tier = MCFPlayers.ToolOf(heldItem)
-        end
-        if tool == nil and type(MCFPlayers.HoldKindOf) == "function" then
-            local okK, got = MCF_Invoke(MCFPlayers.HoldKindOf, heldItem)
-            if okK and type(got) == "string" then kind = got end
-        end
-    end
 -- 手里已经不是弓（pose 比阶段包先到 / 对方刚换手）：按收弓处理
-    if kind ~= "bow" then st = 0 end
-    MCF_Invoke(g.actor.SetHold, g.actor, heldItem, tool, tonumber(tier) or 0, kind, st)
--- 拉弓姿势：统一由 SyncGhostDraw 判（stage 或 aim 任一成立即为"正在拉"）
--- 与 04_movement 给本机人物写的 drawActive 同义
--- （见 rig/actor/01_parts.lua 的 actionTarget 链）。
-    SyncGhostDraw(g)
--- 收弓（stage=0）= 这一轮瞄准结束：瞄准数据一起清掉，手臂回动画摆位。
-    if st == 0 then
-        R.aimByPid[pid] = nil
-        ApplyGhostAim(g)
-    end
+    local _, _, kind = GhostHoldParts(g)
+    if kind ~= "bow" then R.stageByPid[pid] = 0 end
+-- 统一入口：重挂手持阶段贴图 + 重算拉弓 / 举起姿势；阶段归 0 时顺带清瞄准
+    ApplyBowState(g, pid)
 end
 -- 接收端：对方瞄准方向（手臂持弓跟随鼠标的同步）
 -- params = "pid|dx|dy"
@@ -595,4 +634,6 @@ function __MCF_SCOPE.ClearHoldPartCache()
     return true
 end
 __MCF_SCOPE.ApplyGhostAim = ApplyGhostAim
+-- 供 OnPark 用：停放的人已经离线，不能让他带着"正在拉弓"的阶段定格
+__MCF_SCOPE.ApplyBowState = ApplyBowState
 __MCF_SCOPE.IsSelf = IsSelf

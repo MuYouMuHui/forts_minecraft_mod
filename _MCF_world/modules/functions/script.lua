@@ -70,6 +70,48 @@ function MCF_ChestSet(params)
         MCF_Invoke(MCFunctions.Stations.ApplyChestSlot, params)
     end
 end
+-- 附魔台 / 铁砧格子同步：与箱子的 MCF_ChestSet 同一条口径（绝对值幂等覆盖）。
+-- 载荷 = "col|row|team|seed|stack"（team / seed 为 0 = 这名玩家还没有种子）；旧的三段格式仍认。
+function MCF_EnchTableSet(params)
+    if type(params) ~= "string" then return end
+    local S = (MCFunctions ~= nil) and MCFunctions.Stations or nil
+    if type(S) ~= "table" or type(S.EnchApplyTableSet) ~= "function" then return end
+    local colS, rowS, rest = params:match("^([%-%d]+)|([%-%d]+)|(.*)$")
+    if colS == nil then return end
+    local teamS, seedS, stack = rest:match("^([%-%d]+)|([%-%d]+)|(.*)$")
+    if teamS ~= nil then
+        MCF_Invoke(S.EnchApplyTableSet, tonumber(colS), tonumber(rowS),
+            S.EnchUnpackStack(stack), tonumber(seedS), tonumber(teamS))
+        return
+    end
+    MCF_Invoke(S.EnchApplyTableSet, tonumber(colS), tonumber(rowS), S.EnchUnpackStack(rest))
+end
+-- 玩家附魔种子：载荷 = "teamId|seed"，首次成功附魔时由发起端广播；收端写进共同 data。
+function MCF_EnchSeed(params)
+    if type(params) ~= "string" then return end
+    local S = (MCFunctions ~= nil) and MCFunctions.Stations or nil
+    if type(S) ~= "table" or type(S.EnchSeedApply) ~= "function" then return end
+    local teamS, seedS = params:match("^([%-%d]+)|(%d+)$")
+    if teamS == nil then return end
+    MCF_Invoke(S.EnchSeedApply, tonumber(teamS), tonumber(seedS))
+end
+function MCF_EnchTableLapis(params)
+    if type(params) ~= "string" then return end
+    local S = (MCFunctions ~= nil) and MCFunctions.Stations or nil
+    if type(S) ~= "table" or type(S.EnchApplyTableLapis) ~= "function" then return end
+    local colS, rowS, n = params:match("^([%-%d]+)|([%-%d]+)|([%-%d]+)$")
+    if colS == nil then return end
+    MCF_Invoke(S.EnchApplyTableLapis, tonumber(colS), tonumber(rowS), tonumber(n))
+end
+function MCF_EnchAnvilSet(params)
+    if type(params) ~= "string" then return end
+    local S = (MCFunctions ~= nil) and MCFunctions.Stations or nil
+    if type(S) ~= "table" or type(S.EnchApplyAnvilSet) ~= "function" then return end
+    local colS, rowS, side, stack = params:match("^([%-%d]+)|([%-%d]+)|(%a+)|(.*)$")
+    if colS == nil then return end
+    MCF_Invoke(S.EnchApplyAnvilSet, tonumber(colS), tonumber(rowS), side,
+        S.EnchUnpackStack(stack))
+end
 -- 酿造台格子同步：载荷 = "col|row|slot|count|item|extra|client"
 -- 由 _MCF 根脚本的 MCF_BrewSet 经 CallScript 转来（跨模组事件只能由发起方的模组代发）。
 -- 收端按绝对值幂等覆盖被改的那一格，进度与 active 由各端物理帧自己推进。
@@ -499,6 +541,8 @@ function mcf_functions_station_kind(block)
     if def.kind == "furnace" then return "furnace" end
     if def.kind == "chest" then return "chest" end
     if def.kind == "enderchest" then return "enderchest" end
+    if def.kind == "enchant_table" then return "enchant_table" end
+    if def.kind == "anvil" then return "anvil" end
     return "crafting"
 end
 -- 功能方块面板（工作台 / 熔炉 / 箱子）的位置：给框架的玩家模块用。
@@ -629,6 +673,15 @@ function mcf_functions_on_block_broken(name, col, row, seed)
     if name == "furnace" or name == "furnace_lit" then
         if type(ST.StampFurnaceBroken) == "function" then
             MCF_Invoke(ST.StampFurnaceBroken, col, row, seed)
+        end
+        return 0
+    end
+    if name == "enchanting_table" or name == "anvil" then
+-- 附魔台 / 铁砧：格内物品散落回方块位置，记录一并清掉（与箱子被拆同一条路径）
+        if type(ST.EnchOnBroken) == "function" then
+            local okE, droppedE = MCF_Invoke(ST.EnchOnBroken, name, col, row, seed)
+            if okE then return tonumber(droppedE) or 0 end
+            LogLine("ench break failed: " .. tostring(droppedE))
         end
         return 0
     end

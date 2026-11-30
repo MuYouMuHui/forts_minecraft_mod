@@ -24,7 +24,7 @@ function FB.Register(spec)
     if block == nil then return nil, "missing block name" end
     local kind = U.String(spec.kind) or "crafting_table"
     if kind ~= "crafting_table" and kind ~= "furnace" and kind ~= "chest"
-        and kind ~= "enderchest" then
+        and kind ~= "enderchest" and kind ~= "enchant_table" and kind ~= "anvil" then
         return nil, "unknown functional block kind: " .. tostring(kind)
     end
     if FB.byName[block] ~= nil then FB.Remove(block) end
@@ -62,6 +62,10 @@ FB.Register({ block = "chest", kind = "chest", label = "箱子" })
 -- ST.ender = true 时面板走 chest 的全部点击/拖拽逻辑，只有取数据的入口换成
 -- ST.EnderState（见 container_sync.lua），因此 27 格界面的代码零改动。
 FB.Register({ block = "ender_chest", kind = "enderchest", label = "末影箱" })
+-- 附魔拓展的两台设备：界面由 87_ench.lua 提供，交互与箱子 / 熔炉共用同一份。
+-- 这两行只是"方块名 -> 界面"的映射，方块与物品本身仍由 _MCF_enchant 注册。
+FB.Register({ block = "enchanting_table", kind = "enchant_table", label = "附魔台" })
+FB.Register({ block = "anvil", kind = "anvil", label = "铁砧" })
 -- 列表 / 当前配方
 function ST.List()
     if ST.kind == "furnace" then

@@ -259,7 +259,12 @@ end
 local function Exists()
     if type(ControlExists) ~= "function" then return false end
     local ok, value = MCF_Invoke(ControlExists, "", PANEL)
-    return ok and value == true
+    if ok and value == true then return true end
+    -- 附魔台 / 铁砧用自己的底图，主面板控件不存在
+    if ST.kind == "ench" and type(ST.EnchPanelExists) == "function" then
+        return ST.EnchPanelExists() == true
+    end
+    return false
 end
 local function DeleteOne(parent, name)
     if type(DeleteControl) == "function" then
@@ -450,6 +455,7 @@ E.CRAFT_BTN = CRAFT_BTN
 E.DeleteOne = DeleteOne
 E.Exists = Exists
 E.H = H
+E.HasControl = HasControl
 E.ICON = ICON
 E.ICON_PREFIX = ICON_PREFIX
 E.INFO1 = INFO1

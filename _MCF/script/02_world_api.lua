@@ -781,6 +781,15 @@ function mcf_api_TooltipRows(args)
     local dur = tonumber(args.dur)
     if dur ~= nil and dur > 0 then entry.dur = math.floor(dur) end
     if type(args.label) == "string" and args.label ~= "" then entry.label = args.label end
+-- 附魔行：容器面板（附魔台 / 铁砧 / 箱子）把实例词条透传进来，
+-- 由 TooltipLines 按全家族共用的等级配色生成"锋利 III"这样的行。
+-- 接受包串或数字等级表；其它形态一律忽略（不猜、不崩）。
+    local ench = args.ench
+    if type(ench) == "string" and ench ~= "" and type(MCF_ENCH) == "table"
+        and type(MCF_ENCH.Unpack) == "function" then
+        ench = MCF_ENCH.Unpack(ench)
+    end
+    if type(ench) == "table" and next(ench) ~= nil then entry.ench = ench end
 -- 商店专用：等级不足那一行也按同一套语言表生成，借助 TooltipLines 的扩展点
 -- 紧跟"经验购买"行，避免容器面板那边再拼一段和背包不一致的文案。
     local opts = {}

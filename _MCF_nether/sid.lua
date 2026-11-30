@@ -331,16 +331,16 @@ MCF_ENCH.ROMAN_PAIRS = { { 1000, "M" }, { 900, "CM" }, { 500, "D" }, { 400, "CD"
     { 100, "C" }, { 90, "XC" }, { 50, "L" }, { 40, "XL" },
     { 10, "X" }, { 9, "IX" }, { 5, "V" }, { 4, "IV" }, { 1, "I" } }
 -- def = { id=, max=, group=, zh=, en=, ru=, excl= }；group 为字符串或数组：
--- sword/tool/bow/crossbow/trident/armor/all；excl = 互斥标签（同标签词条不能共存）
+-- sword / tool / bow / crossbow / trident / armor / all / mace / rod / shield / elytra；
+-- excl = 互斥标签（同标签词条不能共存）
 function MCF_ENCH.Register(defs)
     if type(defs) ~= "table" then return false end
     local ok = true
     for _, def in MCF_SortedPairs(defs) do
         local id, max = def and def.id, tonumber(def and def.max)
 -- ★ 字符集必须是 [%w_]：Lua 的 %w 只含字母数字、**不含下划线**。
--- 写成 "^%w+$" 会把 bane_of_arthropods / fire_aspect / silk_touch / quick_charge /
--- fire_protection / projectile_protection / blast_protection 这 7 条全部判为非法 id，
--- 24 条词条只注册进 17 条 —— 表现就是「部分附魔书没有简介、标题直接把 id 当名字」。
+-- 写成 "^%w+$" 会把带下划线的词条（bane_of_arthropods / projectile_protection …）
+-- 全部判为非法 id —— 表现就是「部分附魔书没有简介、标题直接把 id 当名字」。
         if type(id) ~= "string" or not id:find("^[%w_]+$") or max == nil or max < 1
             or type(def.group) ~= "string" and type(def.group) ~= "table" then
             ok = false
@@ -393,7 +393,7 @@ function MCF_ENCH.Pack(ench)
     local parts = {}
     for id, level in MCF_SortedPairs(ench) do
         local n = math.floor(tonumber(level) or 0)
-        -- 同上：下划线是合法 id 字符，漏了会让这 7 条词条无法打包 / 同步
+        -- 同上：下划线是合法 id 字符，漏了会让带下划线的词条无法打包 / 同步
         if type(id) == "string" and id:find("^[%w_]+$") and n > 0 and n < 256 then
             parts[#parts + 1] = id .. ":" .. n
         end
@@ -450,10 +450,27 @@ function MCF_ENCH.GroupOf(item)
     end
     if string.find(item, "trident", 1, true) then return "trident" end
     if string.find(item, "crossbow", 1, true) then return "crossbow" end
-    if item == "bow" or string.match(item, "_bow$") then return "bow" end
-    if string.match(item, "(_helmet|_chestplate|_leggings|_boots)$") then return "armor" end
-    if string.match(item, "(_sword)$") then return "sword" end
-    if string.match(item, "(_pickaxe|_axe|_shovel|_hoe)$") then return "tool" end
+-- 后缀必须逐条比：Lua 模式没有 "a|b" 交替，以前写成 "(a|b)$" 的两条规则
+-- 永远匹配不上（护具 / 工具全部落空），附魔台就只认剑。
+    local function Ends(...)
+        local n = select("#", ...)
+        local i
+        for i = 1, n do
+            local suffix = select(i, ...)
+            if #suffix <= #item and string.sub(item, -#suffix) == suffix then return true end
+        end
+        return false
+    end
+    if item == "bow" or Ends("_bow") then return "bow" end
+    if Ends("_helmet", "_chestplate", "_leggings", "_boots") then return "armor" end
+    if Ends("_sword", "_spear") then return "sword" end
+    if Ends("_pickaxe", "_axe", "_shovel", "_hoe") then return "tool" end
+    if item == "shears" then return "tool" end
+-- 盾 / 重锤 / 钓竿 / 鞘翅各有独立词条表，不并入剑、工具的分组
+    if item == "shield" then return "shield" end
+    if item == "mace" then return "mace" end
+    if item == "fishing_rod" then return "rod" end
+    if item == "elytra" then return "elytra" end
     return nil
 end
 function MCF_ENCH.Validate(item, ench)
@@ -539,23 +556,42 @@ MCF_ENCH.COLOURS = {
     fire_aspect          = { 255, 140, 40 },   -- 橙：火
     looting              = { 255, 206, 90 },   -- 金黄：战利品
     sweeping             = { 186, 202, 214 },  -- 青灰：横扫
+    lunge                = { 255, 150, 128 },  -- 冲红：突进
     efficiency           = { 246, 226, 120 },  -- 亮黄：速度
     silk_touch           = { 160, 240, 236 },  -- 淡青：丝
     fortune              = { 112, 226, 140 },  -- 翠绿：运气
     unbreaking           = { 202, 202, 192 },  -- 石灰：结实
     mending              = { 150, 255, 172 },  -- 亮绿：修补
+    vanishing_curse      = { 142, 132, 172 },  -- 灰紫：消失
     power                = { 255, 192, 120 },  -- 琥珀：弓力
-    punch                = { 255, 152, 112 },  -- 橙红：冲力
+    punch                = { 255, 152, 112 },  -- 橙红：冲击
     flame                = { 255, 112, 62 },   -- 红橙：火矢
     infinity             = { 192, 162, 255 },  -- 紫罗兰：无限
     quick_charge         = { 142, 230, 255 },  -- 青：装填
     piercing             = { 132, 182, 255 },  -- 冷蓝：穿透
+    multishot            = { 255, 200, 140 },  -- 暖橙：多重
     loyalty              = { 112, 216, 192 },  -- 绿松：忠诚
     impaling             = { 112, 190, 222 },  -- 深青：穿刺
+    channeling           = { 176, 220, 255 },  -- 雷光：引雷
+    riptide              = { 96, 202, 255 },   -- 激流：青蓝
     protection           = { 152, 202, 255 },  -- 淡蓝：防护
-    fire_protection      = { 255, 172, 92 },   -- 橙黄：防火
+    fire_protection      = { 255, 172, 92 },   -- 橙黄：火焰保护
     projectile_protection= { 172, 202, 222 },  -- 青灰：弹射物
     blast_protection     = { 172, 176, 196 },  -- 灰蓝：爆炸
+    feather_falling      = { 236, 236, 246 },  -- 羽白：轻落
+    thorns               = { 202, 148, 182 },  -- 紫粉：荆棘
+    respiration          = { 128, 204, 255 },  -- 水息：蓝
+    aqua_affinity        = { 116, 206, 255 },  -- 水蓝：速掘
+    depth_strider        = { 96, 190, 220 },   -- 深海：青
+    frost_walker         = { 152, 220, 255 },  -- 冰蓝：冰霜
+    soul_speed           = { 140, 198, 238 },  -- 魂速：灰蓝
+    swift_sneak          = { 180, 190, 212 },  -- 潜行：银灰
+    binding_curse        = { 158, 120, 190 },  -- 暗紫：绑定
+    density              = { 206, 188, 160 },  -- 沉石：棕
+    breach               = { 255, 168, 112 },  -- 破甲：橙
+    wind_burst           = { 200, 232, 255 },  -- 风爆：浅蓝
+    lure                 = { 140, 214, 198 },  -- 饵青
+    luck_of_the_sea      = { 120, 230, 178 },  -- 海绿：眷顾
 }
 MCF_ENCH.COLOUR_DEFAULT = { 150, 200, 255 }
 -- 等级加深：L1 用基色，之后每级乘 0.84，最低 0.44（L5 仍能看清、与 L1 明显可分）
@@ -601,32 +637,61 @@ function MCF_ENCH.List(ench)
     if #out == 0 then return nil end
     return out
 end
--- 首批核心 24 词条（数字等级上限与《我的世界》一致）
+-- 词条表：43 条，按可用装备分块（数字等级上限与《我的世界》一致）
+-- excl 同标签的词条不能共存；三叉戟三个投掷词条只留一条
 MCF_ENCH.Register({
+    -- 剑（长矛走 sword 链路）
     { id = "sharpness", max = 5, group = "sword", excl = "edged", zh = "锋利", en = "Sharpness", ru = "Острота" },
     { id = "smite", max = 5, group = "sword", excl = "edged", zh = "亡灵杀手", en = "Smite", ru = "Небесная кара" },
     { id = "bane_of_arthropods", max = 5, group = "sword", excl = "edged", zh = "节肢杀手", en = "Bane of Arthropods", ru = "Родство с членистоногими" },
     { id = "knockback", max = 2, group = "sword", zh = "击退", en = "Knockback", ru = "Отдача" },
     { id = "fire_aspect", max = 2, group = "sword", zh = "火焰附加", en = "Fire Aspect", ru = "Заговор огня" },
-    { id = "looting", max = 3, group = "sword", zh = "掠夺", en = "Looting", ru = "Добыча" },
+    { id = "looting", max = 3, group = "sword", zh = "抢夺", en = "Looting", ru = "Добыча" },
     { id = "sweeping", max = 3, group = "sword", zh = "横扫之刃", en = "Sweeping Edge", ru = "Разящий клинок" },
+    { id = "lunge", max = 3, group = "sword", zh = "突进", en = "Lunge", ru = "Рывок" },
+    -- 工具
     { id = "efficiency", max = 5, group = "tool", zh = "效率", en = "Efficiency", ru = "Эффективность" },
     { id = "silk_touch", max = 1, group = "tool", excl = "gather", zh = "精准采集", en = "Silk Touch", ru = "Шёлковое касание" },
     { id = "fortune", max = 3, group = "tool", excl = "gather", zh = "时运", en = "Fortune", ru = "Удача" },
+    -- 全物品
     { id = "unbreaking", max = 3, group = "all", zh = "耐久", en = "Unbreaking", ru = "Прочность" },
     { id = "mending", max = 1, group = "all", excl = "bow_main", zh = "经验修补", en = "Mending", ru = "Починка" },
+    { id = "vanishing_curse", max = 1, group = "all", zh = "消失诅咒", en = "Curse of Vanishing", ru = "Проклятие утраты" },
+    -- 弓
     { id = "power", max = 6, group = "bow", zh = "力量", en = "Power", ru = "Сила" },
-    { id = "punch", max = 2, group = "bow", zh = "冲力", en = "Punch", ru = "Отбрасывание" },
+    { id = "punch", max = 2, group = "bow", zh = "冲击", en = "Punch", ru = "Отбрасывание" },
     { id = "flame", max = 1, group = "bow", zh = "火矢", en = "Flame", ru = "Пламя" },
     { id = "infinity", max = 1, group = "bow", excl = "bow_main", zh = "无限", en = "Infinity", ru = "Бесконечность" },
+    -- 弩
     { id = "quick_charge", max = 3, group = "crossbow", zh = "快速装填", en = "Quick Charge", ru = "Быстрая перезарядка" },
-    { id = "piercing", max = 4, group = "crossbow", zh = "穿透", en = "Piercing", ru = "Пробивание" },
-    { id = "loyalty", max = 3, group = "trident", zh = "忠诚", en = "Loyalty", ru = "Верность" },
+    { id = "piercing", max = 4, group = "crossbow", excl = "shot", zh = "穿透", en = "Piercing", ru = "Пробивание" },
+    { id = "multishot", max = 1, group = "crossbow", excl = "shot", zh = "多重射击", en = "Multishot", ru = "Мультивыстрел" },
+    -- 三叉戟
+    { id = "loyalty", max = 3, group = "trident", excl = "riptide", zh = "忠诚", en = "Loyalty", ru = "Верность" },
     { id = "impaling", max = 5, group = "trident", zh = "穿刺", en = "Impaling", ru = "Пронзатель" },
+    { id = "channeling", max = 1, group = "trident", excl = "riptide", zh = "引雷", en = "Channeling", ru = "Громоотвод" },
+    { id = "riptide", max = 3, group = "trident", excl = "riptide", zh = "激流", en = "Riptide", ru = "Тягун" },
+    -- 护甲
     { id = "protection", max = 4, group = "armor", excl = "protect", zh = "保护", en = "Protection", ru = "Защита" },
-    { id = "fire_protection", max = 4, group = "armor", excl = "protect", zh = "防火", en = "Fire Protection", ru = "Огнеупорность" },
+    { id = "fire_protection", max = 4, group = "armor", excl = "protect", zh = "火焰保护", en = "Fire Protection", ru = "Огнеупорность" },
     { id = "projectile_protection", max = 4, group = "armor", excl = "protect", zh = "弹射物保护", en = "Projectile Protection", ru = "Защита от снарядов" },
     { id = "blast_protection", max = 4, group = "armor", excl = "protect", zh = "爆炸保护", en = "Blast Protection", ru = "Взрывоустойчивость" },
+    { id = "feather_falling", max = 4, group = "armor", zh = "摔落缓冲", en = "Feather Falling", ru = "Невесомость" },
+    { id = "thorns", max = 3, group = "armor", zh = "荆棘", en = "Thorns", ru = "Шипы" },
+    { id = "respiration", max = 3, group = "armor", zh = "水下呼吸", en = "Respiration", ru = "Подводное дыхание" },
+    { id = "aqua_affinity", max = 1, group = "armor", zh = "水下速掘", en = "Aqua Affinity", ru = "Подводник" },
+    { id = "depth_strider", max = 3, group = "armor", excl = "boots", zh = "深海探索者", en = "Depth Strider", ru = "Глубинный шагатель" },
+    { id = "frost_walker", max = 2, group = "armor", excl = "boots", zh = "冰霜行者", en = "Frost Walker", ru = "Ледоход" },
+    { id = "soul_speed", max = 3, group = "armor", zh = "灵魂疾行", en = "Soul Speed", ru = "Скорость души" },
+    { id = "swift_sneak", max = 3, group = "armor", zh = "迅捷潜行", en = "Swift Sneak", ru = "Быстрая скрытность" },
+    { id = "binding_curse", max = 1, group = "armor", zh = "绑定诅咒", en = "Curse of Binding", ru = "Проклятие привязи" },
+    -- 重锤
+    { id = "density", max = 5, group = "mace", zh = "密度", en = "Density", ru = "Плотность" },
+    { id = "breach", max = 4, group = "mace", zh = "破甲", en = "Breach", ru = "Пробой" },
+    { id = "wind_burst", max = 3, group = "mace", zh = "风爆", en = "Wind Burst", ru = "Взрыв ветра" },
+    -- 钓鱼竿
+    { id = "lure", max = 3, group = "rod", zh = "饵钓", en = "Lure", ru = "Приманка" },
+    { id = "luck_of_the_sea", max = 3, group = "rod", zh = "海之眷顾", en = "Luck of the Sea", ru = "Удача морехода" },
 })
 end
 -- 主包内模块直接调用同环境接口，外部 world/DUI 仍走引擎通道。

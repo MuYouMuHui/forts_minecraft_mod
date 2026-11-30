@@ -381,8 +381,8 @@ function __MCF_SCOPE.Items.RegisterItem(spec)
     if type(spec.descriptionRu) == "string" and spec.descriptionRu ~= "" then
         def.descriptionRu = spec.descriptionRu
     end
--- 等级版附魔书的等级标记（ench_book_<词条>_<n>）：铁砧应用与 JEI 排序都要读它。
--- 满级版不带后缀，也没这个字段，靠 id 反推。
+-- 附魔书的等级标记：注册时每个等级都会写入；满级版 id 不带 _<n> 后缀，仍带该字段。
+-- 铁砧应用与 JEI 排序都要读它，缺失时再按词条上限兜底。
     local enchLevel = tonumber(spec.enchLevel)
     if enchLevel ~= nil and enchLevel >= 1 then
         def.enchLevel = math.floor(enchLevel)

@@ -758,6 +758,16 @@ function MCFActors.OnKey(key, down)
         __MCF_SCOPE.Actors.ToggleSkinPanel()
         return true
     end
+-- Alt+E：调试快进 —— 一次 +100 级经验（附魔台 / 铁砧按等级结算，方便直接试）。
+-- 只入队：跨脚本调用在输入回调里会被引擎丢弃，真正加级在 Actors.Tick 里做。
+    if down == true and KB ~= nil and KB.altDown == true
+        and (BindHit("bag") or key == __MCF_SCOPE.Config.keyInventory) then
+        local pid = tonumber(__MCF_SCOPE.State.localPlayerId)
+        if pid ~= nil then
+            __MCF_SCOPE.State.pendingXpGrant = string.format("%d|100", math.floor(pid))
+        end
+        return true
+    end
 -- E 键：背包
     if BindHit("bag") or key == __MCF_SCOPE.Config.keyInventory then
         -- [Codex 2026-11-20] Close an open station without opening the inventory.
@@ -920,7 +930,7 @@ function MCFActors.OnKey(key, down)
                 return true
             end
         end
--- 4) 箱子 / 熔炉（面板在 _MCF_world 的 functions 模块里）
+-- 4) 箱子 / 熔炉 / 附魔台 / 铁砧（面板都在 _MCF_world 的 functions 模块里）
         local stationOpen = false
         local stState = MCFPlayers ~= nil and MCFPlayers.UIState or nil
         if type(stState) == "table" and type(stState.holders) == "table"
@@ -952,7 +962,7 @@ function MCFActors.OnKey(key, down)
             ReportPanel("station", dropped)
             return true
         end
--- 4) 没有任何面板：才允许默认的“丢快捷栏选中格”
+-- 5) 没有任何面板：才允许默认的“丢快捷栏选中格”
         if __MCF_SCOPE.State.controlled == nil then
             __MCF_SCOPE.Emit("drop: no controlled actor (key ignored)")
             return false
@@ -1189,7 +1199,8 @@ function mcf_players_station_cursor_open(pid)
         end
     end
     if proxy.cursor ~= nil then
-        return { item = proxy.cursor.item, count = proxy.cursor.count, dur = proxy.cursor.dur }
+        return { item = proxy.cursor.item, count = proxy.cursor.count, dur = proxy.cursor.dur,
+            ench = proxy.cursor.ench }
     end
     return true
 end
@@ -1209,7 +1220,7 @@ end
 -- station 每次点击后调用：镜像当前光标（item 为空串 = 清空）
 -- dur（可选）：光标上这摞物品的耐久（需求 2026-11-22：工具在容器面板光标上
 -- 保存耐久，事务回滚/重开面板恢复时不丢）
-function mcf_players_station_cursor_set(item, count, dur)
+function mcf_players_station_cursor_set(item, count, dur, ench)
     local proxy = MCFPlayers.StationCursor
     if proxy == nil then return false end
     count = math.floor(tonumber(count) or 0)
@@ -1217,13 +1228,14 @@ function mcf_players_station_cursor_set(item, count, dur)
         proxy.cursor = nil
         return true
     end
-    proxy.cursor = { item = item, count = count, dur = tonumber(dur) }
+    proxy.cursor = { item = item, count = count, dur = tonumber(dur), ench = ench }
     return true
 end
 -- 读当前容器光标（station 点击逻辑用）
 function mcf_players_station_cursor_get()
     local proxy = MCFPlayers.StationCursor
     if proxy == nil or type(proxy.cursor) ~= "table" then return nil end
-    return { item = proxy.cursor.item, count = proxy.cursor.count, dur = proxy.cursor.dur }
+    return { item = proxy.cursor.item, count = proxy.cursor.count, dur = proxy.cursor.dur,
+        ench = proxy.cursor.ench }
 end
 -- 快捷键面板（_MCF 框架的"快捷键一览"）用：当前操控状态 / 调试键开关 / 界面是否已开。

@@ -453,8 +453,8 @@ function MCFItems.SpawnBroadcast(item, count, x, y, key, vx, vy, pickupDelay, dr
     return __MCF_SCOPE.Items.Spawn(item, count, x, y, key, vx, vy, pickupDelay, drag, dim, dur, ench)
 end
 -- 跨脚本本机入口仅排队，由主包物理帧发送。
-function mcf_items_spawn_later(item, count, x, y, key, dim, dur)
-    return MCFItems.SpawnBroadcast(item, count, x, y, key, 0, 0, 0.5, 0.8, dim, dur) == true
+function mcf_items_spawn_later(item, count, x, y, key, dim, dur, ench)
+    return MCFItems.SpawnBroadcast(item, count, x, y, key, 0, 0, 0.5, 0.8, dim, dur, ench) == true
 end
 -- 玩家与外部脚本使用的生成入口。
 function mcf_items_drop_from_player(item, count, x, y, key, vx, vy, pickupDelay, drag, dim, dur, ench)

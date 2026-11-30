@@ -391,22 +391,6 @@ function Blocks.Mining.UseAtMouse()
         if kind == nil then return false end
     end
     Dbg("kind=" .. kind .. " name=" .. tostring(def.name) .. " cell=" .. tostring(col) .. "," .. tostring(row))
-    if kind == "enchant_table" then
-        local ok2, opened = MCF_Invoke(MCF_CallScript, MCF_Target("_mcf_enchant"), -1,
-            "mcf_enchant_open_table", { col, row }, nil)
-        if not ok2 or opened ~= true then
-            Dbg("enchant table open failed ok=" .. tostring(ok2) .. " opened=" .. tostring(opened))
-        end
-        return ok2 and opened == true
-    end
-    if kind == "anvil" then
-        local ok2, opened = MCF_Invoke(MCF_CallScript, MCF_Target("_mcf_enchant"), -1,
-            "mcf_enchant_open_anvil", { col, row }, nil)
-        if not ok2 or opened ~= true then
-            Dbg("anvil open failed ok=" .. tostring(ok2) .. " opened=" .. tostring(opened))
-        end
-        return ok2 and opened == true
-    end
     if kind == "furnace" then
         local ok2, opened = MCF_Invoke(MCF_CallScript, MCF_Target("_mcf_functions"), -1,
             "mcf_functions_open_furnace", { col, row }, nil)
@@ -438,6 +422,15 @@ function Blocks.Mining.UseAtMouse()
         if ok2 and opened == true and type(Grid.Sound) == "table"
             and type(Grid.Sound.ChestOpen) == "function" then
             MCF_Invoke(Grid.Sound.ChestOpen, "ender", col, row)
+        end
+        return ok2 and opened == true
+    end
+    if kind == "enchant_table" or kind == "anvil" then
+-- 附魔台 / 铁砧：面板与交互都在 _MCF_world 的功能站框架里（与箱子 / 熔炉同一份）
+        local ok2, opened = MCF_Invoke(MCF_CallScript, MCF_Target("_mcf_functions"), -1,
+            "mcf_functions_open_at", { col, row, def.name }, nil)
+        if not ok2 or opened ~= true then
+            Dbg("ench open failed ok=" .. tostring(ok2) .. " opened=" .. tostring(opened))
         end
         return ok2 and opened == true
     end

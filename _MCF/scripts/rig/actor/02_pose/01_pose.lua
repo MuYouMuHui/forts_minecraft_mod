@@ -540,17 +540,31 @@ function __MCF_SCOPE.HoldEffectFor(kind, item, mirror, stage)
         end
     end
 -- ② 缺图回退：清单里没有这个物品 -> 用通用方块贴图
+-- 清单值两种：true = 贴图名与物品名相同；字符串 = 改用这张贴图
+-- （附魔书按词条共用一张：物品 id 带等级后缀，贴图只有一张）
     local assets = nil
     if type(MCFActors) == "table" and type(MCFActors.Settings) == "table" then
         assets = MCFActors.Settings.HoldAssets
     end
-    if type(assets) == "table" and assets[name] ~= true then
-        local fallback = nil
-        if type(MCFActors.Settings.Components) == "table" then
-            fallback = MCFActors.Settings.Components.HoldFallbackEffect
+    -- 各等级共用同一词条贴图；附魔书不需要镜像文件。
+    if string.sub(name, 1, 10) == "ench_book_" then
+        local base = string.gsub(name, "_%d+$", "") -- 去除等级后缀。
+        if type(assets) ~= "table" or assets[base] ~= true then base = "enchanted_book" end
+        return __MCF_SCOPE.ComponentEffect("tool", base)
+    end
+    if type(assets) == "table" then
+        local entry = assets[name]
+        if type(entry) == "string" and entry ~= "" then
+-- 别名：一张贴图服务一批物品（附魔书按词条共用，物品 id 带等级后缀）
+            name = entry
+        elseif entry ~= true then
+            local fallback = nil
+            if type(MCFActors.Settings.Components) == "table" then
+                fallback = MCFActors.Settings.Components.HoldFallbackEffect
+            end
+            if type(fallback) ~= "string" or fallback == "" then fallback = "block_generic" end
+            name = fallback
         end
-        if type(fallback) ~= "string" or fallback == "" then fallback = "block_generic" end
-        name = fallback
     end
     local file = mirror and (name .. "_flip") or name
     return __MCF_SCOPE.ComponentEffect("tool", file)

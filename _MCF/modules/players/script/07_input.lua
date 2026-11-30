@@ -503,7 +503,13 @@ function actors_inventory_slot_get(id, slot)
     if MCFPlayers == nil or MCFPlayers.Slot == nil then return false end
     local entry = MCFPlayers.Slot(key, tonumber(slot))
     if type(entry) ~= "table" then return false end
-    return entry
+-- 返回拷贝：跨脚本不要把活表 / 嵌套词条表直接递出去；词条统一打包串
+    local ench = entry.ench
+    if type(ench) == "table" and type(MCF_ENCH) == "table"
+        and type(MCF_ENCH.Pack) == "function" then
+        ench = MCF_ENCH.Pack(ench)
+    end
+    return { item = entry.item, count = entry.count, dur = entry.dur, ench = ench }
 end
 -- 读整片背包槽位：成功返回 { ok = true, items = { {slot=1,item=,count=}, ... } }。
 -- 和 actors_inventory_slot_get 的区别（很关键）：
@@ -570,6 +576,21 @@ function actors_inventory_slot_set(id, slot, item, count, dur, ench)
     __MCF_SCOPE.Actors.BroadcastSlot(key, slot)
     if MCFPlayers.UI ~= nil then MCF_Invoke(MCFPlayers.UI.Refresh, actor) end
     return true
+end
+-- 写一格附魔（只改词条字段，不动物品 / 数量 / 耐久）：
+-- 世界面板把带附魔的物品搬到**另一个槽位**时用。slot_set 的第 6 参要求前面
+-- 耐久段存在，跨脚本表里有空洞会被吞掉，所以词条单独走一次这个入口。
+function actors_inventory_slot_ench_set(id, slot, ench)
+    local actor = __MCF_SCOPE.ResolvePlayer(id)
+    local key = id
+    if actor ~= nil then key = actor.playerId or actor.id end
+    if key == nil then return false end
+    slot = tonumber(slot)
+    if slot == nil then return false end
+    if MCFPlayers == nil or type(MCFPlayers.SetSlotEnch) ~= "function" then return false end
+    local ok = MCFPlayers.SetSlotEnch(key, math.floor(slot), ench) == true
+    if ok and MCFPlayers.UI ~= nil then MCF_Invoke(MCFPlayers.UI.Refresh, actor) end
+    return ok
 end
 -- 背包批量写接口：加 / 扣物品
 function __MCF_SCOPE.BroadcastSlots(playerKey, changed)

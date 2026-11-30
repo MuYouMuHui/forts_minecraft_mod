@@ -472,6 +472,12 @@ MCFItems.Config = {
             sprite = "MCF_ICON_STICK",
             description = "工具手柄，2 木板合成 4 根。",
         },
+-- 普通书（原版材料）：附魔书与书架的基础
+        book = {
+            label = "书", maxStack = 64, category = "item",
+            sprite = "MCF_ICON_BOOK",
+            description = "原版普通的书，附魔书与书架的基础材料。",
+        },
         netherite_ingot = {
             label = "下界合金锭", maxStack = 64, category = "item",
             sprite = "MCF_ICON_NETHERITE_INGOT",

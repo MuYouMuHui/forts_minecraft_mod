@@ -50,34 +50,60 @@ local function CursorPlayersCall(fnName, args)
     if not ok then return nil end
     return res
 end
+-- 跨脚本参数表是按连续数组 unpack 的：中间夹一个 nil，它后面的参数会被整段
+-- 截掉。附魔包排在耐久后面，耐久一空词条就整包丢失 —— 这就是"附魔过的物品
+-- 搬一次就变干净"的根因。耐久统一补成数字：没写按满耐久（0 = 本来没有耐久段）。
+local function DurOrFull(item, dur)
+    local d = tonumber(dur)
+    if d ~= nil then return math.floor(d) end
+    if type(B) ~= "table" or type(B.MaxDurOf) ~= "function" then return 0 end
+    local max = tonumber(B.MaxDurOf(item))
+    if max == nil or max < 0 then return 0 end
+    return math.floor(max)
+end
 -- 本机光标变化后镜像出去（item 空 = 清空；dur 可选 = 光标上物品的耐久，需求 2026-11-22）
-local function CursorMirror(item, count, dur)
-    CursorPlayersCall("mcf_players_station_cursor_set", { tostring(item or ""), math.floor(tonumber(count) or 0), tonumber(dur) })
+local function CursorMirror(item, count, dur, ench)
+-- 词条统一打包串再进玩家记录，嵌套表跨脚本会丢
+    local pack = ench
+    if type(pack) == "table" and type(MCF_ENCH) == "table"
+        and type(MCF_ENCH.Pack) == "function" then
+        pack = MCF_ENCH.Pack(pack)
+    end
+    CursorPlayersCall("mcf_players_station_cursor_set",
+        { tostring(item or ""), math.floor(tonumber(count) or 0), DurOrFull(item, dur), pack })
 end
 local function CursorClear()
     ST.cursor = nil
     CursorMirror("", 0)
 end
 -- dur（可选）：光标上这摞物品的耐久（工具拿起来 → 放回去不丢耐久）
-local function CursorSet(item, count, dur)
+-- ench（可选）：附魔（数字等级表或包串）。必须跟着光标走 ——
+-- 以前只搬 item/count/dur，玩家把附魔好的剑从台面/背包格拿起来那一刻词条就被扔了，
+-- 落到新格子里的是一把干净剑（"点了附魔却没属性"的根因）。
+local function CursorSet(item, count, dur, ench)
     count = math.floor(tonumber(count) or 0)
     if type(item) ~= "string" or item == "" or count <= 0 then
         CursorClear()
         return true
     end
-    ST.cursor = { item = item, count = count, dur = tonumber(dur) }
-    CursorMirror(item, count, dur)
+-- 光标上只存包串：下游（玩家记录 / 掉落 / 归还）都按字符串走，避免嵌套表
+    if type(ench) == "table" and type(MCF_ENCH) == "table"
+        and type(MCF_ENCH.Pack) == "function" then
+        ench = MCF_ENCH.Pack(ench)
+    end
+    ST.cursor = { item = item, count = count, dur = tonumber(dur), ench = ench }
+    CursorMirror(item, count, dur, ench)
     return true
 end
 -- 权威值写回（回滚/死亡后由 _MCF_players 的 RestorePanels 调过来）
-function mcf_functions_station_cursor_sync(item, count, dur)
+function mcf_functions_station_cursor_sync(item, count, dur, ench)
 -- 容器界面现在和背包同款用光标：光标是玩家记录里 cursors.ch 的一部分，
 -- 事务被拒绝 / 人物死亡回滚时，记录里的值才是权威值，这里写回 ST.cursor
 -- （空串 = 空手）。dur 可选：记录里的光标耐久（需求 2026-11-22）
     if ST.visible ~= true then return false end
     count = math.floor(tonumber(count) or 0)
     ST.cursor = type(item) == "string" and item ~= "" and count > 0
-        and { item = item, count = count, dur = tonumber(dur) } or nil
+        and { item = item, count = count, dur = tonumber(dur), ench = ench } or nil
     STLog("cursor-sync item=" .. tostring(item) .. " n=" .. tostring(count))
     return true
 end
@@ -139,7 +165,7 @@ end
 function ClearShopHand()
     local cursor = ST.cursor
     if type(cursor) == "table" and (tonumber(cursor.count) or 0) > 0 then
-        GiveToBagLater(cursor.item, cursor.count, nil, cursor.dur)
+        GiveToBagLater(cursor.item, cursor.count, nil, cursor.dur, cursor.ench)
     end
     CursorClear()
     DeleteOne("", CURSOR_CNT)
@@ -160,7 +186,7 @@ function MCFStationCursorOpen()
     if type(restored) == "table" and (tonumber(restored.count) or 0) > 0 then
 -- 上次退出/崩溃时手上还拿着东西：照背包的做法放回鼠标上（看得见、能放下），
 -- 不是凭空补一份到背包里 —— 记录里的那份已经清掉了，不会复制。
-        CursorSet(restored.item, restored.count, restored.dur)
+        CursorSet(restored.item, restored.count, restored.dur, restored.ench)
         ST.status = LangPick("上次离开时手上还有物品，已放回鼠标上",
             "Restored the item you were holding")
         STLog("cursor-restore item=" .. tostring(restored.item)
@@ -183,7 +209,9 @@ local function EnqueueCursorReturn(box)  -- 进归还队列（同类物品合并
         ST.pendingReturn = box
         return
     end
-    if current.item == box.item then
+    if current.item == box.item
+        and (current.ench == nil) == (box.ench == nil)
+        and (current.ench == nil or current.ench == box.ench) then
         current.count = (tonumber(current.count) or 0) + (tonumber(box.count) or 0)
 -- 需求 2026-11-22：合并时耐久取先到者（同类堆叠物品本就无耐久；单件工具不会合并到已占用格）
         if current.dur == nil and box.dur ~= nil then current.dur = box.dur end
@@ -195,7 +223,9 @@ local function EnqueueCursorReturn(box)  -- 进归还队列（同类物品合并
         ST.returnQueue = queue
     end
     for i = 1, #queue do
-        if queue[i].item == box.item then
+        if queue[i].item == box.item
+            and (queue[i].ench == nil) == (box.ench == nil)
+            and (queue[i].ench == nil or queue[i].ench == box.ench) then
             queue[i].count = (tonumber(queue[i].count) or 0) + (tonumber(box.count) or 0)
             if queue[i].dur == nil and box.dur ~= nil then queue[i].dur = box.dur end
             return
@@ -207,10 +237,26 @@ local function ShiftCursorReturn()  -- 上一件处理完：接着处理排队�
     local queue = ST.returnQueue
     ST.pendingReturn = (queue ~= nil and #queue > 0) and table.remove(queue, 1) or nil
 end
-local function TryGiveNow(item, count, dur)  -- 立即尝试入包，返回真正收下的数量（0 = 背包没位置/没送到）
+local function TryGiveNow(item, count, dur, ench)  -- 立即尝试入包，返回真正收下的数量（0 = 背包没位置/没送到）
     if type(item) ~= "string" or item == "" then return 0 end
     count = math.floor(tonumber(count) or 0)
     if count <= 0 then return 0 end
+-- 带附魔的件（工具 / 护甲）：普通加货通道只按物品名加，词条和耐久在写入后无处安放，
+-- 走"找能盛下的格子整格写入"那条（铁砧取件用的也是它）。装不下 = 0（调用方按"背包已满"处理）。
+    if ench ~= nil then
+        local pack = ench
+        if type(ench) == "table" then
+            if type(MCF_ENCH) ~= "table" or type(MCF_ENCH.Pack) ~= "function" then return 0 end
+            pack = MCF_ENCH.Pack(ench)
+        end
+        if type(pack) ~= "string" or pack == "" then return 0 end
+        local pid = ST.pid
+        if pid == nil then pid = B.PlayerId() end
+        if pid == nil then return 0 end
+        local okGive = CursorPlayersCall("actors_inventory_give_enchanted",
+            { pid, item, count, DurOrFull(item, dur), pack })
+        return (okGive == true) and count or 0
+    end
     local got = CursorPlayersCall("mcf_players_give", { item, count, ST.pid, tonumber(dur) })
     if type(got) == "table" then got = got.added end
     got = math.floor(tonumber(got) or 0)
@@ -241,10 +287,26 @@ function StationNextTakeKey(tag, item)  -- 取物批次号（定义在后面也�
     return string.format("mt:%s:%s:%s:%s", tostring(ST.closeSeq or 0),
         tostring(takeKeySeq), tostring(tag), tostring(item))
 end
-MoveContainerToBag = function(item, count, refundKey, dur)
+MoveContainerToBag = function(item, count, refundKey, dur, ench)
     if type(item) ~= "string" or item == "" then return 0, 0, 0, 0 end
     count = math.floor(tonumber(count) or 0)
     if count <= 0 then return 0, 0, 0, 0 end
+-- 带附魔：正常那条是"按物品名加货"，词条写不进去（货物会变成一把干净物品）。
+-- 先试整格写入（附魔件都是单格一件）；整件进包 = 全部搬走。
+-- 进不去就落回下面那条普通通道 —— 物品本身绝不能丢，只是这一件没有词条。
+    local enchAdded = 0
+    if ench ~= nil then
+        local gotEnch = TryGiveNow(item, count, dur, ench)
+        if gotEnch >= count then
+            STLog("toBag enchanted item=" .. item .. " n=" .. tostring(count))
+            return count, count, 0, 0
+        end
+        enchAdded = gotEnch
+    end
+    if enchAdded > 0 then
+-- 罕见：一部分带词条进去了，剩下的继续走普通通道（先把已进包的量扣出来，避免重复记账）
+        count = count - enchAdded
+    end
     local before = InvCountOf(item)
 -- 每次取物都刷新一次归属：玩家重生后 playerId 可能已经变了，
 -- 用打开面板时记下的旧 pid 会加到别人的记录上（取物消失的老根因）。
@@ -288,15 +350,15 @@ MoveContainerToBag = function(item, count, refundKey, dur)
         STLog("toBag readback item=" .. item .. " gained=" .. tostring(gained)
             .. " call=" .. tostring(callOk) .. " refund=" .. tostring(refundKey))
     end
-    local moved = added + dropped
-    local unplaced = count - moved
+    local moved = added + dropped + enchAdded
+    local unplaced = count - (added + dropped)
     STLog("toBag item=" .. item .. " want=" .. tostring(count)
-        .. " added=" .. tostring(added) .. " dropped=" .. tostring(dropped)
+        .. " added=" .. tostring(added + enchAdded) .. " dropped=" .. tostring(dropped)
         .. " moved=" .. tostring(moved) .. " unplaced=" .. tostring(unplaced)
         .. " before=" .. tostring(before) .. " after=" .. tostring(after)
         .. " pid=" .. tostring(ST.pid) .. " key=" .. tostring(ST.lastKey)
         .. " call=" .. tostring(callOk) .. " refund=" .. tostring(refundKey))
-    return moved, added, dropped, unplaced
+    return moved, added + enchAdded, dropped, unplaced
 end
 -- 点箱子格：直接进背包（左键整摞，右键一半）
 function ST.TakeChestSlot(index, right)
@@ -313,8 +375,9 @@ function ST.TakeChestSlot(index, right)
     local want = have
     if right then want = math.max(1, math.ceil(have / 2)) end
 -- 需求 2026-11-22：箱子格里的耐久一并带回背包（stack.dur 可能为 nil = 无耐久）
+-- 词条同理：箱子里的附魔剑点进背包不能变成干净剑
     local moved, added, dropped, unplaced = MoveContainerToBag(item, want,
-        StationNextTakeKey("chest", item), stack.dur)
+        StationNextTakeKey("chest", item), stack.dur, stack.ench)
     if moved <= 0 then
         if ST.lastTakeCallOk == false then
             ST.status = StT("take_failed_chest")
@@ -391,7 +454,8 @@ function ST.StoreChest(slot, right)
     end
 -- 需求 2026-11-22：新占格时带上背包槽的耐久（工具进箱子不回满）；并入旧堆时
 -- ChestSetSlot 内部的"同物品保留旧耐久"规则兜底
-    ST.ChestSetSlot(target, item, targetCount + move, (targetCount <= 0) and entry.dur or nil)
+    ST.ChestSetSlot(target, item, targetCount + move, (targetCount <= 0) and entry.dur or nil,
+        (targetCount <= 0) and entry.ench or nil)
     ST.status = ""
     return move
 end
@@ -473,12 +537,12 @@ local function FlushTakeGuards(frame)
     end
     takeGuards = keep
 end
-function GiveToBagLater(item, count, source, dur)  -- 排队把一件物品塞进背包（背包满则由归还流程丢在脚下/退回原格）
+function GiveToBagLater(item, count, source, dur, ench)  -- 排队把一件物品塞进背包（背包满则由归还流程丢在脚下/退回原格）
     if type(item) ~= "string" or item == "" then return false end
     count = math.floor(tonumber(count) or 0)
     if count <= 0 then return false end
     local pid = ST.pid
-    local got = TryGiveNow(item, count, dur)  -- 需求 2026-11-22：先带耐久进包
+    local got = TryGiveNow(item, count, dur, ench)  -- 需求 2026-11-22：先带耐久进包；词条同理
     count = count - got
     if count <= 0 then
         STLog("toBag immediate item=" .. item .. " n=" .. tostring(got))
@@ -489,7 +553,8 @@ function GiveToBagLater(item, count, source, dur)  -- 排队把一件物品塞�
         col, row = tonumber(ST.cell.col), tonumber(ST.cell.row)
     end
     cursorReturnSeq = cursorReturnSeq + 1
-    local box = { item = item, count = count, dur = tonumber(dur), kind = ST.kind, col = col, row = row, tries = 0,
+    local box = { item = item, count = count, dur = tonumber(dur), ench = ench,
+        kind = ST.kind, col = col, row = row, tries = 0,
         pid = pid, key = "mcf:cursor:" .. tostring(cursorReturnSeq) .. ":" .. tostring(item) }
     if type(source) == "table" then  -- 记住这件东西来自哪个容器格：全部投递失败时原样放回去
         box.source = { kind = source.kind, field = source.field, index = source.index,
@@ -501,7 +566,7 @@ end
 local function QueueCursorReturn()  -- 登记关闭界面时光标里的物品
     local cursor = ST.cursor
     if type(cursor) ~= "table" then return false end
-    return GiveToBagLater(cursor.item, cursor.count, nil, cursor.dur)
+    return GiveToBagLater(cursor.item, cursor.count, nil, cursor.dur, cursor.ench)
 end
 function MCFStationCursorClose()
     QueueCursorReturn()
@@ -529,7 +594,7 @@ local function RestoreToSource(box, item, count)
         if index < 1 then return false end
         if StackCount(chest.slots[index]) > 0 then return false end
 -- 需求 2026-11-22：放回原格的工具带上原耐久（box.dur）
-        chest.slots[index] = { item = item, count = count, dur = box.dur }
+        chest.slots[index] = { item = item, count = count, dur = box.dur, ench = box.ench }
         ST.BroadcastChestSlot(index)
         return true
     elseif source.kind == "F" then
@@ -538,7 +603,7 @@ local function RestoreToSource(box, item, count)
         local field = source.field
         if field ~= "input" and field ~= "fuel" and field ~= "output" then return false end
         if StackCount(furnace[field]) > 0 then return false end
-        furnace[field] = { item = item, count = count, dur = box.dur }
+        furnace[field] = { item = item, count = count, dur = box.dur, ench = box.ench }
         ST.BroadcastState(furnace)
         return true
     end
@@ -552,7 +617,8 @@ local function GiveUpCursorReturn(box, item, left)
         ShiftCursorReturn()
         return
     end
-    local ack = CursorPlayersCall("mcf_players_station_cursor_set", { item, left, box.dur })
+    local ack = CursorPlayersCall("mcf_players_station_cursor_set",
+        { item, left, DurOrFull(item, box.dur), box.ench })
     STLog("return-cursor parked item=" .. item .. " n=" .. tostring(left) .. " ack=" .. tostring(ack))
     ShiftCursorReturn()
 end
@@ -580,10 +646,22 @@ local function FlushCursorReturn(frame)
 -- 1) 背包：走玩家模组的数据层加货（不要求人物可操控，背包面板开着也能收）
     local pid = box.pid
     if pid == nil and type(info) == "table" then pid = tonumber(info.pid) end
--- 需求 2026-11-22：归还时带上原耐久（box.dur 可能为 nil = 无耐久）
-    local added = CursorPlayersCall("mcf_players_give", { item, left, pid, box.dur })
-    if type(added) == "table" then added = added.added end  -- 跨脚本返回值走表，数字兜底
-    added = tonumber(added) or 0
+-- 需求 2026-11-22：归还时带上原耐久（box.dur 可能为 nil = 无耐久）；词条同样要带
+    local added = 0
+    if box.ench ~= nil and pid ~= nil then
+        local pack = box.ench
+        if type(pack) == "table" and type(MCF_ENCH) == "table"
+            and type(MCF_ENCH.Pack) == "function" then
+            pack = MCF_ENCH.Pack(pack)
+        end
+        local okGive = CursorPlayersCall("actors_inventory_give_enchanted",
+            { pid, item, left, DurOrFull(item, box.dur), pack })
+        if okGive == true then added = left end
+    else
+        local got = CursorPlayersCall("mcf_players_give", { item, left, pid, box.dur })
+        if type(got) == "table" then got = got.added end  -- 跨脚本返回值走表，数字兜底
+        added = tonumber(got) or 0
+    end
     if added > 0 then left = left - math.floor(added) end
 -- 部分收进背包后立刻记下剩余量：这一件还要在后续物理帧重试，
 -- 期间玩家再点同物品的容器格会合并计数（EnqueueCursorReturn），
@@ -610,11 +688,11 @@ local function FlushCursorReturn(frame)
     local dropped = false
     if alive then  -- 玩家事务掉落队列（带归属和落地动画）
         dropped = (CursorPlayersCall("mcf_items_drop_from_player",
-            { item, left, dropX, dropY - 24, key, 0, 0, 3, 0.94, 0, box.dur }) == true)
+            { item, left, dropX, dropY - 24, key, 0, 0, 3, 0.94, 0, box.dur, box.ench }) == true)
     end
     if not dropped and not alive then
         dropped = B.DropItemLocal(item, left, dropX, dropY,
-            key .. ":" .. tostring(pid or 0) .. ":" .. tostring(frame or 0), 0, box.dur)
+            key .. ":" .. tostring(pid or 0) .. ":" .. tostring(frame or 0), 0, box.dur, box.ench)
     end
     if dropped then
         STLog("return-cursor drop item=" .. item .. " n=" .. tostring(left)
@@ -648,7 +726,7 @@ local function CursorExchange(right, get, set, opts)
             local take = math.ceil(have / 2)  -- 右键拿一半（向上取整，MC 同款）
             if opts.toBag == true then  -- 容器格：单击拿起直接收进背包（背包满就原样留在格子里）
                 local name = slot.item  -- ★ 先取名字：set() 可能重建/清空同一个表
-                local got = TryGiveNow(name, take, slot.dur)  -- ★ 先进包再扣格子（带耐久，需求 2026-11-22）
+                local got = TryGiveNow(name, take, slot.dur, slot.ench)  -- ★ 先进包再扣格子（带耐久 / 词条）
                 if got <= 0 then
                     ST.status = LangPick("背包已满", "Inventory full")
                     return false
@@ -656,12 +734,12 @@ local function CursorExchange(right, get, set, opts)
                 set(name, have - got)
                 return true
             end
-            CursorSet(slot.item, take, slot.dur)  -- 工具整拿把耐久挂到光标（需求 2026-11-22）
+            CursorSet(slot.item, take, slot.dur, slot.ench)  -- 工具整拿把耐久挂到光标（需求 2026-11-22）
             set(slot.item, have - take)
         else
             if opts.toBag == true then
                 local name = slot.item
-                local got = TryGiveNow(name, have, slot.dur)  -- ★ 先进包再扣格子（带耐久）
+                local got = TryGiveNow(name, have, slot.dur, slot.ench)  -- ★ 先进包再扣格子（带耐久 / 词条）
                 if got <= 0 then
                     ST.status = LangPick("背包已满", "Inventory full")
                     return false
@@ -669,7 +747,7 @@ local function CursorExchange(right, get, set, opts)
                 set(name, have - got)
                 return true
             end
-            CursorSet(slot.item, have, slot.dur)
+            CursorSet(slot.item, have, slot.dur, slot.ench)
             set(slot.item, 0)
         end
         return true
@@ -680,7 +758,7 @@ local function CursorExchange(right, get, set, opts)
         if have <= 0 then return false end
         if opts.toBag == true then  -- 产物格：单击直接收进背包
             local name = slot.item
-            local got = TryGiveNow(name, have)  -- ★ 先进包再扣格子
+            local got = TryGiveNow(name, have, slot.dur, slot.ench)  -- ★ 先进包再扣格子
             if got <= 0 then
                 ST.status = LangPick("背包已满", "Inventory full")
                 return false
@@ -695,7 +773,7 @@ local function CursorExchange(right, get, set, opts)
             local take = math.min(have, room)
             if right then take = math.min(take, 1) end
             if take <= 0 then return false end
-            CursorSet(cur.item, cur.count + take)
+            CursorSet(cur.item, cur.count + take, cur.dur, cur.ench)
             set(slot.item, have - take)
             return true
         end
@@ -704,11 +782,11 @@ local function CursorExchange(right, get, set, opts)
     if have <= 0 then
         if type(opts.canPlace) == "function" and not opts.canPlace(cur.item) then return false end
         if right then
-            CursorSet(cur.item, cur.count - 1)
-            set(cur.item, 1, cur.dur)  -- 需求 2026-11-22：放下的工具带光标耐久
+            CursorSet(cur.item, cur.count - 1, cur.dur, cur.ench)
+            set(cur.item, 1, cur.dur, cur.ench)  -- 需求 2026-11-22：放下的工具带光标耐久 / 词条
         else
             CursorClear()
-            set(cur.item, cur.count, cur.dur)
+            set(cur.item, cur.count, cur.dur, cur.ench)
         end
         return true
     end
@@ -718,13 +796,13 @@ local function CursorExchange(right, get, set, opts)
             if room <= 0 then return false end
             set(cur.item, have + 1)
 -- 需求 2026-11-22：光标余量保留耐久字段（同类可堆物品本无耐久，防御性携带）
-            CursorSet(cur.item, cur.count - 1, cur.dur)
+            CursorSet(cur.item, cur.count - 1, cur.dur, cur.ench)
         else
             local room = maxOf(cur.item) - have
             if room <= 0 then return false end
             local move = math.min(room, cur.count)
             set(cur.item, have + move)
-            CursorSet(cur.item, cur.count - move, cur.dur)
+            CursorSet(cur.item, cur.count - move, cur.dur, cur.ench)
         end
         return true
     end
@@ -733,22 +811,24 @@ local function CursorExchange(right, get, set, opts)
     if type(opts.canPlace) == "function" and not opts.canPlace(cur.item) then return false end
     if opts.toBag == true then  -- 容器格：换出来的旧物品直接进背包，不留在光标上
         local oldItem, oldCount, oldDur = slot.item, have, slot.dur  -- ★ 先存旧值：set() 之后 slot 可能失效
-        local got = TryGiveNow(oldItem, oldCount, oldDur)  -- ★ 先把旧物品收进背包（带耐久），失败就整个交换不生效
+        local oldEnch = slot.ench
+        local got = TryGiveNow(oldItem, oldCount, oldDur, oldEnch)  -- ★ 先把旧物品收进背包（带耐久 / 词条）
         if got <= 0 then
             ST.status = LangPick("背包已满", "Inventory full")
             return false
         end
-        set(cur.item, cur.count, cur.dur)
+        set(cur.item, cur.count, cur.dur, cur.ench)
         if got < oldCount then
-            CursorSet(oldItem, oldCount - got, oldDur)
+            CursorSet(oldItem, oldCount - got, oldDur, oldEnch)
         else
             CursorClear()
         end
         return true
     end
 -- 需求 2026-11-22：交换双方各自带自己的耐久（工具在背包格 / 箱子格之间对调不回满）
-    set(cur.item, cur.count, cur.dur)
-    CursorSet(slot.item, have, slot.dur)
+-- 附魔同理：词条跟着各自的物品走，交换不会把一把附魔剑洗成干净剑
+    set(cur.item, cur.count, cur.dur, cur.ench)
+    CursorSet(slot.item, have, slot.dur, slot.ench)
     return true
 end
 -- 箱子 / 背包格子的“鼠标拿起 + 分组”操作（和背包面板同款）

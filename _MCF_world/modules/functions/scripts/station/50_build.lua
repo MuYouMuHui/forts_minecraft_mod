@@ -448,6 +448,10 @@ function ST.OpenAt(col, row, blockName)
         return ST.OpenChest(col, row)
     elseif def.kind == "enderchest" then
         return ST.OpenEnderChest(col, row)
+    elseif def.kind == "enchant_table" or def.kind == "anvil" then
+        -- 附魔台 / 铁砧：面板与交互都走本框架那一份（见 87_ench.lua）
+        if type(ST.EnchOpen) == "function" then return ST.EnchOpen(def.kind, col, row) end
+        return false
     end
     return ST.OpenCrafting(def.grid or 3)
 end

@@ -350,6 +350,8 @@ __MCF_SCOPE.State = {
     pendingSkin = nil,  -- { skinId=, actor= } 等下一个物理帧换模型
 -- 右键工作台：等下一个物理帧再建界面
     pendingWorkbench = nil,
+-- Alt+E：等下一个物理帧再跨脚本加经验
+    pendingXpGrant = nil,
 -- 本机是否已经生成过人物（自动出生流水线用；防止重复生成）
     spawnedOnce = false,
 -- 死亡后是否禁止复活（由 _MCF 的饥饿模式跨脚本推送，见 mcf_players_set_no_respawn）

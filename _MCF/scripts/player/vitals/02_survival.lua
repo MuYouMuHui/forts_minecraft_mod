@@ -734,6 +734,13 @@ function __MCF_SCOPE.V.OnHit(params, frame, hitAttacker)  -- hitAttacker（可�
         source = "explosion"
         kbScaleKind = "wind_charge"
     end
+-- 击退附魔：来源归一成 melee，等级留给下面的玩家击退段放大
+    local kbEnchantLv = 0
+    local kbLvText = type(source) == "string" and source:match("^melee_kb(%d+)$") or nil
+    if kbLvText ~= nil then
+        source = "melee"
+        kbEnchantLv = math.max(0, math.min(2, math.floor(tonumber(kbLvText) or 0)))
+    end
     pid = tonumber(pid)
     seq = tonumber(seq)
     dmg = tonumber(dmg)
@@ -962,6 +969,10 @@ function __MCF_SCOPE.V.OnHit(params, frame, hitAttacker)  -- hitAttacker（可�
                 kbPlayerScale = scale
                 kbSpeed = ((tonumber(s.knockbackSpeed) or 0)
                     + (tonumber(s.knockbackPerDamage) or 0) * dmg) * scale
+-- 击退附魔：I / II 再乘 1.45 / 1.90
+                if kbEnchantLv > 0 then
+                    kbSpeed = kbSpeed * (1 + 0.45 * kbEnchantLv)
+                end
             elseif source == "rod" then
 -- 钓鱼竿拉拽（scripts/fishing_rod.lua 发出）：拉拽包的方向已按"力分配"编码
 -- （|kx| = 水平份额 1-upShare，ky = 竖直份额 upShare，长度恒 ≤ 1 不被归一化）。

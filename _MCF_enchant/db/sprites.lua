@@ -46,12 +46,19 @@ end
 -- 增删词条时这里与 config/enchants.lua 的 Books 必须同步改。
 local BOOK_IDS = {
     "sharpness", "smite", "bane_of_arthropods", "knockback", "fire_aspect",
-    "looting", "sweeping", "efficiency", "silk_touch", "fortune",
-    "unbreaking", "mending", "power", "punch", "flame",
-    "infinity", "quick_charge", "piercing", "loyalty", "impaling",
+    "looting", "sweeping", "lunge",
+    "efficiency", "silk_touch", "fortune",
+    "unbreaking", "mending", "vanishing_curse",
+    "power", "punch", "flame", "infinity",
+    "quick_charge", "piercing", "multishot",
+    "loyalty", "impaling", "channeling", "riptide",
     "protection", "fire_protection", "projectile_protection", "blast_protection",
+    "feather_falling", "thorns", "respiration", "aqua_affinity",
+    "depth_strider", "frost_walker", "soul_speed", "swift_sneak", "binding_curse",
+    "density", "breach", "wind_burst",
+    "lure", "luck_of_the_sea",
 }
--- 物品图标：三叉戟 + 24 本附魔书
+-- 物品图标：三叉戟 + 43 本附魔书
 RegisterSprite("MCF_ICON_TRIDENT", "/ui/item/trident.png")
 local bookCount, bookOk = #BOOK_IDS, 0
 local i
@@ -75,9 +82,29 @@ for i = 1, #BLOCKS do
 -- 不登记引擎会去加载 MCF_ICON_ANVIL.jpg（不存在）并刷 "loading texture" 报错。
     RegisterSprite("MCF_ICON_" .. upper, "/ui/block/icon/" .. name .. ".png")
 end
--- 容器面板底图（MC 原版 gui/container 的 2 倍放大版）
+-- 容器面板底图（MC 原版 gui/container 的 2 倍放大版，176x166 -> 352x332）
 RegisterSprite("MCFE_UI_ENCHANT_TABLE", "/ui/table/enchanting_table_2x.png")
 RegisterSprite("MCFE_UI_ANVIL", "/ui/table/anvil_2x.png")
+-- 附魔台三档按钮：同一行按钮的三种状态（正常 / 悬停 / 不可用）。
+-- 三张图都从原版容器图那一行派生、只换配色，边框与凹槽逐像素对齐。
+for i = 1, 3 do
+    RegisterSprite("MCFE_EBTN" .. tostring(i), "/ui/table/ebtn" .. tostring(i) .. ".png")
+    RegisterSprite("MCFE_EBTN" .. tostring(i) .. "_HL",
+        "/ui/table/ebtn" .. tostring(i) .. "_hl.png")
+    RegisterSprite("MCFE_EBTN" .. tostring(i) .. "_OFF",
+        "/ui/table/ebtn" .. tostring(i) .. "_off.png")
+    -- 档位图标：原版自带的绿色符文，叠在按钮左端；不可用态是灰的
+    RegisterSprite("MCFE_LEVEL" .. tostring(i), "/ui/table/level_" .. tostring(i) .. ".png")
+    RegisterSprite("MCFE_LEVEL" .. tostring(i) .. "_OFF",
+        "/ui/table/level_" .. tostring(i) .. "_off.png")
+end
+-- 铁砧名称框（原版重命名输入的视觉位置）与"过于昂贵"斜纹
+RegisterSprite("MCFE_FIELD", "/ui/table/field.png")
+RegisterSprite("MCFE_FIELD_OFF", "/ui/table/field_off.png")
+RegisterSprite("MCFE_FIELD_ERR", "/ui/table/anvil_error.png")
+-- 附魔台左上角的书本插图：未放物品（合着）/ 已放物品（摊开、符文格书页）两态
+RegisterSprite("MCFE_UI_BOOK_IDLE", "/ui/table/book_idle.png")
+RegisterSprite("MCFE_UI_BOOK_GRID", "/ui/table/book_grid.png")
 -- 附魔闪光遮罩帧：核心模组的槽位绘制按 "<系列>_F01".."_F45" 取帧，
 -- 系列名必须与物品定义 def.glint 逐字一致，否则那件装备只是不闪，不报错。
 local GLINT_FRAMES = 45

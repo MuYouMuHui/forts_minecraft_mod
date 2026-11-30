@@ -21,21 +21,26 @@ local GROUP_MISC = 10
 local GROUP_POTION = 11
 -- 附魔书组：排在药水之后、杂项之前。附魔书每个等级各是一件独立物品
 -- （ench_book_<词条>_<等级>，满级那本不带等级后缀，见 _MCF_enchant/02_register.lua），
--- 一共 79 件。不单独成组的话它们会落进 GROUP_MISC，按物品名字母序和
+-- 一共 129 件。不单独成组的话它们会落进 GROUP_MISC，按物品名字母序和
 -- 桶 / 打火石这些杂物混在一起，翻起来毫无规律。
 local GROUP_ENCH_BOOK = 12
--- 附魔书的组内次序：先按词条（Word 顺序 = 剑 -> 工具 -> 通用 -> 弓 -> 弩 -> 三叉戟 -> 护甲），
+-- 附魔书的组内次序：按词条分组（剑 -> 工具 -> 全物品 -> 弓 -> 弩 -> 三叉戟 -> 护甲 -> 重锤 -> 钓竿），
 -- 同词条内按等级升序。这张表与 sid.lua 的 MCF_ENCH.Register 清单顺序一致。
 local ENCH_BOOK_ORDER = {
     sharpness = 1, smite = 2, bane_of_arthropods = 3,
-    knockback = 4, fire_aspect = 5, looting = 6, sweeping = 7,
-    efficiency = 8, silk_touch = 9, fortune = 10,
-    unbreaking = 11, mending = 12,
-    power = 13, punch = 14, flame = 15, infinity = 16,
-    quick_charge = 17, piercing = 18,
-    loyalty = 19, impaling = 20,
-    protection = 21, fire_protection = 22,
-    projectile_protection = 23, blast_protection = 24,
+    knockback = 4, fire_aspect = 5, looting = 6,
+    sweeping = 7, lunge = 8,
+    efficiency = 9, silk_touch = 10, fortune = 11,
+    unbreaking = 12, mending = 13, vanishing_curse = 14,
+    power = 15, punch = 16, flame = 17, infinity = 18,
+    quick_charge = 19, piercing = 20, multishot = 21,
+    loyalty = 22, impaling = 23, channeling = 24, riptide = 25,
+    protection = 26, fire_protection = 27, projectile_protection = 28,
+    blast_protection = 29, feather_falling = 30, thorns = 31,
+    respiration = 32, aqua_affinity = 33, depth_strider = 34,
+    frost_walker = 35, soul_speed = 36, swift_sneak = 37, binding_curse = 38,
+    density = 39, breach = 40, wind_burst = 41,
+    lure = 42, luck_of_the_sea = 43,
 }
 -- 药水在组内的次序：先普通，再喷溅；同族按色表顺序
 local POTION_FORM_ORDER = { potion = 1, splash = 2 }
