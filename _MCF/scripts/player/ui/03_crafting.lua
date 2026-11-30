@@ -261,6 +261,7 @@ function __MCF_SCOPE.UI.ApplyInventory(actor)
         if not __MCF_SCOPE.UI.built or not __MCF_SCOPE.Exists() then return false end
         __MCF_SCOPE.SyncItemSprites()
     local s = __MCF_SCOPE.UI.settings
+    __MCF_SCOPE.UI.glintCounter = (__MCF_SCOPE.UI.glintCounter or 0) + 1  -- glint 帧推进
 -- 图标像素尺寸：耐久条按图标大小定形（与 Build 里同一套算式，不能差一像素）
     local ux, uy = __MCF_SCOPE.UX(), __MCF_SCOPE.UY()
     local iconW = s.iconSize * ux
@@ -341,6 +342,9 @@ function __MCF_SCOPE.UI.ApplyInventory(actor)
                     barFrac, { w = iconW, h = iconH })
             end
         end
+-- 附魔闪光遮罩层：附魔物品 / 附魔书在格子图标上叠循环 glint（图标子控件）
+        __MCF_SCOPE.EnchGlintPaint(__MCF_SCOPE.ITEM_PREFIX .. i, "__glint", entry, iconW,
+            __MCF_SCOPE.UI.lastGlints, __MCF_SCOPE.UI.glintCounter)
     end
 -- 2x2 合成格 + 结果槽
     local craftMatched, craftRecipe = __MCF_SCOPE.UI.SubmitCraft()

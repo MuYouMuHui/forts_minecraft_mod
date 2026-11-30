@@ -184,6 +184,7 @@ function mcf_items_get(id)
         pickupDelay = it.pickupDelay,
         dim = __MCF_SCOPE.ItemDimOf(it),
         dur = it.dur,
+        ench = it.ench,
     }
 end
 function __MCF_SCOPE.Items.CanSpawn(item, x, y, key, state)
@@ -192,7 +193,7 @@ function __MCF_SCOPE.Items.CanSpawn(item, x, y, key, state)
     local s = state or (data and data.mcfItems) or {}
     return not key or key == "" or (not (s.byKey and s.byKey[key]) and not IsRetired(s, key))
 end
-function __MCF_SCOPE.Items.Spawn(item, count, x, y, key, vx, vy, pickupDelay, drag, dim, dur)
+function __MCF_SCOPE.Items.Spawn(item, count, x, y, key, vx, vy, pickupDelay, drag, dim, dur, ench)
     if __MCF_SCOPE.Config.Enabled == false then return false end
     if type(item) ~= "string" or item == "" then return false end
     x, y = tonumber(x), tonumber(y)
@@ -243,6 +244,8 @@ function __MCF_SCOPE.Items.Spawn(item, count, x, y, key, vx, vy, pickupDelay, dr
         dim = dim,
 -- 耐久随掉落保留（丢地 / 死亡掉落再捡回来不回满）；nil = 满耐久
         dur = (tonumber(dur) ~= nil and tonumber(dur) > 0) and math.floor(tonumber(dur)) or nil,
+-- 附魔随掉落保留（丢地 / 死亡掉落再捡回来不丢词条）；包串在此统一解包
+        ench = __MCF_SCOPE.EnchOf(ench),
     }
     state.items[#state.items + 1] = it
     if it.key ~= nil then state.byKey[it.key] = id end
@@ -344,23 +347,46 @@ function __MCF_SCOPE.SpawnNum(value, decimals, blankWhenEmpty)
     if d < 0 then d = 0 elseif d > 6 then d = 6 end
     return string.format("%." .. tostring(d) .. "f", n)
 end
--- 生成正文：item|count|x|y|key|vx|vy|dim|delay|drag[|dur]。
-function __MCF_SCOPE.BuildSpawnPayload(item, count, x, y, key, vx, vy, delay, drag, dim, dur)
+-- 附魔数据规范值：包串/表 -> 数字等级表（掉落生成与载荷解析共用，非法归 nil）
+function __MCF_SCOPE.EnchOf(ench)
+    if ench == nil then return nil end
+    if type(ench) == "string" then
+        if ench == "" then return nil end
+        if type(MCF_ENCH) == "table" and type(MCF_ENCH.Unpack) == "function" then
+            return MCF_ENCH.Unpack(ench)
+        end
+        return nil
+    end
+    if type(ench) ~= "table" or next(ench) == nil then return nil end
+    if type(MCF_ENCH) == "table" and type(MCF_ENCH.Clone) == "function" then
+        return MCF_ENCH.Clone(ench)
+    end
+    return ench
+end
+-- 生成正文：item|count|x|y|key|vx|vy|dim|delay|drag[|dur[|ench]]。
+-- 附魔为包串（MCF_ENCH.Pack），排在耐久段之后；没耐久写 0 占位。
+function __MCF_SCOPE.BuildSpawnPayload(item, count, x, y, key, vx, vy, delay, drag, dim, dur, ench)
     local number = __MCF_SCOPE.SpawnNum -- 定点格式化
     local body = table.concat({ item, count, number(x, 2), number(y, 2), key or "",
         number(vx, 1), number(vy, 1), math.floor(tonumber(dim) or 0),
         number(delay, 2, true), number(drag, 3, true) }, "|")
     local d = tonumber(dur)
-    if d and d > 0 then return body .. "|" .. math.floor(d) end
+    if d and d > 0 then body = body .. "|" .. math.floor(d) end
+    local pack = (type(MCF_ENCH) == "table" and type(MCF_ENCH.Pack) == "function")
+        and MCF_ENCH.Pack(ench) or nil
+    if pack ~= nil then
+        if not (d and d > 0) then body = body .. "|0" end
+        body = body .. "|" .. pack
+    end
     return body
 end
--- 生成载荷保留维度、延迟与耐久；长载荷分片，短载荷沿用单包。
+-- 生成载荷保留维度、延迟、耐久与附魔；长载荷分片，短载荷沿用单包。
 local dropPartBytes, dropMaxParts = 56, 8 -- 掉落分片预算
 local dropRx, dropRxCount, dropRxWorld = {}, 0, nil -- 仅本机收片状态
 local dropRxFrame = 0 -- 回放定位检测
 -- 排队前预检全部载荷，避免只发送半条记录。
-function __MCF_SCOPE.QueueSpawnBroadcast(item, count, x, y, key, vx, vy, delay, drag, what, dim, dur)
-    local body = __MCF_SCOPE.BuildSpawnPayload(item, count, x, y, key, vx, vy, delay, drag, dim, dur) -- 完整生成记录
+function __MCF_SCOPE.QueueSpawnBroadcast(item, count, x, y, key, vx, vy, delay, drag, what, dim, dur, ench)
+    local body = __MCF_SCOPE.BuildSpawnPayload(item, count, x, y, key, vx, vy, delay, drag, dim, dur, ench) -- 完整生成记录
     local target = MCF_Target("_mcf_items") -- 同主包广播接收入口
     local frame, world = tonumber(data.mcfFrame) or 0, Grid.Api.WorldSerial()
     local short = world .. "|" .. frame .. "|" .. Grid.Api.SyncHash(body) .. "|" .. body
@@ -410,7 +436,7 @@ function __MCF_SCOPE.Items.FlushOutbox()
     return n
 end
 -- 本机来源只发送意图，收到共同事件后生成。
-function MCFItems.SpawnBroadcast(item, count, x, y, key, vx, vy, pickupDelay, drag, dim, dur)
+function MCFItems.SpawnBroadcast(item, count, x, y, key, vx, vy, pickupDelay, drag, dim, dur, ench)
     local state = data and data.mcfItems or {} -- 只读共同掉落索引
     if not __MCF_SCOPE.Items.CanSpawn(item, tonumber(x), tonumber(y), key, state) then return false, nil end
     dim = tonumber(dim) or __MCF_SCOPE.CurrentViewDim()
@@ -422,17 +448,17 @@ function MCFItems.SpawnBroadcast(item, count, x, y, key, vx, vy, pickupDelay, dr
     drag = drag and tonumber(quant(drag, 3, true)) or nil
     if type(SendScriptEvent) == "function" then
         if not key or key == "" then return false end
-        return __MCF_SCOPE.QueueSpawnBroadcast(item, count, x, y, key, vx, vy, pickupDelay, drag, "spawn", dim, dur)
+        return __MCF_SCOPE.QueueSpawnBroadcast(item, count, x, y, key, vx, vy, pickupDelay, drag, "spawn", dim, dur, ench)
     end
-    return __MCF_SCOPE.Items.Spawn(item, count, x, y, key, vx, vy, pickupDelay, drag, dim, dur)
+    return __MCF_SCOPE.Items.Spawn(item, count, x, y, key, vx, vy, pickupDelay, drag, dim, dur, ench)
 end
 -- 跨脚本本机入口仅排队，由主包物理帧发送。
 function mcf_items_spawn_later(item, count, x, y, key, dim, dur)
     return MCFItems.SpawnBroadcast(item, count, x, y, key, 0, 0, 0.5, 0.8, dim, dur) == true
 end
 -- 玩家与外部脚本使用的生成入口。
-function mcf_items_drop_from_player(item, count, x, y, key, vx, vy, pickupDelay, drag, dim, dur)
-    return MCFItems.SpawnBroadcast(item, count, x, y, key, vx, vy, pickupDelay, drag, dim, dur) == true
+function mcf_items_drop_from_player(item, count, x, y, key, vx, vy, pickupDelay, drag, dim, dur, ench)
+    return MCFItems.SpawnBroadcast(item, count, x, y, key, vx, vy, pickupDelay, drag, dim, dur, ench) == true
 end
 -- 单个物品掉落接口。
 function mcf_items_drop(item, x, y, key, vx, vy)
@@ -455,8 +481,11 @@ function __MCF_SCOPE.SpawnFromPayload(params, via)
     if type(params) ~= "string" then return false end
     local parts = SplitPayload(params)
     local total = #parts
-    local item, count, x, y, key, vx, vy, dim, delay, drag, dur
-    if total == 11 then
+    local item, count, x, y, key, vx, vy, dim, delay, drag, dur, ench
+    if total == 12 then
+        item, count, x, y, key, vx, vy = parts[1], parts[2], parts[3], parts[4], parts[5], parts[6], parts[7]
+        dim, delay, drag, dur, ench = parts[8], parts[9], parts[10], parts[11], parts[12]
+    elseif total == 11 then
         item, count, x, y, key, vx, vy = parts[1], parts[2], parts[3], parts[4], parts[5], parts[6], parts[7]
         dim, delay, drag, dur = parts[8], parts[9], parts[10], parts[11]
     elseif total == 10 then
@@ -478,7 +507,7 @@ function __MCF_SCOPE.SpawnFromPayload(params, via)
     end
     local ok, it = __MCF_SCOPE.Items.Spawn(item, tonumber(count), tonumber(x), tonumber(y),
         key ~= "" and key or nil, tonumber(vx), tonumber(vy),
-        tonumber(delay), tonumber(drag), tonumber(dim), tonumber(dur))
+        tonumber(delay), tonumber(drag), tonumber(dim), tonumber(dur), ench)
 -- 现在 log 里直接看得到 "recv spawn via=... key=..." 这些行。
     __MCF_SCOPE.Items.recvCount = (__MCF_SCOPE.Items.recvCount or 0) + 1
     if __MCF_SCOPE.Items.recvCount <= 30 or __MCF_SCOPE.Items.recvCount % 25 == 0 then
@@ -645,7 +674,7 @@ function mcf_items_spawn_batch(events)  -- 旧批量接口仅排队 共同事件
             if type(item) == "string" and item:match("^[%w_]+$") and x and y and x == x and y == y and amount > 0 and amount < 65536 then
                 -- 与常规生成共用带校验值的信封。
                 if __MCF_SCOPE.QueueSpawnBroadcast(item, math.floor(amount), x, y, key,
-                    event.vx, event.vy, event.pickupDelay, event.drag, "batch", dim, event.dur) then
+                    event.vx, event.vy, event.pickupDelay, event.drag, "batch", dim, event.dur, event.ench) then
                     count = count + 1
                 end
             end
@@ -673,7 +702,7 @@ function mcf_items_resync_broadcast()  -- 房主重发全部在场掉落物
                 pickupDelay = it.pickupDelay or "", drag = it.drag or "",
 -- 重发必须带维度：中途加入的端只拿到这一份广播，缺了 dim 会把下界的
 -- 掉落物当成主世界的掉落在自己视口里画出来（且位置全靠基岩盖附近）。
-                dim = __MCF_SCOPE.ItemDimOf(it), dur = it.dur,
+                dim = __MCF_SCOPE.ItemDimOf(it), dur = it.dur, ench = it.ench,
             }
         end
     end
@@ -850,6 +879,21 @@ function mcf_items_list()
     return __MCF_SCOPE.Items.ItemList()
 end
 mcf_drops_items = mcf_items_list
+-- 物品表版本号：外部模组（附魔拓展 / 维度拓展）在**运行期**才注册物品，
+-- 而 JEI 在 Load 阶段只取一次 mcf_items_list。没有版本号时后注册的东西
+-- 永远进不了图鉴（表现：JEI 里一本附魔书都没有）。
+-- 每次有新物品落进 itemOrder 就把版本号 +1，JEI 比对到变化就重取。
+function __MCF_SCOPE.Items.BumpRevision()
+    local cfg = __MCF_SCOPE.Config
+    if type(cfg) ~= "table" then return 0 end
+    cfg.itemRevision = (tonumber(cfg.itemRevision) or 0) + 1
+    return cfg.itemRevision
+end
+function mcf_items_revision()
+    local cfg = __MCF_SCOPE.Config
+    if type(cfg) ~= "table" then return 0 end
+    return math.floor(tonumber(cfg.itemRevision) or 0)
+end
 -- 单个物品定义；未知物品返回默认定义（不会返回 nil）
 function mcf_items_define(item)
     if type(item) ~= "string" or item == "" then return nil end
@@ -867,6 +911,21 @@ function mcf_items_define(item)
         if type(en.description) == "string" and en.description ~= "" then
             copy.description = en.description
         end
+        def = copy
+    end
+-- 语言表里没有这条物品（外部模组注册的方块 / 附魔书都不在表里）时，
+-- 退到定义自带的外语简介 —— 与 LabelFor 对 labelEn / labelRu 的处理同一套口径。
+-- 漏了这一段，英文 / 俄语模式下这几件东西的提示框就只剩标题。
+    local mode = __MCF_SCOPE.ItemLang()
+    if mode == "en" and type(def.descriptionEn) == "string" and def.descriptionEn ~= "" then
+        local copy = {}
+        for key, value in pairs(def) do copy[key] = value end
+        copy.description = def.descriptionEn
+        def = copy
+    elseif mode == "ru" and type(def.descriptionRu) == "string" and def.descriptionRu ~= "" then
+        local copy = {}
+        for key, value in pairs(def) do copy[key] = value end
+        copy.description = def.descriptionRu
         def = copy
     end
 -- 模式化名称 / 简介：与 ItemList / LabelFor 同一套规则（见 01_definitions.lua 的

@@ -1,0 +1,44 @@
+# ============================================================
+#  白名单式 .gitignore
+#  本目录是 Forts 的 data/mods 整包目录，里面混着大量第三方模组、
+#  工具目录和备份压缩包。这里只跟踪 MCF 系列模组，其余全部忽略。
+# ============================================================
+
+# 第一步：忽略根目录下的一切（文件与文件夹）
+/*
+
+# 第二步：把 MCF 系列模组目录重新纳入跟踪
+!/.gitignore
+!/.gitattributes
+!/LICENSE
+!/README.md
+!/_MCF/
+!/_MCF_end/
+!/_MCF_enchant/
+!/_MCF_lock_bedwars/
+!/_MCF_nether/
+!/_MCF_world/
+
+# 第三步：即使位于 MCF 模组目录内，也忽略以下内容
+# 备份 / 打包产物
+*.zip
+*.7z
+*.rar
+*.tar.gz
+
+# 编辑器与 IDE 配置
+.vscode/
+.idea/
+.zcode/
+*.code-workspace
+
+# 编译 / 导出中间产物
+*.luac
+luac.out
+__pycache__/
+*.pyc
+
+# 系统垃圾文件
+Thumbs.db
+desktop.ini
+.DS_Store

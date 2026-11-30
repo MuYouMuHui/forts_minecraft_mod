@@ -231,6 +231,15 @@ function ST.SeedChestAt(col, row, slots)
             local index = math.floor(tonumber(entry.slot or entry[1]) or 0)
             local item = entry.item or entry[2]
             local count = math.floor(tonumber(entry.count or entry[3]) or 0)
+-- 堆叠上限收敛：超出单格上限的数量一旦落进共同表，
+-- 玩家取物时容器事务校验会整笔拒绝（界面表现为"本次操作已回滚"）。
+            if type(item) == "string" and item ~= "" and count > 0 then
+                local cap = tonumber(B.MaxStackOf(item))
+                if cap ~= nil and cap >= 1 then
+                    cap = math.floor(cap)
+                    if count > cap then count = cap end
+                end
+            end
             if index >= 1 and index <= CHEST_SLOTS
                 and type(item) == "string" and item ~= "" and count > 0 then
                 chest.slots[index] = { item = item, count = count }

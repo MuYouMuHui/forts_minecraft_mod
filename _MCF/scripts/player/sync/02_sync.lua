@@ -251,8 +251,8 @@ function N.Install()
 -- mcf_items_drop_from_player 保留物品模块文档口径 (…, pickupDelay, drag, dim, dur)：
 -- 不能直接 = N.QueueDrop —— 11 参与 10 参错一位，dim 会落进 dur 位（下界掉落
 -- 会变成"耐久=1"的残品），真实耐久反而被丢掉。这里显式重排后再进事务。
-    mcf_items_drop_from_player = function(item, count, x, y, key, vx, vy, pickupDelay, drag, dim, dur)
-        return N.QueueDrop(item, count, x, y, key, vx, vy, pickupDelay, dur, drag)
+    mcf_items_drop_from_player = function(item, count, x, y, key, vx, vy, pickupDelay, drag, dim, dur, ench)
+        return N.QueueDrop(item, count, x, y, key, vx, vy, pickupDelay, dur, drag, ench)
     end
     local oldStep = P.Vitals.Step  -- 原始生命物理帧推进函数
     P.Vitals.Step = function(frame) return N.SharedCall(oldStep, frame) end  -- 保证生命计时只读取共同状态
@@ -373,9 +373,10 @@ function mcf_player_local_id()  -- 向本地 UI 返回被操控人物的稳定�
     return actor and actor.playerId or nil
 end
 -- 已在共同帧内执行的生成不再回播。
-function mcf_items_spawn_shared(item, count, x, y, key, vx, vy, delay, drag, dim, dur)
+-- ench：附魔包串（可选）—— 容器 / 设备掉出的带词条物品靠它保留附魔。
+function mcf_items_spawn_shared(item, count, x, y, key, vx, vy, delay, drag, dim, dur, ench)
     local world = tonumber(dim) or 0 -- 跨脚本功能站默认位于主世界
-    return MCFItems.Spawn(item, count, x, y, key, vx, vy, delay, drag, world, dur)
+    return MCFItems.Spawn(item, count, x, y, key, vx, vy, delay, drag, world, dur, ench)
 end
 local oldShowInventory = P.UI.Show  -- 原有背包显示入口
 P.UI.Show = function(actor, show)  -- 打开背包时恢复共同手持堆叠 重连不会把它覆盖为空

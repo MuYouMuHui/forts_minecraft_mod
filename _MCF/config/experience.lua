@@ -71,4 +71,41 @@ Grid.ExpConfig = {
 -- 图标在 z=2）。所以 条底 < 条填充 < 等级数字 必须逐级加 1 ——
         z = -90,
     },
+-- 矿物经验：破坏这些方块时按种子随机掉经验球（数量 = [min,max] 点，原版口径）。
+-- 铁 / 金 / 铜挖取不给经验（原版也是冶炼才给）；经验球 = xp_ 前缀掉落。
+    OreXP = {
+        coal_ore = { 0, 2 }, deepslate_coal_ore = { 0, 2 },
+        diamond_ore = { 3, 7 }, deepslate_diamond_ore = { 3, 7 },
+        emerald_ore = { 3, 7 }, deepslate_emerald_ore = { 3, 7 },
+        lapis_ore = { 2, 5 }, deepslate_lapis_ore = { 2, 5 },
+        redstone_ore = { 1, 5 }, deepslate_redstone_ore = { 1, 5 },
+        nether_quartz_ore = { 2, 5 },
+        nether_gold_ore = { 0, 1 },
+    },
+-- 生存 / 饥饿经验条开关：等级由《我的世界》公式从 data.mcfXP 推导（下方函数）。
+-- 床战局保持"等级直加 / 商店货币 mcfLevel"口径，两者互不影响。
+    SurvivalBar = true,
 }
+
+-- 《我的世界》经验公式：升级所需点数（0-15 级 2L+7；16-30 级 5L²-51L+161；
+-- 31 级起 9L²-158L+222）。LevelFromTotal / TotalForLevel 互为正反算，纯函数无状态。
+local function ExpStepCost(level)
+    if level < 15 then return 2 * level + 7 end
+    if level < 30 then return 5 * level * level - 51 * level + 161 end
+    return 9 * level * level - 158 * level + 222
+end
+function Grid.ExpLevelFromTotal(total)
+    local pool = math.max(0, math.floor(tonumber(total) or 0))
+    local level, rest = 0, pool
+    while rest >= ExpStepCost(level) and level < 1000 do
+        rest = rest - ExpStepCost(level)
+        level = level + 1
+    end
+    return level, rest
+end
+function Grid.ExpTotalForLevel(level)
+    local target = math.max(0, math.floor(tonumber(level) or 0))
+    local total = 0
+    for step = 0, target - 1 do total = total + ExpStepCost(step) end
+    return total
+end

@@ -1356,10 +1356,12 @@ function V.CrossbowStep(actor, frame)
 --   物品事务：扣了箭却换不上物品（格子又被换掉的极端情况）时事务里
 --   两笔一起被旧值校验拦下，绝不会出现"扣了箭还是空弦"或"没扣箭白上膛"。
 --   耐久跟着弩走：读当前耐久原样搬进已装填态（上膛本身不损耗，发射才扣）。
+--   附魔同样原样搬运（SetSlot 换物品会清附魔，必须显式带上）。
         local heldEntry = (type(MCFPlayers.Slot) == "function")
             and MCF_Invoke(MCFPlayers.Slot, actor, slot) or nil
         local heldDur = (type(heldEntry) == "table") and heldEntry.dur or nil
-        local swapped = MCF_Invoke(MCFPlayers.SetSlot, actor, slot, "crossbow_loaded", 1, heldDur)
+        local heldEnch = (type(heldEntry) == "table") and heldEntry.ench or nil
+        local swapped = MCF_Invoke(MCFPlayers.SetSlot, actor, slot, "crossbow_loaded", 1, heldDur, heldEnch)
         if swapped ~= true and cfg.ConsumeArrows ~= false then
             if type(LogToFile) == "function" then
                 MCF_Invoke(LogToFile, string.format(
@@ -1454,11 +1456,12 @@ function V.CrossbowFire(actor, frame)
 -- ★ 发射后把这格换回空弦弩（物品即状态，换回 "crossbow" = 卸膛）。
 --   SetSlot 先落本机预测、随物品事务落到共同记录 —— "箭已经飞出去、
 --   格子里还是已装填"的那一小段不存在：同一事务里状态原子翻转。
---   耐久原样搬运并扣 1（原版口径：弩每射一次扣 1 耐久）。
+--   耐久原样搬运并扣 1（原版口径：弩每射一次扣 1 耐久）；附魔同样原样搬运。
     local firedEntry = (type(MCFPlayers.Slot) == "function")
         and MCF_Invoke(MCFPlayers.Slot, actor, slot) or nil
     local firedDur = (type(firedEntry) == "table") and firedEntry.dur or nil
-    MCF_Invoke(MCFPlayers.SetSlot, actor, slot, "crossbow", 1, firedDur)
+    local firedEnch = (type(firedEntry) == "table") and firedEntry.ench or nil
+    MCF_Invoke(MCFPlayers.SetSlot, actor, slot, "crossbow", 1, firedDur, firedEnch)
     if type(MCFPlayers.DamageSlotDur) == "function" then
         MCF_Invoke(MCFPlayers.DamageSlotDur, actor, slot, 1)
     end

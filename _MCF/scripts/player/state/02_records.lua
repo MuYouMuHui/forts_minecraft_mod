@@ -652,9 +652,27 @@ function __MCF_SCOPE.P.Slot(actorOrId, index)
     return rec.slots[slot]
 end
 -- 写单格（UI 本地操作 + 远端同步事件共用）。
+-- 附魔数据规范值：包串 / 表 -> 数字等级表；空与非法输入归一成 nil
+local function EnchValue(ench)
+    if ench == nil then return nil end
+    if type(ench) == "string" then
+        if ench == "" then return nil end
+        if type(MCF_ENCH) == "table" and type(MCF_ENCH.Unpack) == "function" then
+            return MCF_ENCH.Unpack(ench)
+        end
+        return nil
+    end
+    if type(ench) ~= "table" or next(ench) == nil then return nil end
+    if type(MCF_ENCH) == "table" and type(MCF_ENCH.Clone) == "function" then
+        return MCF_ENCH.Clone(ench)
+    end
+    return ench
+end
 -- dur 可选：写带耐久的物品时把当前耐久一起带上（弩装填换 id 等整格重写
 -- 路径必须显式搬运，不传 = 满耐久，由惰性初始化兜底）。
-function __MCF_SCOPE.P.SetSlot(actorOrId, index, item, count, dur)
+-- ench 可选：附魔数据（数字等级表或包串）。调用方没带且物品没换时保留旧附魔，
+-- 整格换物品 / 清空才清掉，防止通用的整格重写路径把附魔洗掉。
+function __MCF_SCOPE.P.SetSlot(actorOrId, index, item, count, dur, ench)
     local slot = tonumber(index)
     if slot == nil then return false end
     slot = math.floor(slot)
@@ -666,6 +684,7 @@ function __MCF_SCOPE.P.SetSlot(actorOrId, index, item, count, dur)
         rec = __MCF_SCOPE.EnsureRecord(id)
     end
     if rec == nil then return false end
+    local prev = rec.slots[slot]  -- 重建前先留旧条目：同物品重写要沿用旧附魔
     if type(item) ~= "string" or item == "" or (tonumber(count) or 0) <= 0 then
         rec.slots[slot] = nil
     else
@@ -686,6 +705,14 @@ function __MCF_SCOPE.P.SetSlot(actorOrId, index, item, count, dur)
                 if d > maxDur then d = maxDur end
                 rec.slots[slot].dur = d
             end
+        end
+-- 附魔：显式携带优先；同一件物品且调用方没带时沿用旧值
+        local keep = EnchValue(ench)
+        if keep ~= nil then
+            rec.slots[slot].ench = keep
+        elseif ench == nil and type(prev) == "table" and prev.item == item
+            and type(prev.ench) == "table" then
+            rec.slots[slot].ench = prev.ench
         end
     end
     __MCF_SCOPE.SyncAggregate(rec)
@@ -720,6 +747,19 @@ function __MCF_SCOPE.P.SetSlotDur(actorOrId, index, dur)
     if maxDur <= 0 then return false end
     local d = math.floor(tonumber(dur) or 0)
     entry.dur = d
+    return true
+end
+-- 写单格附魔（只改字段不重建格）：ench 为数字等级表或包串，nil 清空。
+-- 拾取带附魔掉落 / 铁砧写结果用；随物品事务同步到各端。
+function __MCF_SCOPE.P.SetSlotEnch(actorOrId, index, ench)
+    local entry = __MCF_SCOPE.P.Slot(actorOrId, index)
+    if type(entry) ~= "table" then return false end
+    local e = EnchValue(ench)
+    if e == nil then
+        entry.ench = nil
+        return true
+    end
+    entry.ench = e
     return true
 end
 -- 扣一件背包槽物品的耐久（本机预测写 / 共同事件都可用，随物品事务同步到各端）：

@@ -580,10 +580,285 @@ function LOG.WriteKey(prefix, text)
     LOG.forceScreen = prev
     return ok
 end
--- 写一条日志
--- prefix 模块前缀（"[MCF.Grid] " 这种纯 ASCII，可为空）
--- text 原始英文消息（纯 ASCII；非 ASCII 会被替换成 ?）
--- toFile true = 写文件（LogToFile / LogToFileW），否则写控制台
+-- 英文整行 -> 中文宽串：映射不到或当前不是中文时返回 nil
+local function MatchWideLine(full)
+    if LOG.chinese ~= true then return nil end
+    if type(full) ~= "string" or full == "" then return nil end
+    local wide, matched, matchedIndex = MatchWide(full)
+    if wide == nil then return nil end
+    local detail = string.sub(full, matched + 1)
+    if detail ~= "" and string.sub(detail, 1, 1) ~= " " then detail = " " .. detail end
+    if CN_NO_TAG[matchedIndex] == true then wide = PrependTag(full, wide) end
+    return AppendDetail(wide, detail)
+end
+-- 帧号标签：日志最前面的物理帧，用于按时间溯源
+local function FrameTag(frame)
+    local n = tonumber(frame) or 0
+    return "[f=" .. tostring(math.floor(n)) .. "] "
+end
+LOG.FrameTag = FrameTag
+-- 窄 ASCII -> 引擎宽串：宽接口缺失时返回 nil（调用方按无前缀降级）
+local function ToWideText(text)
+    if ToWide == nil then return nil end
+    local ok, wide = MCF_Invoke(ToWide, text)
+    if ok and wide ~= nil then return wide end
+    return nil
+end
+-- 宽串前缀安全拼接：窄串与宽串不能直接相连，失败就退回右值
+local function JoinWide(left, right)
+    if left == nil then return right end
+    if right == nil then return left end
+    local ok, joined = MCF_Invoke(function() return left .. right end)
+    if ok and joined ~= nil then return joined end
+    return right
+end
+-- 给宽串行补帧号：拿不到宽串转换接口时原样返回
+local function TagWide(wide, mark)
+    local headWide = ToWideText(mark)
+    if headWide == nil then return wide end
+    return JoinWide(headWide, wide)
+end
+-- 宽串整段拼接：分隔符也必须是宽串，拼不出来返回 nil 交给窄出口
+local function ConcatWide(parts)
+    local count = #parts
+    if count == 0 then return nil end
+    if count == 1 then return parts[1] end
+    local sep = ToWideText("\n")
+    if sep == nil then return nil end
+-- 先试一次 table.concat：宽串走不通时逐段拼，任何一段失败就整批交给窄出口
+    local okConcat, merged = MCF_Invoke(table.concat, parts, sep)
+    if okConcat and merged ~= nil then return merged end
+    local acc = parts[1]
+    local i
+    for i = 2, count do
+        local piece = parts[i]
+        local okJoin, joined = MCF_Invoke(function() return acc .. sep .. piece end)
+        if not okJoin or joined == nil then return nil end
+        acc = joined
+    end
+    return acc
+end
+-- 登记当前物理帧（由各模组的 Update 每帧调用）
+function LOG.SetFrame(frame)
+    local n = tonumber(frame)
+    if n == nil or n ~= n then return LOG.frame or 0 end
+    LOG.frame = math.floor(n)
+    return LOG.frame
+end
+-- 取当前物理帧：显式登记 > 框架 lastFrame > 共同帧号，都拿不到返回 0
+function LOG.GetFrame()
+    local n = tonumber(LOG.frame)
+    if n ~= nil and n == n then return math.floor(n) end
+    local last = nil
+    if type(MCF) == "table" then last = tonumber(MCF.lastFrame) end
+    if last ~= nil and last == last then return math.floor(last) end
+    local shared = nil
+    if type(data) == "table" then shared = tonumber(data.mcfFrame) end
+    if shared ~= nil and shared == shared then return math.floor(shared) end
+    return 0
+end
+-- 缓存参数：容量 50 条 / 周期 200 物理帧（8 秒），Grid.config 可覆盖
+local function CacheNumber(key, fallback, lo, hi)
+    local cfg = nil
+    if type(Grid) == "table" then cfg = Grid.config end
+    local n = nil
+    if type(cfg) == "table" then n = tonumber(cfg[key]) end
+    if n == nil or n ~= n then n = fallback end
+    n = math.floor(n)
+    if lo ~= nil and n < lo then n = lo end
+    if hi ~= nil and n > hi then n = hi end
+    return n
+end
+LOG.cacheSize = CacheNumber("LogCacheSize", 50, 8, 400)  -- 主表容量
+LOG.cacheFrames = CacheNumber("LogCacheFrames", 200, 25, 5000)  -- 周期输出间隔
+-- 本文件会被同一环境 dofile 多次：缓存表与计数必须沿用旧值，否则未输出的日志会丢
+LOG.cacheMain = LOG.cacheMain or {}  -- 主表：常规写入目标
+LOG.cacheBackup = LOG.cacheBackup or {}  -- 备表：主表拼接期间临时接收
+LOG.cacheFlushing = false  -- 拼接中标记，true 时新日志全部路由到备表
+LOG.cacheLastFrame = LOG.cacheLastFrame or 0  -- 上次周期输出的物理帧（0 = 从开局起算）
+LOG.cacheFlushes = LOG.cacheFlushes or 0  -- 已输出批次数
+LOG.cachePulled = LOG.cachePulled or 0  -- 上次收尾从备表回灌的条数
+-- 刷新多人判定：缓存只在多人游戏启用
+function LOG.RefreshMode()
+    LOG.multiplayer = false
+    if type(GetGameMode) == "function" then
+        local ok, mode = MCF_Invoke(GetGameMode)
+        LOG.multiplayer = (ok == true and mode == "Multiplayer")
+    end
+    return LOG.multiplayer
+end
+-- 本次写入是否进缓存表（配置关闭 / 非多人模式 / 开局前 / 出口全缺时为 false）
+function LOG.CacheOn()
+    local cfg = nil
+    if type(Grid) == "table" then cfg = Grid.config end
+    local enabled = true  -- 配置开关
+    if type(cfg) == "table" and cfg.LogCacheMultiplayer == false then enabled = false end
+-- 四个出口一个都没有：缓存只会把行囤在表里丢掉，直接放行给上层处理
+    if EngineLog == nil and EngineLogFile == nil
+        and EngineLogW == nil and EngineLogFileW == nil then return false end
+-- 物理帧还没登记（载入期 / 菜单）：启动诊断按原顺序立即写出，不排队
+    if LOG.frame == nil then return false end
+    if LOG.multiplayer == nil then LOG.RefreshMode() end
+    local caching = enabled and (LOG.multiplayer == true)  -- 本次是否走缓存
+-- 退出多人 / 关掉缓存时，先把积压的旧日志吐出去，不留在表里过局
+    if caching ~= true and #LOG.cacheMain > 0 then LOG.CacheFlush() end
+    return caching
+end
+-- 一整批的一次性输出：同一出口的全部行拼成一段，一次引擎调用写完
+local function EmitBatch(wideParts, asciiParts, toFile, useWide)
+    local wideSink = nil
+    if useWide == true then
+        wideSink = EngineLogW
+        if toFile == true then wideSink = EngineLogFileW end
+    end
+    if wideSink ~= nil and #wideParts > 0 then
+-- 整段宽串只拼一次：片段之间必须是宽串分隔符，不能与窄串直接相连
+-- 出口返回失败就落回窄出口，不在这里猜宽串类型
+        local widePayload = ConcatWide(wideParts)
+        if widePayload ~= nil then
+            local okW, retW = MCF_Invoke(wideSink, widePayload)
+            if okW and retW ~= false then return true end
+        end
+    end
+    if #asciiParts == 0 then return false end
+    local payload = table.concat(asciiParts, "\n")
+    local sink = EngineLog
+    if toFile == true then sink = EngineLogFile end
+-- 只有"宽文件出口"的环境：ASCII 逐字节补 0 就是合法宽串
+    if sink == nil then
+        if toFile == true and EngineLogFileW ~= nil then
+            local okF, retF = MCF_Invoke(EngineLogFileW, AsciiToWide(payload))
+            return okF and retF ~= false
+        end
+        return false
+    end
+    local ok, ret = MCF_Invoke(sink, payload)
+    return ok and ret ~= false
+end
+-- 入缓存：text 为窄串整行，wide 为已本地化宽串，两者至少给一个
+function LOG.CachePush(text, wide, toFile)
+    local target = LOG.cacheMain
+    if LOG.cacheFlushing == true then target = LOG.cacheBackup end
+    target[#target + 1] = {
+        text = text,  -- 窄串整行
+        wide = wide,  -- 宽串整行
+        file = (toFile == true),  -- 是否走文件出口
+        frame = LOG.GetFrame(),  -- 写入时物理帧，输出时拼作前缀
+    }
+    if #LOG.cacheMain >= LOG.cacheSize then LOG.CacheFlush() end
+    return true
+end
+-- 整批拼接输出：期间新日志进备表，收尾再把备表全量回灌主表
+function LOG.CacheFlush()
+    if LOG.cacheFlushing == true then return false end
+    local batch = LOG.cacheMain
+    local count = #batch
+    if count == 0 then return false end
+    LOG.cacheFlushing = true
+    LOG.cacheMain = {}
+    local useWide = (LOG.chinese == true) and (EngineLogW ~= nil)
+    local consoleWide, consoleAscii = {}, {}
+    local fileWide, fileAscii = {}, {}
+    local i
+    for i = 1, count do
+        local item = batch[i]
+        batch[i] = nil
+        local mark = FrameTag(item.frame)
+        local wide = item.wide
+        if wide == nil and type(item.text) == "string" then wide = MatchWideLine(item.text) end
+        local ascii = item.text
+        if ascii == nil and wide ~= nil then ascii = WideToAscii(wide) end
+        if ascii == "" then ascii = nil end
+        local lineAscii = nil
+        if ascii ~= nil then lineAscii = mark .. ascii end
+        local lineWide = nil
+        if useWide == true then
+            if wide ~= nil then
+                lineWide = TagWide(wide, mark)
+            elseif lineAscii ~= nil then
+                lineWide = AsciiToWide(lineAscii)
+            end
+        end
+        if item.file == true then
+            if lineWide ~= nil then fileWide[#fileWide + 1] = lineWide end
+            if lineAscii ~= nil then fileAscii[#fileAscii + 1] = lineAscii end
+        else
+            if lineWide ~= nil then consoleWide[#consoleWide + 1] = lineWide end
+            if lineAscii ~= nil then consoleAscii[#consoleAscii + 1] = lineAscii end
+        end
+    end
+    EmitBatch(consoleWide, consoleAscii, false, useWide)
+    EmitBatch(fileWide, fileAscii, true, useWide)
+    local backup = LOG.cacheBackup
+    LOG.cacheFlushing = false
+    local moved = #backup
+    if moved > 0 then
+        local main = LOG.cacheMain
+        for i = 1, moved do
+            main[#main + 1] = backup[i]
+            backup[i] = nil
+        end
+    end
+    LOG.cacheFlushes = (LOG.cacheFlushes or 0) + 1
+    LOG.cachePulled = moved
+    return true
+end
+-- 物理帧驱动：登记帧号、按需刷新多人判定、满周期整批输出
+function LOG.Tick(frame)
+    LOG.SetFrame(frame)
+-- 配置可能晚于本文件载入（世界组先载日志、后载 config），每帧重读一次容量与周期
+    LOG.cacheSize = CacheNumber("LogCacheSize", 50, 8, 400)
+    LOG.cacheFrames = CacheNumber("LogCacheFrames", 200, 25, 5000)
+    local now = LOG.GetFrame()
+    if LOG.multiplayer == nil or now % 25 == 0 then LOG.RefreshMode() end
+    local last = LOG.cacheLastFrame
+    if last == nil then
+        LOG.cacheLastFrame = now
+        return
+    end
+-- 重进 / 换局后帧号回退：旧局内容保留在本表里先吐出去，周期从当前帧重新起算
+    if now < last then
+        LOG.cacheLastFrame = now
+        LOG.CacheFlush()
+        return
+    end
+    if now - last >= LOG.cacheFrames then
+        LOG.cacheLastFrame = now
+        LOG.CacheFlush()
+    end
+end
+-- 单行出口：不启用缓存时（单机 / 配置关闭）的直接通道
+local function EmitLine(full, toFile, mark)
+    local tag = mark or ""
+    local wide = nil
+    if LOG.chinese and EngineLogW ~= nil
+        and not (toFile == true and EngineLogFileW == nil) then
+        wide = MatchWideLine(full)
+    end
+    if wide ~= nil then
+        local sink = EngineLogW
+        if toFile == true and EngineLogFileW ~= nil then sink = EngineLogFileW end
+        local lineWide = TagWide(wide, tag)
+        local okWide, retWide = MCF_Invoke(sink, lineWide)
+        if okWide and retWide ~= false then return true end
+    end
+    local lineAscii = tag .. full
+    local sink = EngineLog
+    if toFile == true then
+        sink = EngineLogFile
+-- 只有"宽文件出口"的环境：ASCII 逐字节补 0 就是合法宽串
+        if sink == nil and EngineLogFileW ~= nil then
+            local okFileW, retFileW = MCF_Invoke(EngineLogFileW, AsciiToWide(lineAscii))
+            if okFileW and retFileW ~= false then return true end
+            return false
+        end
+        if sink == nil then return false end
+    end
+    if sink == nil then return false end
+    local okNarrow, retNarrow = MCF_Invoke(sink, lineAscii)
+    return okNarrow and retNarrow ~= false
+end
+-- 写一条日志（窄串入口）：prefix 模块前缀，text 原始英文消息，toFile true = 写文件
 function LOG.Write(prefix, text, toFile)
 -- 补丁没装上（首次 dofile 时引擎 Log 还没就绪）就在这里补一次
     if LOG.patched ~= true and LOG.wantPatch == true then LOG.ApplyPatch() end
@@ -599,66 +874,41 @@ function LOG.Write(prefix, text, toFile)
         head = ""
     end
     local full = head .. text
--- 分级：默认只有白名单进控制台，其余转 LogToFile；没有文件出口时静默丢弃，
--- 绝不回落到控制台，否则分级等于没做。
+-- 分级：只有白名单（世界组：非 file 模式）进控制台，其余转 LogToFile；
+-- 没有文件出口时静默丢弃，绝不回落到控制台，否则分级等于没做。
     if toFile ~= true and LOG.forceScreen ~= true and not ScreenWanted(full) then
         if EngineLogFile == nil and EngineLogFileW == nil then return true end
         toFile = true
     end
--- 错误行必须上屏：保留行首 ASCII "Error:"（引擎只按行首标红），并另存一份到文件。
--- 走中文映射会把 "Error:" 洗成中文，红字随之消失，所以这里直接绕过映射。
-    if string.sub(text, 1, 6) == "Error:" then
+    local isError = (string.sub(text, 1, 6) == "Error:")
+-- 多人游戏：全部日志先进缓存表，满容量或到达周期帧数再整批输出
+    if LOG.CacheOn() then
+        if isError ~= true then
+            LOG.CachePush(full, nil, toFile)
+            return true
+        end
+-- 错误不排队：先吐掉已缓存的整批，再按错误通道直写（行首保留 Error: 标红）
+        LOG.CacheFlush()
+    end
+    local mark = FrameTag(LOG.GetFrame())
+-- 错误行必须上屏：保留行首 ASCII "Error:" 让引擎标红，帧号紧跟其后；文件出口另存一份
+    if isError then
         local shown = false
+        local rest = string.match(string.sub(text, 7), "^%s*(.*)$") or ""
+        local redLine = "Error: " .. mark .. rest
         if EngineLog ~= nil then
-            local okErr, retErr = MCF_Invoke(EngineLog, text)
+            local okErr, retErr = MCF_Invoke(EngineLog, redLine)
             shown = (okErr and retErr ~= false)
         end
-        if EngineLogFile ~= nil then MCF_Invoke(EngineLogFile, text) end
+        if EngineLogFile ~= nil then MCF_Invoke(EngineLogFile, mark .. text) end
         return shown
     end
--- 中文：优先走宽串，匹配不到中文文案时落回英文，保证这条日志不会丢
--- 只有宽文件出口缺失时跳过宽分支，交给下面的窄文件出口，否则会漏回控制台
-    if LOG.chinese and EngineLogW ~= nil
-        and not (toFile == true and EngineLogFileW == nil) then
-        local wide = nil
-        local matched = 0
-        local matchedIndex = nil
-        wide, matched, matchedIndex = MatchWide(full)
-        if wide ~= nil then
-            local detail = string.sub(full, matched + 1)
-            if detail ~= "" and string.sub(detail, 1, 1) ~= " " then
-                detail = " " .. detail
-            end
-            if CN_NO_TAG[matchedIndex] == true then wide = PrependTag(full, wide) end
-            wide = AppendDetail(wide, detail)
-            local sink = EngineLogW
-            if toFile == true and EngineLogFileW ~= nil then sink = EngineLogFileW end
-            local okWide, retWide = MCF_Invoke(sink, wide)
-            if okWide and retWide ~= false then return true end
-        end
-    end
--- 英文（以及中文匹配失败时的兜底）
-    local sink = EngineLog
-    if toFile == true then
-        sink = EngineLogFile
--- ★ 只有"宽文件出口"、没有"窄文件出口"的环境（部分版本/部分机器）：
---   ASCII 正文逐字节补 0 就是合法宽串，转过去写文件即可，
---   总比让整段输出（例如 Ctrl+P 的整份地图快照）静默消失强。
-        if sink == nil and EngineLogFileW ~= nil then
-            local okFileW, retFileW = MCF_Invoke(EngineLogFileW, AsciiToWide(full))
-            if okFileW and retFileW ~= false then return true end
-            return false
-        end
-        if sink == nil then return false end
-    end
-    if sink == nil then return false end
-    local okNarrow, retNarrow = MCF_Invoke(sink, full)
-    return okNarrow and retNarrow ~= false
+    return EmitLine(full, toFile, mark)
 end
 -- 强制输出英文（不受语言影响，给极少数必须保持英文的诊断用）
 function LOG.WriteEn(prefix, text)
     if EngineLog == nil then return false end
-    MCF_Invoke(EngineLog, (prefix or "") .. tostring(text))
+    MCF_Invoke(EngineLog, FrameTag(LOG.GetFrame()) .. (prefix or "") .. tostring(text))
     return true
 end
 -- 把本脚本环境里的 Log / LogToFile / LogForce 换成双语单行日志
@@ -720,15 +970,19 @@ function LOG.WriteWide(prefix, wide)
             if okJoin and joined ~= nil then wide = joined end
         end
     end
-    if EngineLogW ~= nil and IsWideValue(wide) then
-        local ok, ret = MCF_Invoke(EngineLogW, wide)
+-- 多人游戏：宽串同样先进缓存表，输出时再补帧号前缀
+    if LOG.CacheOn() then return LOG.CachePush(nil, wide, false) end
+    local mark = FrameTag(LOG.GetFrame())
+    local lineWide = TagWide(wide, mark)
+    if EngineLogW ~= nil and lineWide ~= nil then
+        local ok, ret = MCF_Invoke(EngineLogW, lineWide)
         if ok and ret ~= false then return true end
     end
     if EngineLog == nil then return false end
     local ascii = WideToAscii(wide)
 -- 宽串转不出 ASCII 时宁可不打，也不要在日志里刷一串只有前缀的空行
     if ascii == "" then return false end
-    local ok, ret = MCF_Invoke(EngineLog, (head or "") .. ascii)
+    local ok, ret = MCF_Invoke(EngineLog, mark .. ascii)
     return ok and ret ~= false
 end
 -- 自检：启动时打一行，日志里搜 "log selftest" 就能确认语言识别和文案表状态
@@ -751,7 +1005,7 @@ function LOG.Selftest()  -- 只打一次：本文件会被同一环境 dofile �
 -- 只落盘：它是每个环境一行的诊断，不该占玩家的控制台。
     local selftestSink = EngineLogFile or EngineLog
     if selftestSink == nil then return false end
-    MCF_Invoke(selftestSink, "MCF: log selftest lang=" .. tostring(LOG.current)
+    MCF_Invoke(selftestSink, FrameTag(LOG.GetFrame()) .. "MCF: log selftest lang=" .. tostring(LOG.current)
         .. " src=" .. tostring(LOG.source)
         .. " raw=" .. tostring(LOG.raw)
         .. " chinese=" .. tostring(LOG.chinese)

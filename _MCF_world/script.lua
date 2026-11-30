@@ -52,6 +52,9 @@ function Load(gameStart)
     Dispatch("Load", gameStart)
 end
 function Update(frame)
+    if type(MCFLog) == "table" and type(MCFLog.Tick) == "function" then
+        MCF_Invoke(MCFLog.Tick, frame)
+    end
     if type(frame) == "number" then
         MCF_TargetRewarm(frame)
     end
@@ -64,9 +67,15 @@ function OnDraw(timeDelta)
     Dispatch("OnDraw", timeDelta)
 end
 function OnRestart()
+    if type(MCFLog) == "table" and type(MCFLog.CacheFlush) == "function" then
+        MCF_Invoke(MCFLog.CacheFlush)
+    end
     Dispatch("OnRestart")
 end
 function Cleanup()
+    if type(MCFLog) == "table" and type(MCFLog.CacheFlush) == "function" then
+        MCF_Invoke(MCFLog.CacheFlush)
+    end
     Dispatch("Cleanup")
 end
 -- 控制台 / 聊天输入框正在收字时，所有快捷键都必须让路

@@ -178,6 +178,8 @@ local ITEM_SPRITES = {
     "bone", "rotten_flesh", "potato",
 -- 哭泣的黑曜石（下界 / 末地拓展注册方块，核心统一登记物品图标）
     "crying_obsidian",
+-- 经验球（矿物掉落实体，物品配置里 sprite 写的就是这个名字）
+    "experience_orb",
 }
 for i = 1, #ITEM_SPRITES do
     local itemName = ITEM_SPRITES[i]

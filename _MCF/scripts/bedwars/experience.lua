@@ -99,6 +99,26 @@ function E.Update(frame)
             end
         end
     end
+    -- 生存 / 饥饿：等级按 MC 公式从 mcfXP 推导，跨级时在人物位置播升级音效
+    local mode = nil
+    if type(Grid.Mode) == "table" and type(Grid.Mode.Current) == "function" then
+        local okMode, value = MCF_Invoke(Grid.Mode.Current)
+        if okMode and value ~= nil then mode = tostring(value) end
+    end
+    if (mode == "survival" or mode == "hunger") and type(data.mcfXP) == "table"
+        and type(Grid.ExpLevelFromTotal) == "function" then
+        E.seenSurvLevel = E.seenSurvLevel or {}
+        for pid, pool in pairs(data.mcfXP) do
+            local level = Grid.ExpLevelFromTotal(pool)
+            if E.seenSurvLevel[pid] ~= nil and level > E.seenSurvLevel[pid]
+                and type(Grid.Sound) == "table" and type(Grid.Sound.PlayerPos) == "function"
+                and type(Grid.Sound.World) == "function" then
+                local px, py = Grid.Sound.PlayerPos(pid)
+                MCF_Invoke(Grid.Sound.World, "levelUp", px, py, 0)
+            end
+            E.seenSurvLevel[pid] = level
+        end
+    end
 end
 -- 屏幕坐标系进出还原（和 player/vitalsbar.lua 的 WithScreen 同款）：
 -- 所有控件都必须按"屏幕空间"建，否则会被当成世界坐标画到地图上。
@@ -149,19 +169,40 @@ local function HotbarGeom()
     out.height = HOTBAR_ATLAS_H * out.scale
     return out
 end
--- 经验条该不该显示：必须是起床战争局，且村民表已经布好。
--- ★ 只判 data.mcfBWVillagers 是不够的：这张表会从上一局床战留到下一局，
--- 不判模式的话打生存对抗时经验条会一直挂在屏幕上。
-local function ShouldShow()
+-- 经验条该不该显示：床战局要求村民表已布好（这张表会从上一局留到下一局，
+-- 不判模式的话打生存对抗时经验条会一直挂着）；生存 / 饥饿局按 SurvivalBar 开关常开。
+function E.ShouldShow()
     if type(data) ~= "table" then return false end
-    if type(data.mcfBWVillagers) ~= "table" or #data.mcfBWVillagers == 0 then return false end
+    local mode = nil
     if type(Grid) == "table" and type(Grid.Mode) == "table"
         and type(Grid.Mode.Current) == "function" then
-        local ok, mode = MCF_Invoke(Grid.Mode.Current)
-        if ok and mode ~= nil then return tostring(mode) == "bedwars" end
+        local ok, value = MCF_Invoke(Grid.Mode.Current)
+        if ok and value ~= nil then mode = tostring(value) end
     end
-    return true
+    if mode == "bedwars" then
+        return type(data.mcfBWVillagers) == "table" and #data.mcfBWVillagers > 0
+    end
+    if mode == "survival" or mode == "hunger" then
+        local cfg = Cfg()
+        return cfg == nil or cfg.SurvivalBar ~= false
+    end
+    return false
 end
+-- 经验条占掉多高（像素）：条高 + 条底间隙 + 与状态行之间 2px 呼吸位。
+-- 状态条（生命 / 护甲 / 饱食度）必须整体上移这么多才不会压在经验条上，
+-- 所以这个数只在这里算一份 —— 所有模式共用，改配置不会两边各改一遍。
+-- 必须在"经验条真的会画"时才返回非 0：不画却上移会留出一块空洞。
+function E.Reserve()
+    local cfg = Cfg()
+    if type(cfg) ~= "table" or cfg.Enabled == false then return 0 end
+    if not E.ShouldShow() then return 0 end
+    local bar = (type(cfg.Bar) == "table") and cfg.Bar or {}
+-- 条高口径必须与 OnDraw 完全一致，否则状态条与经验条之间会差几个像素
+    local barH = math.max(4, tonumber(bar.height) or 12)
+    local gap = math.max(0, tonumber(bar.gapAboveHotbar) or 2)
+    return barH + gap + 2
+end
+local ShouldShow = E.ShouldShow
 -- 背包矿石自动兑换
 -- 需求：每 25 帧检查一次玩家背包，里面只要有铁 / 金 / 钻石 / 绿宝石就自动换成经验。
 -- 为什么不能只靠"掉落物 key 前缀"：商店 / 箱子 / 队友丢过来的矿石都不带 bw_ 前缀，
@@ -257,10 +298,20 @@ function E.OnDraw()
     local key = table.concat({ tostring(barW), tostring(barH), tostring(gapHotbar),
         tostring(gapText), tostring(g.bottomMargin), tostring(g.y) }, ":")
     if E.built and E.geomKey ~= key then E.Destroy() end
+    local mode = nil
+    if type(Grid.Mode) == "table" and type(Grid.Mode.Current) == "function" then
+        local okMode, value = MCF_Invoke(Grid.Mode.Current)
+        if okMode and value ~= nil then mode = tostring(value) end
+    end
     local pid = nil
     if type(Grid.BedWarsVillagers) == "table"
         and type(Grid.BedWarsVillagers.LocalPid) == "function" then
         pid = Grid.BedWarsVillagers.LocalPid()
+    end
+    if pid == nil and type(MCFActors) == "table"
+        and type(MCFActors.GetControlled) == "function" then
+        local actor = MCFActors.GetControlled()
+        pid = actor and actor.playerId or nil
     end
     local total, level = 0, 1
     if pid ~= nil then
@@ -268,6 +319,14 @@ function E.OnDraw()
             and data.mcfTotalXP[pid] or 0) or 0)
         level = math.floor(tonumber((type(data.mcfLevel) == "table")
             and data.mcfLevel[pid] or 1) or 1)
+    end
+    -- 生存 / 饥饿覆盖：等级 = MC 公式从 mcfXP 推导（床战保持原口径）
+    local survPool = nil
+    if mode ~= nil and mode ~= "bedwars" and pid ~= nil
+        and type(Grid.ExpLevelFromTotal) == "function" then
+        survPool = math.floor(tonumber((type(data.mcfXP) == "table")
+            and data.mcfXP[pid] or 0) or 0)
+        level = Grid.ExpLevelFromTotal(survPool)
     end
     local frac = 1
     if cfg.LevelGain ~= false then
@@ -282,6 +341,12 @@ function E.OnDraw()
         if hi > lo then
             frac = math.max(0, math.min(1, (total - lo) / (hi - lo)))
         end
+    end
+    -- 生存 / 饥饿：条 = 本级进度（覆盖床战口径的 frac）
+    if survPool ~= nil then
+        local lo = Grid.ExpTotalForLevel(level)
+        local hi = Grid.ExpTotalForLevel(level + 1)
+        frac = (hi > lo) and math.max(0, math.min(1, (survPool - lo) / (hi - lo))) or 1
     end
     -- 三条定位脚本（以屏幕为基准）：
     -- 条底边 = 快捷栏顶边 - gapHotbar；等级数字底边 = 条顶边 - gapText
@@ -412,4 +477,42 @@ function E.Reset()
     E.Destroy()
     E.logged = false
     E.seenFlash = {}
+    E.seenSurvLevel = {}
+end
+-- 附魔扣级（拓展模组在共同事件内跨脚本调用）：payload "pid|levels|token"。
+-- 只扣 data.mcfXP 经验点（床战商店货币 mcfLevel 不动）；token 幂等防重放；
+-- 等级不足返回 false，由调用方保持原状（先验后扣由本函数一次完成）。
+function MCF_XP_Spend(params)
+    local text = tostring(params or "")
+    local pidS, levelsS, token = text:match("^(%d+)|(%d+)|([%w_]+)$")
+    local pid, levels = tonumber(pidS), tonumber(levelsS)
+    if pid == nil or pid <= 0 or levels == nil or levels < 1 or levels > 1000
+        or token == nil or type(data) ~= "table" or type(Grid) ~= "table"
+        or type(Grid.ExpLevelFromTotal) ~= "function"
+        or type(Grid.ExpTotalForLevel) ~= "function" then return false end
+    if type(data.mcfXP) ~= "table" then return false end
+    data.mcfXPSpendTokens = data.mcfXPSpendTokens or {}
+    if data.mcfXPSpendTokens[token] == true then return false end
+    local pool = math.floor(tonumber(data.mcfXP[pid]) or 0)
+    local level = Grid.ExpLevelFromTotal(pool)
+    if level < levels then return false end
+    local cost = Grid.ExpTotalForLevel(level) - Grid.ExpTotalForLevel(level - levels)
+    if cost <= 0 or pool < cost then return false end
+    data.mcfXPSpendTokens[token] = true
+    data.mcfXP[pid] = pool - cost
+    return true
+end
+-- 经验快照（本机表现查询，拓展模组面板用）：返回 "level|frac|pool" 扁平串。
+function mcf_xp_snapshot(params)
+    local pid = tonumber(tostring(params or ""):match("^(%d+)$") or "")
+    if pid == nil or type(data) ~= "table" or type(Grid) ~= "table"
+        or type(Grid.ExpLevelFromTotal) ~= "function"
+        or type(Grid.ExpTotalForLevel) ~= "function"
+        or type(data.mcfXP) ~= "table" then return "0|0|0" end
+    local pool = math.floor(tonumber(data.mcfXP[pid]) or 0)
+    local level = Grid.ExpLevelFromTotal(pool)
+    local lo = Grid.ExpTotalForLevel(level)
+    local hi = Grid.ExpTotalForLevel(level + 1)
+    local frac = (hi > lo) and math.max(0, math.min(1, (pool - lo) / (hi - lo))) or 1
+    return string.format("%d|%.3f|%d", level, frac, pool)
 end

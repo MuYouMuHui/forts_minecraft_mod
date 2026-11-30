@@ -105,6 +105,32 @@ function mcf_api_GetRespawnSeconds()
     if got == nil then return { ok = false, seconds = 0 } end
     return { ok = true, seconds = tonumber(got) or 0 }
 end
+-- 单个物品的最大堆叠数（权威来源，_MCF_items 定义的唯一出口）。
+-- 给 _MCF_world 这类"另一个脚本、读不到本模组 data"的模组查询用：
+-- 箱子灌内容时必须按它收敛数量，否则 maxStack=1 的瓶子会堆到 2~3 个。
+-- 查不到定义时按物品系统口径退回 DefaultMaxStack（64）。
+-- ★ 先判定义存在再问：mcf_items_max_stack 对未知物品会**自动登记**一条定义，
+--   查询不该有副作用（同问题见 scripts/bedwars/shop_catalog.lua 的注释）。
+function mcf_api_MaxStackOf(item)
+    if type(item) ~= "string" or item == "" then return { ok = false, maxStack = 0 } end
+    local known = false
+    if type(MCFItems) == "table" and type(MCFItems.items) == "table" then
+        known = MCFItems.items[item] ~= nil
+    end
+    local maxStack = 0
+    if known and type(mcf_items_max_stack) == "function" then
+        local ok, got = MCF_Invoke(mcf_items_max_stack, item)
+        if ok and tonumber(got) ~= nil then maxStack = math.floor(tonumber(got)) end
+    end
+    if maxStack < 1 then
+        local fallback = 64
+        if type(MCFItems) == "table" and type(MCFItems.Config) == "table" then
+            fallback = tonumber(MCFItems.Config.DefaultMaxStack) or fallback
+        end
+        maxStack = math.max(1, math.floor(fallback))
+    end
+    return { ok = true, maxStack = maxStack }
+end
 -- 当前玩法模式（"survival" / "hunger" / "bedwars"）
 -- 给 _MCF_world 这类"另一个脚本、读不到本模组 data"的模组查询用：
 -- 比如群系要在起床战争里关掉树木自然生成。
@@ -207,6 +233,10 @@ function Update(frame)
     MCF_TargetRewarm(frame)
     if McfScriptDisabled() then return end
     if type(frame) == "number" then MCF.lastFrame = frame end
+-- 日志缓存：登记当前物理帧，多人游戏下按周期整批输出
+    if type(MCFLog) == "table" and type(MCFLog.Tick) == "function" then
+        MCF_Invoke(MCFLog.Tick, frame)
+    end
 -- 每局第 1 帧：把 JEI 作弊开关重置回配置默认（需求：不是默认开启——上一局
 -- 开过，这一局进来也是关的）。JEI 未启用 / 还没装载时拿不到，静默跳过：
 -- cheatOn 未初始化本来就等于"关"。
@@ -323,6 +353,9 @@ function OnDraw(timeDelta)
 end
 -- 重开战局
 function OnRestart()
+    if type(MCFLog) == "table" and type(MCFLog.CacheFlush) == "function" then
+        MCF_Invoke(MCFLog.CacheFlush)
+    end
     if McfScriptDisabled() then return end
     MCF.titleShown = false
     MCF.titleTryFrame = nil
@@ -348,6 +381,9 @@ function OnSeekStart()
 end
 -- 回放定位：结束
 function OnSeek()
+    if type(MCFLog) == "table" and type(MCFLog.CacheFlush) == "function" then
+        MCF_Invoke(MCFLog.CacheFlush)
+    end
     if McfScriptDisabled() then return end
     Grid.Api.OnSeek()
 -- 回放定位后帧号可能跳变：清掉人物节拍，避免定位后补一声脚步
@@ -357,6 +393,9 @@ function OnSeek()
 end
 -- 离开战局回菜单：先把当前世界存成 data 快照（重进不丢方块改动），再清本地表
 function Cleanup()
+    if type(MCFLog) == "table" and type(MCFLog.CacheFlush) == "function" then
+        MCF_Invoke(MCFLog.CacheFlush)
+    end
     if McfScriptDisabled() then return end
 -- 物理帧号作废：OnUpdate 侧的加载界面驱动靠它判断"在对局内"
     MCF.lastFrame = nil

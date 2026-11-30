@@ -383,8 +383,30 @@ function Blocks.Mining.UseAtMouse()
     local ok, kind = MCF_Invoke(MCF_CallScript, MCF_Target("_mcf_functions"), -1,
         "mcf_functions_station_kind", { def.name }, nil)
     if not ok then Dbg("station_kind failed name=" .. tostring(def.name)) return false end
-    if type(kind) ~= "string" or kind == "" then return false end
+    if type(kind) ~= "string" or kind == "" then
+-- 附魔拓展设备：world 不认识的方块再问拓展模组（附魔台 / 铁砧；书架无界面）
+        local okEnch, kindEnch = MCF_Invoke(MCF_CallScript, MCF_Target("_mcf_enchant"), -1,
+            "mcf_enchant_station_kind", { def.name }, nil)
+        kind = (okEnch and type(kindEnch) == "string" and kindEnch ~= "") and kindEnch or nil
+        if kind == nil then return false end
+    end
     Dbg("kind=" .. kind .. " name=" .. tostring(def.name) .. " cell=" .. tostring(col) .. "," .. tostring(row))
+    if kind == "enchant_table" then
+        local ok2, opened = MCF_Invoke(MCF_CallScript, MCF_Target("_mcf_enchant"), -1,
+            "mcf_enchant_open_table", { col, row }, nil)
+        if not ok2 or opened ~= true then
+            Dbg("enchant table open failed ok=" .. tostring(ok2) .. " opened=" .. tostring(opened))
+        end
+        return ok2 and opened == true
+    end
+    if kind == "anvil" then
+        local ok2, opened = MCF_Invoke(MCF_CallScript, MCF_Target("_mcf_enchant"), -1,
+            "mcf_enchant_open_anvil", { col, row }, nil)
+        if not ok2 or opened ~= true then
+            Dbg("anvil open failed ok=" .. tostring(ok2) .. " opened=" .. tostring(opened))
+        end
+        return ok2 and opened == true
+    end
     if kind == "furnace" then
         local ok2, opened = MCF_Invoke(MCF_CallScript, MCF_Target("_mcf_functions"), -1,
             "mcf_functions_open_furnace", { col, row }, nil)

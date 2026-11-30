@@ -324,6 +324,23 @@ MCFItems.Config = {
             label = "末影箱", maxStack = 64, category = "functional",
             description = "27 格个人仓库，随身携带：换一座末影箱打开的还是同一份内容。",
         },
+-- 附魔三设备（附魔台 / 铁砧 / 书架）：方块本体由 _MCF_enchant 注册，
+-- 这里补物品表条目。★ 必须写在配置表里 —— 方块掉落同步（mcf_api_GetBlockDrops）
+-- 给的 label 是方块名（英文 id），且每 100 帧重跑一次；配置表优先级最高，才压得住。
+        enchanting_table = {
+            label = "附魔台", maxStack = 64, category = "functional",
+            description = "右键放入装备与青金石，消耗经验等级随机附魔。"
+                .. "周围 2 格内的书架越多，可选的词条等级越高（上限 15 个）。",
+        },
+        anvil = {
+            label = "铁砧", maxStack = 64, category = "functional",
+            description = "左格放装备、右格放附魔书或同类装备：附魔书添加词条，"
+                .. "同类装备合并词条并修复耐久。每次消耗经验等级。",
+        },
+        bookshelf = {
+            label = "书架", maxStack = 64, category = "functional",
+            description = "摆在附魔台周围可提升附魔等级，半径 2 格内最多计入 15 个。",
+        },
 -- 烈焰棒 / 击退棒（同一件物品，两个名字）：烈焰棒外观的近战武器，命中把目标推开 3 格
 -- （上限见 config/vitals.lua）。knockbackCells 是"水平推开多少格"，实际速度在
 -- vitals 的 knockbackStick 里换算；接收端还有一条 maxCells 硬上限，写多大都推不过 3 格。
@@ -426,6 +443,11 @@ MCFItems.Config = {
             label = "青金石", maxStack = 64, category = "item",
             sprite = "MCF_ICON_LAPIS_LAZULI",
             description = "青金石矿石掉落的蓝色宝石。9 个可以压成青金石块。",
+        },
+        experience_orb = {
+            label = "经验球", maxStack = 1, category = "item",
+            sprite = "MCF_ICON_EXPERIENCE_ORB",
+            description = "蕴含经验的发光球体。拾取直接转化为经验，不会进入背包。",
         },
         redstone = {
             label = "红石", maxStack = 64, category = "item",

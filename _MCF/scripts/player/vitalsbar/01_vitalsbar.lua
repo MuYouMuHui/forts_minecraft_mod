@@ -212,28 +212,22 @@ end
 -- 快捷栏几何：状态条的对齐基准
 local HOTBAR_ATLAS_W = 182
 local HOTBAR_ATLAS_H = 22
--- 起床战争经验条要占的高度（像素）。数值从 config/experience.lua 推，
--- 不写死：条高 + 条底间隙 + 与状态行之间再留 2px 呼吸位。
--- 结果 reserve 恒为 0 —— 生命 / 饱食度整排压在经验条上）。
-local function BedWarsXpReserve()
-    if type(Grid) ~= "table" or type(Grid.Mode) ~= "table" then return 0 end
+-- 经验条要占的高度（像素）。
+-- ★ 口径只有一份：experience.lua 的 E.Reserve()。经验条在床战 / 生存 / 饥饿
+--   都会画（E.ShouldShow 按模式判定），谁画谁就让位，不能再按模式写死。
+--   以前这里自己算一遍、并且只在 mode == "bedwars" 时生效 —— 生存 / 饥饿局
+--   经验条照画但 reserve 恒为 0，于是生命 / 饱食度整排压在经验条上。
+local function XpReserve()
     local s = Bar.settings or DEFAULTS
     -- 手动指定优先（config/vitalsbar.lua 的 xpBarReserve > 0）
     local manual = Num(s.xpBarReserve, 0, 0, 200)
     if manual > 0 then return manual end
-    local okMode, mode = MCF_Invoke(Grid.Mode.Current)
-    if not okMode or tostring(mode) ~= "bedwars" then return 0 end
-    local cfg = Grid.ExpConfig
-    if type(cfg) ~= "table" or cfg.Enabled == false then return 0 end
-    -- 经验条只在"这一局真的布了商店村民"时才画，状态行跟着它一起让位
-    if type(data) ~= "table" or type(data.mcfBWVillagers) ~= "table"
-        or #data.mcfBWVillagers == 0 then
-        return 0
-    end
-    local bar = (type(cfg.Bar) == "table") and cfg.Bar or {}
-    local barH = math.max(1, tonumber(bar.height) or 10)
-    local gap = math.max(0, tonumber(bar.gapAboveHotbar) or 2)
-    return barH + gap + 2
+    if type(Grid) ~= "table" then return 0 end
+    local exp = Grid.BedWarsExp
+    if type(exp) ~= "table" or type(exp.Reserve) ~= "function" then return 0 end
+    local ok, reserve = MCF_Invoke(exp.Reserve)
+    if not ok then return 0 end
+    return Num(reserve, 0, 0, 200)
 end
 local function HotbarGeom()
     local hb = UI.Hotbar
@@ -487,9 +481,9 @@ function Bar.Build(actor)
             xScript = "(ScreenW-W)/2"
         end
         local yScript
-        -- 起床战争：经验条贴在快捷栏正上方，状态条（生命 / 护甲）必须整体上移让位，
-        -- 否则两者会叠在一起。其它模式 reserve = 0，位置保持原样。
-        local reserve = BedWarsXpReserve()
+        -- 经验条画在快捷栏正上方时，状态条必须整体上移让位，否则两者会叠在一起。
+        -- reserve 由经验条自己算（哪个模式画就给哪个模式让位）。
+        local reserve = XpReserve()
         Bar.buildReserve = reserve
         if s.y ~= nil then
             yScript = string.format("%.1f", s.y - reserve)
@@ -622,7 +616,7 @@ __MCF_SCOPE.Int = Int
 __MCF_SCOPE.WithScreen = WithScreen
 __MCF_SCOPE.ExistsControl = ExistsControl
 __MCF_SCOPE.SetSprite = SetSprite
-__MCF_SCOPE.BedWarsXpReserve = BedWarsXpReserve
+__MCF_SCOPE.BedWarsXpReserve = XpReserve
 __MCF_SCOPE.ReadValues = ReadValues
 __MCF_SCOPE.RowIndex = Bar.RowIndex
 __MCF_SCOPE.IconState = IconState

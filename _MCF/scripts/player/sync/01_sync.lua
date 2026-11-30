@@ -103,6 +103,15 @@ function N.SlotDurValue(rec, field, index)
     if dur > maxDur then dur = maxDur end
     return dur
 end
+-- 槽位附魔的规范值（包串；worn 穿戴位暂不支持附魔）：
+-- 与耐久同一套口径，事务泵按规范值比对差异、随槽位事务一起同步到各端。
+function N.SlotEnchValue(rec, field, index)
+    if field == "worn" then return nil end
+    local entry = rec[field] and rec[field][index]
+    if type(entry) ~= "table" or type(entry.item) ~= "string" or entry.item == "" then return nil end
+    if type(MCF_ENCH) ~= "table" or type(MCF_ENCH.Pack) ~= "function" then return nil end
+    return MCF_ENCH.Pack(entry.ench)
+end
 function N.Fields(rec, callback)  -- 按固定顺序遍历所有受事务保护的物品槽位
     for groupIndex = 1, #groups do  -- 背包和合成格类别索引
         local group = groups[groupIndex]  -- 当前槽位类别
@@ -300,7 +309,8 @@ function N.Refresh()  -- 物理帧开始刷新共同生命值 同时保留尚未
     end
 end
 -- 本机物品丢弃和对应的槽位变更共用一笔事务。
-function N.QueueDrop(item, count, x, y, key, vx, vy, pickupDelay, dur, drag)
+-- ench（可选）：丢弃带附魔物品时随掉落保留词条（包串或数字等级表）。
+function N.QueueDrop(item, count, x, y, key, vx, vy, pickupDelay, dur, drag, ench)
     local actor = MCFActors.GetControlled()
     if not actor or not N.Alive(actor.playerId) or type(item) ~= "string" or #item > 80
         or not item:match("^[%w_]+$") or not N.Int(count, 1, 65535) then return false end
@@ -314,6 +324,12 @@ function N.QueueDrop(item, count, x, y, key, vx, vy, pickupDelay, dur, drag)
         tonumber(pickupDelay) or 0, tonumber(drag) or 0.94 }
     local d = tonumber(dur)
     if d and d > 0 then line[#line + 1] = math.min(math.floor(d), 65535) end
+-- 附魔段固定排在耐久段之后（没耐久就写 0 占位），与事务校验的位置约定一致
+    local pack = (type(MCF_ENCH) == "table" and type(MCF_ENCH.Pack) == "function") and MCF_ENCH.Pack(ench) or nil
+    if pack ~= nil then
+        if not (d and d > 0) then line[#line + 1] = 0 end
+        line[#line + 1] = pack
+    end
     line.localKey = key
     N.drops[pid], queue[#queue + 1] = queue, line
     return true
@@ -335,14 +351,20 @@ function N.Build(pid, rec, common)  -- 构建具有旧值校验的原子物品�
         local old = common[field] and common[field][index]  -- 最新共同槽位
         local new = rec[field] and rec[field][index]  -- 本机目标槽位
 -- 耐久也是槽位状态：弓 / 弩这类本机消耗要能进事务（0 段 = 无耐久）
+-- 附魔同样按规范值比对（铁砧 / 附魔台只改附魔也要触发行写入）
         local oldDur = N.SlotDurValue(common, field, index)
         local newDur = N.SlotDurValue(rec, field, index)
-        if not N.Equal(old, new) or oldDur ~= newDur then
+        local oldEnch = N.SlotEnchValue(common, field, index) or ""
+        local newEnch = N.SlotEnchValue(rec, field, index) or ""
+        if not N.Equal(old, new) or oldDur ~= newDur or oldEnch ~= newEnch then
             local oi, oc = N.Stack(old)  -- 共同物品名及数量
             local ni, nc = N.Stack(new)  -- 目标物品名及数量
             local line = table.concat({ kind, tostring(index), oi, tostring(oc), ni, tostring(nc) }, ",")
-            if oldDur ~= nil or newDur ~= nil then
+            if oldDur ~= nil or newDur ~= nil or oldEnch ~= "" or newEnch ~= "" then
                 line = line .. "," .. tostring(oldDur or 0) .. "," .. tostring(newDur or 0)
+                if oldEnch ~= "" or newEnch ~= "" then
+                    line = line .. "," .. oldEnch .. "," .. newEnch
+                end
             end
             lines[#lines + 1] = line
             operations = operations + 1
@@ -476,26 +498,44 @@ function N.Apply(pid, body, seq)  -- 在共同事件内先验证全部操作 再
             containers[#containers + 1] = lines[lineIndex]
         elseif kind == "D" then
             local count = N.Int(values[3], 1, 65535)  -- 掉落数量
-            if (#values ~= 9 and #values ~= 10) or not count or not N.ValidStack(values[2], math.min(count, P.MaxStackOf(values[2]))) then return false end
+            if (#values ~= 9 and #values ~= 10 and #values ~= 11) or not count or not N.ValidStack(values[2], math.min(count, P.MaxStackOf(values[2]))) then return false end
             for valueIndex = 4, 9 do  -- 检查位置速度和时间参数
                 local number = tonumber(values[valueIndex])  -- 当前位置参数
                 if number == nil or number ~= number or math.abs(number) > 10000000 then return false end
             end
             if #values == 10 and not N.Int(values[10], 1, math.min(65535, P.MaxDurOf(values[2]))) then return false end
+-- 第 11 段可选 = 附魔包串（附魔掉落保留词条）；第 10 段耐久可以写 0 占位
+            if #values == 11 then
+                if not N.Int(values[10], 0, math.max(1, math.min(65535, P.MaxDurOf(values[2])))) then return false end
+                if type(MCF_ENCH) ~= "table" or type(MCF_ENCH.ValidPack) ~= "function"
+                    or not MCF_ENCH.ValidPack(values[2], values[11]) then return false end
+            end
             drops[#drops + 1] = values
         else
             local field, index = PlayerField(kind, values[2])  -- 目标玩家槽位
             local oldCount = tonumber(values[4])  -- 预期旧数量
             local newCount = tonumber(values[6])  -- 目标数量
 -- 第 7 / 8 段可选 = 旧 / 新耐久（0 = 无耐久；6 段旧格式行没有这两段）
+-- 第 9 / 10 段可选 = 旧 / 新附魔包串（10 段行必然同时带耐久段占位）
             local oldDur = nil  -- 期望的旧耐久（nil = 行里没带）
             local newDur = nil  -- 目标耐久（nil = 行里没带）
+            local oldEnch, newEnch = "", ""
             if #values == 8 then
                 oldDur = N.Int(values[7], 0, 65535)
                 newDur = N.Int(values[8], 0, 65535)
+            elseif #values == 10 then
+                oldDur = N.Int(values[7], 0, 65535)
+                newDur = N.Int(values[8], 0, 65535)
+                oldEnch, newEnch = values[9], values[10]
             end
-            if (#values ~= 6 and #values ~= 8) or not field or index == nil or (#values == 8 and (oldDur == nil or newDur == nil))
+            if (#values ~= 6 and #values ~= 8 and #values ~= 10) or not field or index == nil or (#values ~= 6 and (oldDur == nil or newDur == nil))
                 or not N.ValidStack(values[3], oldCount) or not N.ValidStack(values[5], newCount) then TxLog("  REJECT bad-slot-line " .. tostring(lines[lineIndex])); return false end
+-- 附魔段合法性：新附魔过词条注册表校验（等级上限 / 分组 / 互斥）
+            if #values == 10 and (type(MCF_ENCH) ~= "table" or type(MCF_ENCH.ValidPack) ~= "function"
+                or (newEnch ~= "" and not MCF_ENCH.ValidPack(values[5], newEnch))) then
+                TxLog("  REJECT slot-ench-pack field=" .. tostring(field) .. " idx=" .. tostring(index))
+                return false
+            end
             local key = kind .. ":" .. tostring(index)  -- 当前槽位的去重键
             if seen[key] then TxLog("  REJECT dup-slot " .. key); return false end
             seen[key] = true
@@ -514,8 +554,15 @@ function N.Apply(pid, body, seq)  -- 在共同事件内先验证全部操作 再
                     .. " want=" .. tostring(oldDur))
                 return false
             end
+-- 带附魔段的行同样校验旧附魔（附魔台 / 铁砧结算期间被共同事件改过就整单拒绝）
+            if (N.SlotEnchValue(rec, field, index) or "") ~= oldEnch then
+                TxLog("  REJECT slot-ench field=" .. tostring(field) .. " idx=" .. tostring(index)
+                    .. " common=" .. tostring(N.SlotEnchValue(rec, field, index) or "")
+                    .. " want=" .. tostring(oldEnch))
+                return false
+            end
             if kind == "A" and newCount > 1 then TxLog("  REJECT armor-count"); return false end
-            writes[#writes + 1] = { field = field, index = index, item = values[5], count = newCount, newDur = newDur }
+            writes[#writes + 1] = { field = field, index = index, item = values[5], count = newCount, newDur = newDur, newEnch = newEnch }
         end
     end
     local frame = tonumber(data.mcfFrame) or 0 -- 提交帧由主包提供
@@ -567,8 +614,13 @@ function N.Apply(pid, body, seq)  -- 在共同事件内先验证全部操作 再
             end
         else
             local entry = N.Value(change.item, change.count)  -- 目标槽位堆叠表
-            if entry ~= nil and (change.newDur or 0) > 0 then
-                entry.dur = change.newDur  -- 耐久随事务一起落表
+            if entry ~= nil then
+                if (change.newDur or 0) > 0 then
+                    entry.dur = change.newDur  -- 耐久随事务一起落表
+                end
+                if change.newEnch ~= nil and change.newEnch ~= "" then
+                    entry.ench = MCF_ENCH.Unpack(change.newEnch)  -- 附魔随事务一起落表
+                end
             end
             rec[change.field][change.index] = entry
         end
@@ -579,7 +631,7 @@ function N.Apply(pid, body, seq)  -- 在共同事件内先验证全部操作 再
     end
     for index = 1, #drops do  -- 固定顺序生成与扣除绑定的掉落
         local drop = drops[index]  -- 当前掉落参数
-        MCFItems.Spawn(drop[2], tonumber(drop[3]), tonumber(drop[4]), tonumber(drop[5]), prefix .. index, tonumber(drop[6]), tonumber(drop[7]), tonumber(drop[8]), tonumber(drop[9]), tonumber(rec.worldIndex) or 0, tonumber(drop[10]))
+        MCFItems.Spawn(drop[2], tonumber(drop[3]), tonumber(drop[4]), tonumber(drop[5]), prefix .. index, tonumber(drop[6]), tonumber(drop[7]), tonumber(drop[8]), tonumber(drop[9]), tonumber(rec.worldIndex) or 0, tonumber(drop[10]), drop[11])
     end
     N.BumpInventory(rec)
     N.Aggregate(rec)

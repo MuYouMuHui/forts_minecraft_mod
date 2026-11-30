@@ -896,6 +896,27 @@ local function ApplyPickup(params)
 -- 起床战争：岛屿掉落物（bw_ 前缀）不进背包，直接兑换经验（原逻辑从
 -- player/pickup.lua 的本地分支搬到这里 —— 结算必须和认领在同一个共同帧里，
 -- 否则"经验加了、地上那颗没扣"或反过来，都是刷物品的口子）。
+    -- 经验球（xp_ 前缀）不进背包：数量段 = 经验点数，拾取直接转经验。
+    -- 与矿石经验掉落配对（break 侧在 scripts/actions_sync.lua 的破坏分支）。
+    local orbKey = tostring(info.key or "")
+    if string.sub(orbKey, 1, 3) == "xp_" then
+        local claimed = nil
+        if type(mcf_items_claim) == "function" then
+            claimed = mcf_items_claim(dropId, count, pid, frame, sequence)
+        end
+        if type(claimed) == "table" and claimed.ok == true then
+            if type(MCF_BW_Send) == "function" then
+                MCF_BW_Send("MCF_BW_AddExp", string.format("%d|%d|0|%d|%d|%s",
+                    pid, math.max(1, math.floor(count)),
+                    math.floor(tonumber(info.x) or 0),
+                    math.floor(tonumber(info.y) or 0), orbKey))
+            end
+            rec.pickupUntilFrame = frame + PickupIntervalFrames()
+            rec.pickupBurstFrame = frame
+            return true
+        end
+        return false
+    end
     local ec = (type(Grid) == "table") and Grid.ExpConfig or nil
     if type(ec) == "table" and ec.Enabled ~= false
         and type(info.key) == "string" and type(ec.Values) == "table" then
@@ -957,6 +978,13 @@ local function ApplyPickup(params)
         and type(changedSlots) == "table" and #changedSlots == 1
         and type(P.SetSlotDur) == "function" then
         MCF_Invoke(P.SetSlotDur, pid, changedSlots[1], dropDur)
+    end
+-- 掉落保留附魔：捡回背包时把附魔写回落槽（失败无害，槽位可能已被回滚清掉）
+    local dropEnch = info.ench
+    if added > 0 and type(dropEnch) == "table"
+        and type(changedSlots) == "table" and #changedSlots == 1
+        and type(P.SetSlotEnch) == "function" then
+        MCF_Invoke(P.SetSlotEnch, pid, changedSlots[1], dropEnch)
     end
     local claim = nil
     if type(mcf_items_claim) == "function" then

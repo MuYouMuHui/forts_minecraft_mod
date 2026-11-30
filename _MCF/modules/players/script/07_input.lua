@@ -182,9 +182,9 @@ function __MCF_SCOPE.Actors.DropAll(actor, keyPrefix)
                 local y = ay + up * unit * 0.35
 -- 死亡掉落传 0：不额外加延迟（统一由 config 的 PickupDelaySeconds = 1 秒兜底，
 -- 也就是"任何掉落生成后 1 秒内谁都捡不起"，见 02_simulation 的 EffectivePickupDelay）
--- 耐久跟着掉落走：整格丢出带上这一格的耐久
+-- 耐久跟着掉落走：整格丢出带上这一格的耐久；附魔同样随掉落保留
                 if __MCF_SCOPE.Actors.BroadcastDrop(item, count, x, y,
-                    prefix .. tostring(i) .. ":", j * unit * 5.0, up * unit * 1.4, 0, entry.dur) then
+                    prefix .. tostring(i) .. ":", j * unit * 5.0, up * unit * 1.4, 0, entry.dur, entry.ench) then
                     MCFPlayers.SetSlot(actor, i, "", 0)
                     if pid ~= nil then MCF_Invoke(__MCF_SCOPE.Actors.BroadcastSlot, pid, i) end
                     dropped = dropped + 1
@@ -239,7 +239,7 @@ end
 -- pickupDelay：这颗掉落物的拾取延迟秒数（可省略）。省略 = 0 —— Q 键丢弃
 -- 与死亡掉落一致：这里不额外加延迟，统一由 config 的 PickupDelaySeconds
 -- （1 秒全局拾取时间限制）兜底。
-function __MCF_SCOPE.Actors.BroadcastDrop(item, count, x, y, key, vx, vy, pickupDelay, dur)
+function __MCF_SCOPE.Actors.BroadcastDrop(item, count, x, y, key, vx, vy, pickupDelay, dur, ench)
     if type(item) ~= "string" or item == "" then return false end
     x, y = tonumber(x), tonumber(y)
     if x == nil or y == nil then return false end
@@ -269,7 +269,7 @@ function __MCF_SCOPE.Actors.BroadcastDrop(item, count, x, y, key, vx, vy, pickup
 -- 真正的保证是下面那条同步事件（同一 key，本机回环会被去重）。
     local localOk = false
     if type(MCF_CallScript) == "function" then
-        local okC, ret = MCF_Invoke(mcf_items_drop_from_player, item, count, x, y, dropKey, vx, vy, pickupDelay, 0.94, nil, durValue)
+        local okC, ret = MCF_Invoke(mcf_items_drop_from_player, item, count, x, y, dropKey, vx, vy, pickupDelay, 0.94, nil, durValue, ench)
         localOk = okC
         if not okC then
             __MCF_SCOPE.Emit("drop spawn call failed: " .. tostring(ret))
@@ -531,7 +531,13 @@ function actors_inventory_slot_map(id)
             local count = math.floor(tonumber(entry.count) or 0)
             if type(item) == "string" and item ~= "" and count > 0 then
 -- 需求 2026-11-22：dur 一并带出（工具/护具在容器面板里的 tooltip 与回写要用）
-                list[#list + 1] = { slot = index, item = item, count = count, dur = tonumber(entry.dur) }
+-- 附魔随条目带出（包串形式，面板 tooltip / glint 显示用）
+                local enchPack = nil
+                if type(MCF_ENCH) == "table" and type(MCF_ENCH.Pack) == "function" then
+                    enchPack = MCF_ENCH.Pack(entry.ench)
+                end
+                list[#list + 1] = { slot = index, item = item, count = count,
+                    dur = tonumber(entry.dur), ench = enchPack }
             end
         end
     end
@@ -541,7 +547,8 @@ end
 -- dur（可选）：显式指定耐久。需求 2026-11-22 修复"容器面板挪一下工具耐久回满"：
 -- 调用方没带 dur 且目标格还是**同一件物品**时，保留旧耐久 —— 面板的残量回写
 -- （部分转移 / 拖拽平分 / 丢出一半）不再把工具洗成满耐久；换物品 / 清空照常走惰性回满。
-function actors_inventory_slot_set(id, slot, item, count, dur)
+-- ench（可选）：附魔数据（数字等级表或包串）；同物品残量回写时由 SetSlot 沿用旧值。
+function actors_inventory_slot_set(id, slot, item, count, dur, ench)
     local actor = __MCF_SCOPE.ResolvePlayer(id)
     local key = id
     if actor ~= nil then key = actor.playerId or actor.id end
@@ -557,7 +564,7 @@ function actors_inventory_slot_set(id, slot, item, count, dur)
             dur = math.floor(tonumber(prev.dur))
         end
     end
-    local ok = MCFPlayers.SetSlot(key, slot, item, tonumber(count) or 0, dur)
+    local ok = MCFPlayers.SetSlot(key, slot, item, tonumber(count) or 0, dur, ench)
     if not ok then return false end
 -- 广播这一格（其它端由 MCF_PlayerInventorySet 覆盖；payload 含耐久段）
     __MCF_SCOPE.Actors.BroadcastSlot(key, slot)
@@ -588,6 +595,43 @@ function actors_inventory_add(id, item, count)
 -- sync.lua 的 Install 里已经变成空桩，别的端根本收不到。
     local res = mcf_players_give(item, count, key)
     return (tonumber(res and res.added) or 0) > 0
+end
+-- 带附魔的发放：找第一个能盛下这种物品的格子整格写入（同物品未满优先，其次空格）。
+-- 不走 mcf_players_give —— 那条路只按物品名加货，附魔与耐久在写入后无处安放。
+-- 返回是否写入成功；同物品未满而附魔不同时不合并（合并会丢掉其中一份词条）。
+function actors_inventory_give_enchanted(id, item, count, dur, ench)
+    if type(item) ~= "string" or item == "" then return false end
+    count = math.floor(tonumber(count) or 0)
+    if count <= 0 then return false end
+    local actor = __MCF_SCOPE.ResolvePlayer(id)
+    if actor == nil and id ~= nil then return false end
+    local key = id
+    if actor ~= nil then key = actor.playerId or actor.id end
+    if key == nil then return false end
+    if MCFPlayers == nil or type(MCFPlayers.Slots) ~= "function" then return false end
+    local maxStack = math.max(1, math.floor(tonumber(MCFPlayers.MaxStackOf(item)) or 64))
+    local total = math.max(9, math.floor(tonumber(MCFPlayers.SLOT_COUNT) or 36))
+    local slots = MCFPlayers.Slots(key)
+    if type(slots) ~= "table" then return false end
+    local empty, partial = nil, nil
+    local i
+    for i = 1, total do
+        local entry = slots[i]
+        if type(entry) ~= "table" or type(entry.item) ~= "string" or entry.item == "" then
+            if empty == nil then empty = i end
+        elseif entry.item == item and ench == nil then
+            local cur = math.floor(tonumber(entry.count) or 0)
+            if cur > 0 and cur < maxStack and partial == nil then partial = i end
+        end
+    end
+    local slot = partial or empty
+    if slot == nil then return false end
+    if partial ~= nil then
+        local cur = math.floor(tonumber(slots[partial].count) or 0)
+        local put = math.min(maxStack - cur, count)
+        return actors_inventory_slot_set(key, partial, item, cur + put, nil, nil) == true
+    end
+    return actors_inventory_slot_set(key, slot, item, math.min(maxStack, count), dur, ench) == true
 end
 -- 作弊发放的跨端广播（需求 m00003）
 -- 症状：JEI 作弊模式给"指定玩家"（不是自己）加物品时，只有动手的那台机器

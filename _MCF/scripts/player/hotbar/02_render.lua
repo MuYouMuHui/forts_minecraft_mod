@@ -441,6 +441,7 @@ function __MCF_SCOPE.Hotbar.Refresh(actor, force)
     __MCF_SCOPE.SyncItemSprites()
     local s = __MCF_SCOPE.Hotbar.settings
     local g = __MCF_SCOPE.Geometry()  -- 耐久条要按图标尺寸定宽
+    __MCF_SCOPE.Hotbar.glintCounter = (__MCF_SCOPE.Hotbar.glintCounter or 0) + 1  -- glint 帧推进
 -- 起床战争局禁用耐久系统：本帧所有格子一律按"不显示"走（每次刷新只查一次模式，
 -- 换局前残留的旧条也会被账本收掉）
     local durEnabled = true
@@ -482,6 +483,9 @@ function __MCF_SCOPE.Hotbar.Refresh(actor, force)
                 end
                 if ok then __MCF_SCOPE.Hotbar.lastTexts[i] = text end
             end
+-- 附魔闪光遮罩层：附魔物品 / 附魔书在图标上叠循环 glint（图标子控件，跟随移动）
+            __MCF_SCOPE.EnchGlintPaint(iconName, "__glint", entry, g.iconSize,
+                __MCF_SCOPE.Hotbar.lastGlints, __MCF_SCOPE.Hotbar.glintCounter)
 -- 耐久条：有耐久定义且已消耗（剩余 < 上限）才显示，宽度和颜色按剩余比例。
 -- P.SlotDur 是惰性读（没写 dur 的按满耐久补），每帧 9 格开销可忽略。
             local barFrac = nil  -- 剩余耐久比例（nil = 不显示）
