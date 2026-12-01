@@ -6,6 +6,8 @@
 local E = MCF_STATION_ENV
 local ANCHOR_BR = E.ANCHOR_BR
 local ANCHOR_TL = E.ANCHOR_TL
+-- 右上锚点 E 没导出，直接取引擎全局；引擎没起来时退回 forts.lua 里的固定值 7
+local ANCHOR_TR = (type(ANCHOR_TOP_RIGHT) == "number") and ANCHOR_TOP_RIGHT or 7
 local B = E.B
 local COL_BAD = E.COL_BAD
 local COL_BAD_DARK = E.COL_BAD_DARK
@@ -13,6 +15,7 @@ local COL_DARK = E.COL_DARK
 local COL_NO = E.COL_NO
 local COL_OK_DARK = E.COL_OK_DARK
 local COL_TEXT = E.COL_TEXT
+local COL_WHITE = E.COL_WHITE
 local DeleteOne = E.DeleteOne
 local EMPTY_SPRITE = E.EMPTY_SPRITE
 local HasControl = E.HasControl
@@ -21,7 +24,6 @@ local LangPick = E.LangPick
 local MakeColour = E.MakeColour
 -- 附魔名的两档文字色，照原版附魔台的口径：
 -- 买得起 = 纯白；买不起 = 深褐（MC 的 0x685E4A，深色底上偏暗、一眼能看出"点不了"）
--- 需求 2026-12-01：悬停不再染黑，淡紫底上继续用这两档（见 PaintButtons）
 local COL_ENCH_ON = E.COL_WHITE
 local COL_ENCH_OFF = MakeColour(104, 94, 74, 255)
 local MaxStackFor = E.MaxStackFor
@@ -71,14 +73,13 @@ local GEOM = {
     },
     anvil = {
         bg = "MCFE_UI_ANVIL",
-        title = { "铁砧", "Anvil" },
         slots = {
             { key = "left", x = 27, y = 47 },
             { key = "right", x = 76, y = 47 },
             { key = "result", x = 134, y = 47 },
         },
-        field = { x = 59, y = 20, w = 110, h = 16 },
-        note = { x = 134, y = 62 },
+        -- dy 走渲染像素：名称框在 ×2 之后再下移 5px（与 nameDX / nameDY 同一口径）
+        field = { x = 59, y = 20, w = 110, h = 16, dy = 5 },
     },
 }
 -- 面板下方的玩家物品栏：与箱子 / 熔炉 / 酿造台同一份坐标
@@ -106,7 +107,6 @@ local BOOK_SPRITES = {
     { ctl = BOOK_IDLE_CTL, sprite = "MCFE_UI_BOOK_IDLE", w = 77, h = 128 },
     { ctl = BOOK_GRID_CTL, sprite = "MCFE_UI_BOOK_GRID", w = 187, h = 128 },
 }
-local TITLE_CTL = PREFIX .. "TITLE"
 local HINT_CTL = PREFIX .. "HINT"
 local CLOSE_CTL = PREFIX .. "CLOSE"
 -- 记录上限：设备被大量放置时不能无限增长
@@ -552,6 +552,14 @@ local function BookItemOf(id, level)
     if lv >= maxLevel then return prefix .. id end
     return prefix .. id .. "_" .. tostring(lv)
 end
+-- 词条隔离：书上的词条必须适配这件装备（护甲 / 工具 / 武器 等大类互不通融）。
+-- 书类物品是通用载体，不参与分组校验 —— 附魔书之间仍按原样合并。
+local function EnchFits(item, ench)
+    if type(ench) ~= "table" or next(ench) == nil then return true end
+    if item == BOOK_ITEM or BookOf(item) ~= nil then return true end
+    if type(MCF_ENCH) ~= "table" or type(MCF_ENCH.Validate) ~= "function" then return true end
+    return MCF_ENCH.Validate(item, ench) == true
+end
 -- 铁砧结果：{ item, count, dur, ench, levels } 或 nil（两格必须都有东西）
 function ST.EnchAnvilResult(rec)
     if type(rec) ~= "table" then return nil end
@@ -586,6 +594,10 @@ function ST.EnchAnvilResult(rec)
         target = math.max(1, math.min(cap, target))
         local apply = {}
         apply[bookId] = target
+        -- 隔离判定放在合并前：只有"这一本书的词条"适配这件装备才出货
+        if not EnchFits(left.item, apply) then
+            return { blocked = true, levels = 0 }
+        end
         result.ench = MergeEnch(leftEnch, apply)
         levels = lvPerBook + target * lvPerEnch
     elseif right.item == left.item then
@@ -606,6 +618,8 @@ function ST.EnchAnvilResult(rec)
     else
         return nil
     end
+    -- 空词条表归一成 nil：纯修理不该带着一张空表往下走
+    if type(result.ench) == "table" and next(result.ench) == nil then result.ench = nil end
     if levels > maxLevels then levels = maxLevels end
     if levels < 1 then levels = 1 end
     result.levels = levels
@@ -911,21 +925,22 @@ local function AddButtons(g)
             false, "Normal")
     end
 end
--- 铁砧：名称框（只读显示结果名）+ 错误斜纹 + 结果说明
+-- 铁砧：名称框 + 错误斜纹 + 结果说明
 local function AddField(g)
     local f = g.field
     if type(f) ~= "table" then return end
-    local fx, fy = X + f.x * 2, Y + f.y * 2
+    local fx, fy = X + f.x * 2, Y + f.y * 2 + (tonumber(f.dy) or 0)
     local fw, fh = f.w * 2, f.h * 2
     MCF_Invoke(AddSpriteControl, "", FIELD_CTL, "MCFE_FIELD", ANCHOR_TL,
         { x = fw, y = fh, z = 1 }, { x = fx, y = fy, z = 1 }, false)
     MCF_Invoke(AddSpriteControl, "", FIELD_ERR, "MCFE_FIELD_ERR", ANCHOR_TL,
         { x = fw, y = fh, z = 2 }, { x = fx, y = fy, z = 2 }, false)
+    -- 框高 32、字高约 12：y=9 正好竖向居中
     MCF_Invoke(AddTextControl, FIELD_CTL, FIELD_TXT, "", ANCHOR_TL,
-        { x = 8, y = 4, z = 3 }, false, "Normal")
-    SetColour(FIELD_CTL, FIELD_TXT, COL_DARK)
+        { x = 8, y = 9, z = 3 }, false, "Normal")
+    SetColour(FIELD_CTL, FIELD_TXT, COL_WHITE)
 end
--- 建整块面板：底图 + 格子 + （档位 | 名称框）+ 提示行 + 关闭按钮 + 物品栏
+-- 建整块面板：底图 + 格子 + （档位 | 名称框）+ 状态行 + 关闭按钮 + 物品栏
 function ST.EnchBuild()
     ST.EnchDestroy()
     if type(AddSpriteControl) ~= "function" then return false end
@@ -934,7 +949,7 @@ function ST.EnchBuild()
     local ok = WithScreen(function()
         AddBackdrop(g, w, h)
         if not HasControl("", BG_CTL) then return false end
-        -- 左上角装饰：书本插图（两种状态各一个控件，按格子里有没有物品切）+ 面板标题
+        -- 左上角装饰：书本插图（两种状态各一个控件，按格子里有没有物品切）
         if type(g.book) == "table" then
             local bk = g.book
             local maxW = bk.maxW * 2
@@ -954,30 +969,22 @@ function ST.EnchBuild()
                 end
             end
         end
-        if type(g.title) == "table" then
-            MCF_Invoke(AddTextControl, BG_CTL, TITLE_CTL,
-                LangPick(g.title[1], g.title[2] or g.title[1]), ANCHOR_TL,
-                { x = (g.titleX or 8) * 2, y = (g.titleY or 3) * 2, z = 2 },
-                false, "Normal")
-            SetColour(BG_CTL, TITLE_CTL, COL_DARK)
-        end
         local i
         for i = 1, #g.slots do
             if not AddSlot("ench:" .. g.slots[i].key) then return false end
         end
         if type(g.buttons) == "table" then AddButtons(g) end
         if type(g.field) == "table" then AddField(g) end
-        -- 提示行：只有铁砧要（消耗/摆放说明），附魔台不画 —— 需求 2026-12-01：
-        -- 面板上任何额外文字（附魔成功、已有附魔原因）都不要，保持原版那种干净台面。
-        -- 与熔炉面板的状态行同一条留白（贴图底边 y=158），挂在底图下
+        -- 状态行：只有铁砧要，挂在三格合成行下方（原版 y=66，行底 63），不压物品栏
         if ST.enchKind == "anvil" then
             MCF_Invoke(AddTextControl, BG_CTL, HINT_CTL, "", ANCHOR_TL,
-                { x = 16, y = 316, z = 3 }, false, "Normal")
+                { x = 54, y = 132, z = 3 }, false, "Normal")
             SetColour(BG_CTL, HINT_CTL, COL_DARK)
         end
-        MCF_Invoke(AddTextButtonControl, "", CLOSE_CTL, LangPick("关闭", "Close"),
-            ANCHOR_TL, { x = X + w - 68, y = Y + 4, z = 1 }, false, "Normal")
-        SetSize("", CLOSE_CTL, 60, 22)
+        -- 挂面板右上角：x 是从右边缘往内缩的量（与 DUI 的 StartPos 口径一致）
+        MCF_Invoke(AddTextButtonControl, BG_CTL, CLOSE_CTL, LangPick("关闭", "Close"),
+            ANCHOR_TR, { x = 8, y = 4, z = 4 }, false, "Normal")
+        SetSize(BG_CTL, CLOSE_CTL, 60, 22)
         if type(ST.BuildInventory) == "function" then ST.BuildInventory() end
         return true
     end)
@@ -1021,9 +1028,8 @@ function ST.EnchDestroy()
         DeleteOne("", FIELD_CTL)
         DeleteOne("", BOOK_IDLE_CTL)
         DeleteOne("", BOOK_GRID_CTL)
-        DeleteOne(BG_CTL, TITLE_CTL)
         DeleteOne(BG_CTL, HINT_CTL)
-        DeleteOne("", CLOSE_CTL)
+        DeleteOne(BG_CTL, CLOSE_CTL)
         if type(ST.DestroyInventory) == "function" then ST.DestroyInventory() end
         DeleteOne("", BG_CTL)
     end)
@@ -1147,23 +1153,21 @@ end
 -- 铁砧：名称框显示结果名（原版改名框的位置）。
 -- 红叉（MCFE_FIELD_ERR）是原版"过于昂贵"标记；本作的消耗被 MaxLevels 钳住，
 -- 正常情况下永远触发不到，所以它基本不会出现（留着只为配置放大上限时兜底）。
--- 玩家真正要看的是"等级够不够"——结果名直接染红，比一个横在名称框上的叉直观。
-local function PaintField(rec, result, level)
+-- 名字恒定白色，够不够等级由下方状态行表达。
+local function PaintField(result)
     local g = Geom()
     if type(g.field) ~= "table" then return end
     local tooCostly = false
-    local short = false
     local text = ""
-    if type(result) == "table" then
+    if type(result) == "table" and type(result.item) == "string" then
         text = B.ItemLabel(result.item) or result.item
         local need = math.floor(tonumber(result.levels) or 0)
         local _, anvilRules = Rules()
         local cap = math.floor(tonumber(anvilRules.MaxLevels) or 39)
         if need > cap then tooCostly = true end
-        short = (level < need)
     end
     SetText(FIELD_CTL, FIELD_TXT, Truncate(text, 34))
-    SetColour(FIELD_CTL, FIELD_TXT, short and COL_BAD_DARK or COL_DARK)
+    SetColour(FIELD_CTL, FIELD_TXT, COL_WHITE)
     if HasControl("", FIELD_ERR) and type(ShowControl) == "function" then
         MCF_Invoke(ShowControl, "", FIELD_ERR, tooCostly)
     end
@@ -1180,7 +1184,7 @@ function ST.EnchRefresh()
         for i = 1, #g.slots do PaintSlot("ench:" .. g.slots[i].key) end
         if type(g.buttons) == "table" then PaintButtons(g, rec, level, lapis) end
         if type(g.field) == "table" then
-            PaintField(rec, ST.EnchAnvilResult(rec), level)
+            PaintField(ST.EnchAnvilResult(rec))
         end
         -- 书本插图：格子里有物品就摊开（原版放上物品后书本会翻开、书页上是符文格）
         if type(g.book) == "table" and type(ShowControl) == "function" then
@@ -1190,15 +1194,19 @@ function ST.EnchRefresh()
         end
         if ST.enchKind == "anvil" then
             local result = ST.EnchAnvilResult(rec)
-            if type(result) == "table" then
+            if type(result) == "table" and result.blocked == true then
+                -- 词条与装备大类不符：不出产物，在合成行下方说明原因
+                SetText(BG_CTL, HINT_CTL, LangPick("该附魔与这件装备的类型不符",
+                    "Enchantment doesn't fit this item"))
+                SetColour(BG_CTL, HINT_CTL, COL_BAD_DARK)
+            elseif type(result) == "table" then
                 local need = math.floor(tonumber(result.levels) or 0)
                 SetText(BG_CTL, HINT_CTL, string.format(
                     LangPick("消耗 %d 级（你有 %d 级）", "Cost %d levels (you have %d)"),
                     need, level))
-                SetColour(BG_CTL, HINT_CTL, (level < need) and COL_BAD_DARK or COL_DARK)
+                SetColour(BG_CTL, HINT_CTL, (level < need) and COL_BAD_DARK or COL_OK_DARK)
             else
-                SetText(BG_CTL, HINT_CTL, LangPick("左放物品，右放同类物品或附魔书",
-                    "Item on left, same item or book on right"))
+                SetText(BG_CTL, HINT_CTL, "")
                 SetColour(BG_CTL, HINT_CTL, COL_DARK)
             end
 -- 结算失败的提示借用这一行，到期后回到上面的常规提示
@@ -1215,8 +1223,7 @@ function ST.EnchRefresh()
                 end
             end
         elseif type(ST.status) == "string" and ST.status ~= "" then
--- 附魔台不画底部提示行（需求 2026-12-01：不要"附魔成功 / 已有附魔"这类文字）。
--- 状态文案只为内部逻辑留档，到期就地清掉。
+-- 附魔台不画底部提示行，状态文案只为内部逻辑留档，到期就地清掉。
             if (ST.frame or 0) > (tonumber(ST.statusUntil) or 0) then
                 ST.status = ""
                 ST.statusUntil = nil
@@ -1511,7 +1518,15 @@ function ST.EnchTake()
     local rec = ST.EnchRecord(false)
     if type(rec) ~= "table" then return false end
     local result = ST.EnchAnvilResult(rec)
-    if result == nil then return false end
+    if type(result) ~= "table" then return false end
+    -- 隔离判定在结果里已经成立，这里再挡一道：绝不把混了别的装备大类的词条发出去
+    if result.blocked == true then
+        ST.status = LangPick("该附魔与这件装备的类型不符", "Enchantment doesn't fit this item")
+        ST.statusColour = nil
+        ST.statusUntil = (ST.frame or 0) + 90
+        STLog("anvil denied type-mismatch")
+        return false
+    end
     local pid = B.PlayerId()
     if pid == nil then return false end
     local token = string.format("avlt_%d_%d", math.floor(pid), NextSeq())
@@ -1533,6 +1548,11 @@ function ST.EnchTake()
                 string.format("enchout_%d_%d_%d", rec.col, rec.row, NextSeq()),
                 result.dur, result.ench)
         end
+    end
+    -- 这次出货真的多出/升级了词条，才算一次附魔成功：换新种子（附魔台在 EnchApply 里换）
+    local leftEnch = type(rec.left) == "table" and rec.left.ench or nil
+    if PackEnch(result.ench) ~= PackEnch(leftEnch) then
+        ST.EnchSeedReroll(ST.EnchLocalTeam())
     end
     ST.EnchApplyAnvilSet(rec.col, rec.row, "left", nil)
     ST.EnchApplyAnvilSet(rec.col, rec.row, "right", nil)
