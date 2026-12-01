@@ -376,6 +376,9 @@ function __MCF_SCOPE.UI.ResetCache()
     __MCF_SCOPE.UI.lastSprite = {}
     __MCF_SCOPE.UI.lastText = {}
     __MCF_SCOPE.UI.lastBars = {}
+    __MCF_SCOPE.UI.lastGlints = {}
+    __MCF_SCOPE.UI.glintClock = 0
+    __MCF_SCOPE.UI.glintCounter = 0
     __MCF_SCOPE.UI.craftSignature = ""
 end
 -- 结束 / 复位 Shift 批量转移拖动。三个结束条件共用：

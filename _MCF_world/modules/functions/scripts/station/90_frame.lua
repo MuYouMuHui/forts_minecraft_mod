@@ -528,9 +528,14 @@ local function STShiftDragSweep(mx, my)
     if moved then ST.Refresh() end
 end
 -- 显示帧：面板开着时定期刷新（背包数量 / 熔炉进度会变）
-function ST.OnFrame()
+function ST.OnFrame(timeDelta)
+    if ST.visible and ST.kind == "ench" then ST.EnchPaint() end
     ST.frame = (tonumber(ST.frame) or 0) + 1  -- 旧存档/热重载可能留下 nil，先兜底再自增
     if not ST.visible then return end
+-- 容器里的附魔遮罩：按真实时间推进换帧，和快捷栏 / 背包同一速度
+    if type(ST.EnchGlintTick) == "function" then
+        ST.EnchGlintTick(timeDelta)
+    end
 -- 光标渲染：跟鼠标走（，面板根级控件 + 数量角标）
     CursorVisualUpdate()
 -- 附魔台三档按钮：悬停换图要即时，不能等 15 帧兜底
@@ -663,7 +668,8 @@ end
 function ST.Update(frame)
     ST.frame = frame or ST.frame  -- 取物护栏/延迟流程要用当前物理帧
     -- 新开局第一帧：所有队伍的附魔种子一次性定下来（各端同序取同步随机，结果一致）
-    if frame == 1 then MCF_Invoke(ST.EnchSeedInitAll) end
+    if ST.EnchPrepare then ST.EnchPrepare(); ST.EnchFlushBroken() end
+    if MCFContainerSync then MCFContainerSync.RestoreExperienceOrbs(frame or 0) end
     ST.ProcessPending()
     MCF_Invoke(ST.FlushDropHovered) -- 处理本机排队的容器丢弃
 -- 商店购买 / 关闭：按键回调里只排队，物理帧里交给 _MCF 自己的广播入口
@@ -720,7 +726,7 @@ function ST.Update(frame)
         local okClose2, closeErr2 = MCF_Invoke(ST.EnchFlushClose)
         if not okClose2 then STLog("ench-close failed: " .. tostring(closeErr2)) end
     end
-    if ST.kind == "ench" and type(ST.EnchPullLevel) == "function" then
+    if ST.kind == "ench" and frame % 5 == 0 and type(ST.EnchPullLevel) == "function" then
         MCF_Invoke(ST.EnchPullLevel)
     end
 -- 酿造台：和熔炉同一条物理帧路径（世界侧权威推进，面板没开也酿）

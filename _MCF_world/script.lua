@@ -59,6 +59,7 @@ function Update(frame)
         MCF_TargetRewarm(frame)
     end
     Dispatch("Update", frame)
+    if MCFLog and MCFLog.FlushCounts then MCFLog.FlushCounts(frame) end
 end
 function OnUpdate(timeDelta)
     Dispatch("OnUpdate", timeDelta)
@@ -114,3 +115,7 @@ function MCF_LogDebug(params)  -- 关键错误日志（MCFLog.Err）不受开关
     return on
 end
 SID.Load("scripts/container_sync.lua")  -- 载入共同容器事务和本地预测隔离
+-- 附魔选择在所有实例的同一事件内校验并提交。
+function MCF_EnchOrder(payload)
+    return MCFunctions.Stations.EnchOrder(payload)
+end

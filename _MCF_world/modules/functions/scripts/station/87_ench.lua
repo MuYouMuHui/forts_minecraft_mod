@@ -47,6 +47,41 @@ local function CursorExchange(...) return E.CursorExchange(...) end
 local function MoveContainerToBag(...) return E.MoveContainerToBag(...) end
 -- 附魔闪光遮罩的子控件后缀（格图标名 + 后缀）：拆面板时要一起删掉
 local GLINT_SUFFIX = "_GLINT"
+-- 容器内遮罩与快捷栏同速：30 帧、每 0.1667 秒换一帧，一圈 5 秒
+local GLINT_FRAMES = 30
+local GLINT_HOLD = 10
+-- 当前容器里正在显示的遮罩：facet -> { parent, series, sprite }
+local glintState = {}
+-- 容器遮罩自己的时间累计（秒），和 UI 的 60 帧口径换算，避免高刷屏越画越快
+local glintClock = 0
+-- 上一次墙钟读数（秒），用来算真实帧间隔
+local glintReal = nil
+-- 时间 -> 遮罩帧号；和 UI 的 GLINT_HOLD 同一口径（5 秒一圈）
+local function GlintFrameIndex()
+    local n = math.floor((glintClock * 60) / GLINT_HOLD) % GLINT_FRAMES
+    return n + 1
+end
+-- 显示帧步长折算成秒：毫秒制分支除以 1000，异常值按 60fps 兜底
+local function GlintStep(timeDelta)
+    local dt = tonumber(timeDelta)  -- 显示帧步长（秒或毫秒）
+    if dt == nil or dt ~= dt or dt <= 0 then return 1 / 60 end
+    if dt > 1 then dt = dt / 1000 end
+    if dt > 0.25 then return 1 / 60 end
+    return dt
+end
+-- 遮罩秒时钟：墙钟差优先，拿不到或跳变过大时退回显示帧步长
+local function GlintNow(timeDelta)
+    local now = nil
+    if type(GetRealTime) == "function" then now = tonumber(GetRealTime()) end
+    local dt = nil
+    if now ~= nil and now == now and glintReal ~= nil then dt = now - glintReal end
+    if now ~= nil and now == now then glintReal = now end
+    if dt == nil or dt ~= dt or dt <= 0 or dt > 0.25 then
+        dt = GlintStep(timeDelta)
+    end
+    glintClock = glintClock + dt
+    return glintClock
+end
 -- ===== 版面：原版容器图实测坐标（单位 = 原版像素，绘制时 ×2）=====
 -- 附魔台：物品格 / 青金石格在左侧，三档按钮在右侧，行首是等级符文凹槽
 -- 铁砧：左格 / 右格 / 结果格一字排开，上方是名称框
@@ -134,6 +169,11 @@ local function KeyOf(col, row)
     local c, r = tonumber(col), tonumber(row)
     if c == nil or r == nil then return nil end
     return tostring(math.floor(c)) .. ":" .. tostring(math.floor(r))
+end
+local function stationKey(c, row, dim)
+    local key = KeyOf(c, row)
+    if not key then return nil end
+    return dim and dim > 0 and (dim .. ":" .. key) or key
 end
 ST.KeyOf = ST.KeyOf or KeyOf
 local function Root(create)
@@ -242,8 +282,9 @@ local ANVIL_RULES = {
     MaxLevels = 39,
 }
 -- 附魔拓展的 config/enchants.lua 若已装载，用它的值（保持单一真源）
+local enchantRules, nextRulesFrame
 local function Rules()
-    local cfg = _G.MCF_ENCHANT_CONFIG
+    local cfg = enchantRules or _G.MCF_ENCHANT_CONFIG
     if type(cfg) ~= "table" then return TABLE_RULES, ANVIL_RULES end
     local t = (type(cfg.Table) == "table") and cfg.Table or TABLE_RULES
     local a = (type(cfg.Anvil) == "table") and cfg.Anvil or ANVIL_RULES
@@ -268,21 +309,6 @@ function ST.EnchCountShelves(col, row)
     end
     return n
 end
--- 确定性哈希：同种子同结果，联机各端不需要交换随机数
-local function Hash(text, salt)
-    local h = 2166136261
-    local i
-    for i = 1, #text do
-        h = (h * 16777619 + string.byte(text, i) + (salt or 0)) % 4294967296
-    end
-    return math.floor(h)
-end
--- 玩家种子的档位散列：种子做输入、物品名做盐。
--- 只要种子有效，同一件物品（含附魔书用的空书）在任何台面上都得到同一组档位。
-local function SeedHash(seed, item, extra)
-    return Hash(tostring(seed) .. "|" .. tostring(extra), Hash(item, 0))
-end
--- 该物品能接受哪些词条（已排除同组互斥与已有词条）
 local function Candidates(item, ench)
     local out = {}
     if type(MCF_ENCH) ~= "table" or type(MCF_ENCH.Defs) ~= "table" then return out end
@@ -362,18 +388,34 @@ local function EnchText(tbl, mainId)
     if rest > 0 then short = short .. " +" .. tostring(rest) end
     return short, full
 end
--- 三档可选词条：由 (物品, 已有词条, 书架数, 台面自增号, 玩家种子) 确定性推出。
--- 种子有效时自增号退出散列，同一件物品的三档从此固定（拿起来再放也不重掷）。
-function ST.EnchBuildOffers(item, ench, shelves, serial, seed)
+-- 旧五参数调用使用调用者提供的种子复现历史档位。
+local function legacyOfferRolls(item, shelves, serial, seed)
+    local function hash(text, salt)
+        local h = 2166136261
+        for i = 1, #text do h = (h * 16777619 + string.byte(text, i) + salt) % 4294967296 end
+        return math.floor(h)
+    end
+    local itemHash = hash(item, 0)
+    local function draw(extra)
+        if seed > 0 then return hash(seed .. "|" .. extra, itemHash) end
+        return hash(item .. "|" .. extra, serial)
+    end
+    local values = {}
+    for i = 1, MAX_OFFERS do
+        values[#values + 1] = draw(shelves .. "|" .. i)
+        values[#values + 1] = draw("x" .. i .. "|1")
+        values[#values + 1] = draw("x" .. i .. "|2")
+    end
+    return values
+end
+-- 三档按已确认的物品、书架数和共同随机池样本生成。
+function ST.EnchBuildOffers(item, ench, shelves, serial, seed, rolls)
     local out = {}
     local t = Rules()
     local options = type(t.Options) == "table" and t.Options or {}
     if type(item) ~= "string" or item == "" then return out end
     local isBook = (item == BOOK_ITEM)
-    -- 需求 2026-12-01：物品上只要已经挂着词条，附魔台一档都不给（原版口径：
-    -- 附魔台只收"干净"的物品，想叠词条得去铁砧合并）。
-    -- 以前这里的 offers 只跳过已有词条、继续掷新的，等于一件剑能在台面上从头叠到尾。
-    -- 空书例外：书本身没有词条字段，走"做成附魔书"那条独立入口。
+    -- 已有词条的装备只能通过铁砧继续叠加。
     if not isBook then
         local have = UnpackEnch(ench)
         if have ~= nil then return out end
@@ -390,17 +432,15 @@ function ST.EnchBuildOffers(item, ench, shelves, serial, seed)
     shelves = math.floor(tonumber(shelves) or 0)
     serial = math.floor(tonumber(serial) or 0)
     seed = math.floor(tonumber(seed) or 0)
-    -- 唯一的随机入口：有种子的玩家走种子散列，其余沿用台面自增号
-    local function Draw(extra)
-        if seed > 0 then return SeedHash(seed, item, extra) end
-        return Hash(item .. "|" .. extra, serial)
-    end
+    local legacy = rolls == nil
+    if legacy then rolls = legacyOfferRolls(item, shelves, serial, seed) end
+    if type(rolls) ~= "table" or #rolls < 9 then return out end
     local taken = {}
     local i
     for i = 1, MAX_OFFERS do
         local opt = options[i]
         if type(opt) == "table" then
-            local base = Draw(tostring(shelves) .. "|" .. tostring(i))
+            local base = rolls[(i - 1) * 3 + 1]
             local idx = (base % #list) + 1
             local guard = 0
             while taken[idx] == true and guard < #list do
@@ -424,12 +464,12 @@ function ST.EnchBuildOffers(item, ench, shelves, serial, seed)
                     local want = 0
                     local c1 = tonumber(opt.extraChance) or 0
                     local c2 = tonumber(opt.extraChance2) or 0
-                    -- 随机数也从确定性哈希里取：联机各端点开看到的三档必须一模一样
-                    if c1 > 0 and (Draw("x" .. i .. "|1") % 1000) < c1 * 1000 then
+                    -- 每档占用固定的抽样位置。
+                    if c1 > 0 and (rolls[(i - 1) * 3 + 2] % 1000) < c1 * 1000 then
                         want = 1
                     end
                     if want == 1 and c2 > 0
-                        and (Draw("x" .. i .. "|2") % 1000) < c2 * 1000 then
+                        and (rolls[(i - 1) * 3 + 3] % 1000) < c2 * 1000 then
                         want = 2
                     end
                     local k
@@ -454,15 +494,16 @@ function ST.EnchBuildOffers(item, ench, shelves, serial, seed)
                     end
                 end
                 -- 按钮与悬停只看主词条：追加词条要等附魔成功后才揭晓
-                local short, full = EnchText({ [id] = level }, id)
                 out[#out + 1] = {
                     id = id, level = level,
                     levels = math.floor(tonumber(opt.levels) or 1),
                     lapis = math.floor(tonumber(opt.lapis) or 1),
                     ench = pack,
-                    text = short,
-                    full = full,
                 }
+                if legacy then
+                    local pick = out[#out]
+                    pick.text, pick.full = EnchText({[id] = level}, id)
+                end
             end
         end
     end
@@ -667,27 +708,8 @@ function ST.EnchSlotSet(key, item, count, dur, ench)
     end
     local rec = ST.EnchRecord(false)
     if type(rec) ~= "table" then return false end
-    local col, row = rec.col, rec.row
-    if body == "lapis" then
-        ST.EnchApplyTableLapis(col, row, math.max(0, count))
-        ST.EnchBroadcast("MCF_EnchTableLapis",
-            string.format("%d|%d|%d", col, row, math.max(0, count)))
-        return true
-    end
-    if body == "item" then
-        -- 放东西的人决定这组档位吃哪枚种子；收端按载荷里的 team/seed 复现同一组
-        local team, seed = ST.EnchTeamSeed()
-        ST.EnchApplyTableSet(col, row, stack, seed, team)
-        ST.EnchBroadcast("MCF_EnchTableSet", table.concat({ tostring(col), tostring(row),
-            tostring(team), tostring(seed), PackStack(stack) }, "|"))
-        return true
-    end
-    if body == "left" or body == "right" then
-        ST.EnchApplyAnvilSet(col, row, body, stack)
-        ST.EnchBroadcast("MCF_EnchAnvilSet",
-            table.concat({ tostring(col), tostring(row), body, PackStack(stack) }, "|"))
-        return true
-    end
+    if body == "lapis" then rec.lapis = math.max(0, count); return true end
+    if body == "item" or body == "left" or body == "right" then rec[body] = stack; return true end
     return false
 end
 -- 能否放进这一格：附魔台物品格只收可附魔物品，青金石格只收青金石
@@ -790,22 +812,12 @@ function ST.EnchApplyTableSet(col, row, stack, seed, team)
             serial = 0, lapis = 0 }
         root.table[key] = rec
     end
-    rec.item = (type(stack) == "table" and type(stack.item) == "string") and stack or nil
-    if seed ~= nil then
-        rec.seed = math.max(0, math.floor(tonumber(seed) or 0))
-    elseif rec.seed == nil and rec.team ~= nil then
-        -- 旧记录没有种子字段：按记录上的队伍补一次
-        rec.seed = ST.EnchSeedOf(rec.team)
-    end
-    if team ~= nil then rec.team = math.floor(tonumber(team) or 0) end
-    rec.shelves = ST.EnchCountShelves(rec.col, rec.row)
-    rec.serial = math.floor(tonumber(rec.serial) or 0) + 1
-    rec.offers = nil
-    if rec.item ~= nil then
-        rec.offers = ST.EnchBuildOffers(rec.item.item, rec.item.ench, rec.shelves,
-            rec.serial, rec.seed)
-        if #rec.offers == 0 then rec.offers = nil end
-    end
+    if PackStack(rec.item) == PackStack(stack) and (team == nil or rec.team == team)
+        and (seed == nil or rec.seed == seed) then return true end
+    rec.item, rec.team, rec.seed = stack, team or rec.team, seed or rec.seed
+    rec.serial = (rec.serial or 0) + 1
+    ST.EnchBump(rec)
+    ST.EnchDirty(rec)
     return true
 end
 function ST.EnchApplyTableLapis(col, row, count)
@@ -820,7 +832,8 @@ function ST.EnchApplyTableLapis(col, row, count)
             serial = 0, lapis = 0, shelves = ST.EnchCountShelves(col, row) }
         root.table[key] = rec
     end
-    rec.lapis = math.max(0, math.floor(tonumber(count) or 0))
+    local n = math.max(0, math.floor(tonumber(count) or 0))
+    if rec.lapis ~= n then rec.lapis = n; ST.EnchBump(rec) end
     return true
 end
 function ST.EnchApplyAnvilSet(col, row, side, stack)
@@ -835,7 +848,7 @@ function ST.EnchApplyAnvilSet(col, row, side, stack)
         rec = { col = math.floor(tonumber(col)), row = math.floor(tonumber(row)) }
         root.anvil[key] = rec
     end
-    rec[side] = (type(stack) == "table" and type(stack.item) == "string") and stack or nil
+    if PackStack(rec[side]) ~= PackStack(stack) then rec[side] = stack; ST.EnchBump(rec) end
     return true
 end
 -- 广播：收件人写自己（与 MCF_ChestSet 同一写法）
@@ -998,6 +1011,9 @@ end
 function ST.EnchDestroy()
     -- 控件已删，setter 缓存必须一起清；否则重建后的空文本会被旧值挡住
     ResetSetterCache()
+    glintState = {}
+    glintClock = 0
+    glintReal = nil
     WithScreen(function()
         -- 两种面板的格名取并集：kind 刚切换时当前 Geom 只覆盖一半
         local keys = {}
@@ -1045,44 +1061,97 @@ end
 -- ===== 刷新（只画共同记录，不写）=====
 -- 附魔闪光：格内物品带词条时，在图标上叠一层遮罩（和背包 / 快捷栏同一套帧名）。
 -- 不叠这一层，玩家点完附魔看不出任何变化 —— 台面上的剑和点之前长得一模一样。
--- 一帧静态遮罩就够表达"这件东西带词条"（面板不是逐帧刷新的）。
-local glintState = {}
+-- 容器面板也要真的显示：worldRelative 必须为 false（true 会按世界坐标摆到屏幕外），
+-- 帧号走 GlintFrameIndex，由 ST.EnchGlintTick 按真实时间推进。
+local function GearGlintSeries(item)
+    if type(item) ~= "string" or item == "" then return nil end
+    if string.find(item, "^ench_book_", 1) ~= nil then return "MCF_GLINT_BOOK" end
+    if item == "bow" or string.sub(item, -4) == "_bow" then return "MCF_GLINT_BOW" end
+    if item == "crossbow" or item == "crossbow_loaded"
+        or string.find(item, "crossbow", 1, true) ~= nil then
+        return "MCF_GLINT_CROSSBOW"
+    end
+    if item == "trident" then return "MCF_GLINT_TRIDENT" end
+    if item == "shield" then return "MCF_GLINT_SHIELD" end
+    if item == "mace" then return "MCF_GLINT_MACE" end
+    if item == "fishing_rod" then return "MCF_GLINT_FISHING_ROD" end
+    if item == "shears" then return "MCF_GLINT_SHEARS" end
+    local suffixes = {
+        { "_pickaxe", "PICKAXE" }, { "_axe", "AXE" }, { "_shovel", "SHOVEL" },
+        { "_hoe", "HOE" }, { "_sword", "SWORD" }, { "_spear", "SPEAR" },
+        { "_helmet", "HELMET" }, { "_chestplate", "CHESTPLATE" },
+        { "_leggings", "LEGGINGS" }, { "_boots", "BOOTS" },
+    }
+    for i = 1, #suffixes do
+        local suffix = suffixes[i][1]
+        if #item >= #suffix and string.sub(item, -#suffix) == suffix then
+            return "MCF_GLINT_" .. suffixes[i][2]
+        end
+    end
+    return nil
+end
 local function GlintSeriesOf(stack)
     if type(stack) ~= "table" or type(stack.item) ~= "string" or stack.item == "" then
         return nil
     end
-    if UnpackEnch(stack.ench) ~= nil then
--- 与物品定义 def.glint 同一口径："MCF_GLINT_" .. 大写物品名
-        return "MCF_GLINT_" .. string.upper(stack.item)
-    end
+    local series = GearGlintSeries(stack.item)
+    if series == nil then return nil end
+    if UnpackEnch(stack.ench) ~= nil then return series end
 -- 附魔书本身没有词条字段，但一律闪光（含 ench_book_<词条>_<等级>）
     if string.find(stack.item, "^ench_book_", 1) ~= nil then return "MCF_GLINT_BOOK" end
     return nil
+end
+local function GlintSpriteOf(series)
+    return series .. "_F" .. string.format("%02d", GlintFrameIndex())
 end
 function ST.EnchGlintUpdate(parent, stack)
     if type(parent) ~= "string" or parent == "" then return end
     local facet = parent .. GLINT_SUFFIX
     local series = GlintSeriesOf(stack)
     if series == nil then
+        glintState[facet] = nil
         if HasControl(parent, facet) and type(ShowControl) == "function" then
             MCF_Invoke(ShowControl, parent, facet, false)
         end
         return
     end
--- 静态取第 1 帧（45 帧是一圈流光，单帧就是一层紫膜，够认出"附魔了"）
-    local sprite = series .. "_F01"
+    local sprite = GlintSpriteOf(series)
+    local state = glintState[facet]
     if not HasControl(parent, facet) then
         if type(AddSpriteControl) ~= "function" then return end
+-- 注意第 7 个参数是 worldRelative：容器图标是屏幕 UI，必须传 false。
         local ok = MCF_Invoke(AddSpriteControl, parent, facet, sprite, ANCHOR_TL,
-            { x = ICON, y = ICON, z = 1 }, { x = 0, y = 0, z = 1 }, true)
+            { x = ICON, y = ICON, z = 1 }, { x = 0, y = 0, z = 1 }, false)
         if not ok and not HasControl(parent, facet) then return end
-        glintState[facet] = sprite
-    elseif glintState[facet] ~= sprite then
+        glintState[facet] = { parent = parent, series = series, sprite = sprite }
+    elseif state == nil or state.series ~= series or state.sprite ~= sprite then
         SetSprite(parent, facet, sprite)
-        glintState[facet] = sprite
+        glintState[facet] = { parent = parent, series = series, sprite = sprite }
     end
     if type(ShowControl) == "function" then
         MCF_Invoke(ShowControl, parent, facet, true)
+    end
+end
+-- 容器面板的遮罩时钟：只在换帧时改精灵，不建删控件。
+-- 由 90_frame 的 ST.OnFrame 每显示帧调用；面板关掉后 glintState 为空，开销为 0。
+function ST.EnchGlintTick(timeDelta)
+    if not ST.visible or next(glintState) == nil then return end
+    GlintNow(timeDelta)
+    local sprite
+    local facet, state
+    for facet, state in pairs(glintState) do
+        if type(state) == "table" and type(state.parent) == "string"
+            and type(state.series) == "string" then
+            sprite = GlintSpriteOf(state.series)
+            if state.sprite ~= sprite then
+                if HasControl(state.parent, facet) then
+                    SetSprite(state.parent, facet, sprite)
+                    state.sprite = sprite
+                else
+                    glintState[facet] = nil
+                end
+            end
+        end
     end
 end
 local function PaintSlot(key)
@@ -1143,7 +1212,7 @@ local function PaintButtons(g, rec, level, lapis)
         if type(pick) == "table" then
             -- 只写词条名（高档可能并列两条）；"花费 N 青金石 + N 级"那一行已删，
             -- 买不买得起靠按钮底色深浅 + 文字色分辨，不再占一行字
-            SetText(rowCtl, name, Truncate(pick.text or MCF_ENCH.Line(pick.id, pick.level) or pick.id, 78))
+            SetText(rowCtl, name, Truncate(MCF_ENCH.Line(pick.id, pick.level) or pick.id, 78))
             SetColour(rowCtl, name, colour)
         else
             SetText(rowCtl, name, "")
@@ -1172,7 +1241,13 @@ local function PaintField(result)
         MCF_Invoke(ShowControl, "", FIELD_ERR, tooCostly)
     end
 end
-function ST.EnchRefresh()
+function ST.EnchRefresh() -- 合并同一显示帧内的刷新请求
+    ST.enchPaintPending = true
+    return true
+end
+function ST.EnchPaint() -- 只绘制被操作或更新标记过的面板
+    if not ST.enchPaintPending then return end
+    ST.enchPaintPending = false
     if ST.visible ~= true or ST.built ~= true then return false end
     local g = Geom()
     local rec = ST.EnchRecord(false)
@@ -1235,350 +1310,195 @@ function ST.EnchRefresh()
     end)
 end
 -- ===== 跨模组结算 =====
--- 扣经验：走 _MCF 的共同事件入口（各端同时扣，token 保证只扣一次）。
--- 只在物理帧调用 —— 按键回调里跨模组调用会被引擎丢弃。
-local function XpSpend(pid, levels, token)
-    if type(MCF_CallScript) ~= "function" or type(MCF_Target) ~= "function" then
-        return false
+-- 台面版本来自共同账本，打开界面的客户端只提交选择。
+local function bump(rec)
+    local r = Root(true)
+    r.seq = r.seq + 1
+    rec.revision = r.seq
+end
+ST.EnchBump = bump
+local function prepareTable(rec) -- 已确认的干净输入按共同随机池生成档位
+    local r = Root(true)
+    if not rec.item or PackEnch(rec.item.ench) ~= "" then rec.offers = nil; return true end
+    local team = math.floor(tonumber(rec.team) or 0)
+    local key = tostring(team)
+    local banks = r.offerRolls
+    if not banks then banks = {}; r.offerRolls = banks end
+    local bank = banks[key]
+    if not bank then bank = {}; banks[key] = bank end
+    local rules = Rules()
+    local shelves = MCF_CallScript(MCF_Target("_mcf"), -1, "mcf_enchant_shelves",
+        { rec.dim or 0, rec.col, rec.row, rules.BookshelfRadius or 2, rules.BookshelfCap or 15 }, nil)
+    if type(shelves) ~= "number" then return false end
+    rec.shelves = shelves
+    local useSeed = Rules().Seed == nil or Rules().Seed.Enabled ~= false
+    local itemKey = rec.item.item .. "|" .. rec.shelves
+    local rolls = useSeed and bank[itemKey] or nil
+    if not rolls then
+        rolls = MCF_CallScript(MCF_Target("_mcf"), -1, "mcf_enchant_draws", {}, nil)
+        if type(rolls) ~= "table" or #rolls ~= 10 then return false end
+        if useSeed then
+            bank[itemKey] = rolls
+            if not r.seeds[key] then r.seeds[key] = rolls[10] end
+        end
     end
-    local ok, ret = MCF_Invoke(MCF_CallScript, MCF_Target("_mcf"), -1, "MCF_XP_Spend",
-        { string.format("%d|%d|%s", math.floor(tonumber(pid) or 0),
-            math.floor(tonumber(levels) or 0), tostring(token)) }, nil)
-    return ok and ret == true
+    rec.seed = r.seeds[key] or 0
+    rec.offers = ST.EnchBuildOffers(rec.item.item, rec.item.ench, rec.shelves, rec.serial, rec.seed, rolls)
+    return true
 end
--- 发一件带附魔/耐久的物品给玩家（写入空槽并广播）
-local function GiveEnchanted(pid, item, count, dur, ench)
-    if type(MCF_CallScript) ~= "function" or type(MCF_Target) ~= "function" then
-        return false
+function ST.EnchDirty(rec) -- 将一次台面输入变化交给世界物理帧
+    local r = Root(true)
+    r.dirty = r.dirty or {}
+    r.dirty[stationKey(rec.col, rec.row, rec.dim)] = true
+    rec.offers = nil
+end
+function ST.EnchPrepare() -- 回放和重进沿用已有档位，仅刷新脏记录
+    local r = Root(true)
+    local frame = tonumber(ST.frame) or 0
+    if not enchantRules and (next(r.table) or next(r.anvil)) and (not nextRulesFrame or frame >= nextRulesFrame or frame < nextRulesFrame - 25) then
+        nextRulesFrame = frame + 25
+        enchantRules = MCF_CallScript(MCF_Target("_mcf_enchant"), -1, "mcf_enchant_rules", {}, nil)
     end
-    local pack = ench
-    if type(ench) == "table" and type(MCF_ENCH) == "table"
-        and type(MCF_ENCH.Pack) == "function" then
-        pack = MCF_ENCH.Pack(ench)
+    if not r.dirty or not next(r.dirty) then return end
+    for key in MCF_SortedPairs(r.dirty) do
+        local rec = r.table[key]
+        if not rec or prepareTable(rec) then r.dirty[key] = nil end
     end
-    -- 参数表是按连续数组 unpack 过去的：中间留一个 nil 洞，它后面的附魔包
-    -- 会被整段截掉 —— 表现就是"取出来的东西没有词条"。没带耐久按满耐久补齐。
-    local d = tonumber(dur)
-    if d == nil then d = math.floor(tonumber(B.MaxDurOf(item)) or 0) end
-    local ok, ret = MCF_Invoke(MCF_CallScript, MCF_Target("_mcf_players"), -1,
-        "actors_inventory_give_enchanted",
-        { math.floor(tonumber(pid) or 0), item, math.floor(tonumber(count) or 1), d, pack }, nil)
-    return ok and ret == true
 end
--- 世界坐标：附魔写入失败时把物品散落回方块位置
-local function CellWorld(rec)
-    if type(rec) ~= "table" then return nil, nil end
-    return B.WorldFromCell(rec.col, rec.row)
+function ST.EnchLocalTeam() -- 仅为本机 UI 查询队伍
+    return type(GetLocalTeamId) == "function" and GetLocalTeamId() or 0
 end
--- 自增序号：写在共同 data 里，各端算出来一致（token 唯一性靠它）
-local function NextSeq()
-    local root = Root(true)
-    if root == nil then return 0 end
-    root.seq = math.floor(tonumber(root.seq) or 0) + 1
-    return root.seq
+function ST.EnchSeedOf(team) -- 已确认的队伍种子
+    local r = Root(false)
+    return r and r.seeds[tostring(team)] or 0
 end
--- ===== 玩家附魔种子 =====
--- 存在 seeds 里，不随台面记录删除；开局帧 1 统一初始化，之后每次附魔成功换一枚。
-local SEED_DEFAULT_MAX = 2147483647
--- 配置里的种子参数（缺配置时按默认）
-local function SeedRules()
-    local t = Rules()
-    local cfg = type(t) == "table" and type(t.Seed) == "table" and t.Seed or nil
-    return cfg or { Enabled = true, Max = SEED_DEFAULT_MAX }
+function ST.EnchSeedApply(team, seed) -- 兼容旧种子事件
+    local r = Root(true)
+    if not team or team < 1 or not seed or seed < 1 then return false end
+    local key = tostring(team)
+    if r.seeds[key] ~= seed and r.offerRolls then r.offerRolls[key] = nil end
+    r.seeds[key] = seed
+    return true
 end
-local function SeedLimit()
-    local cfg = SeedRules()
-    local maxSeed = math.floor(tonumber(cfg.Max) or SEED_DEFAULT_MAX)
-    if maxSeed < 2 or maxSeed > SEED_DEFAULT_MAX then maxSeed = SEED_DEFAULT_MAX end
-    return maxSeed
-end
--- 本机队伍号；观战 / 回放 / 界面未就绪时返回 0
-function ST.EnchLocalTeam()
-    local team = 0
-    if type(GetLocalTeamId) == "function" then
-        local ok, value = MCF_Invoke(GetLocalTeamId)
-        if ok then team = math.floor(tonumber(value) or 0) end
-    end
-    if team < 0 then team = 0 end
-    return team
-end
--- 某队的种子；没有返回 0
-function ST.EnchSeedOf(teamId)
-    local team = math.floor(tonumber(teamId) or 0)
-    if team <= 0 then return 0 end
-    local root = Root(false)
-    if type(root) ~= "table" or type(root.seeds) ~= "table" then return 0 end
-    local seed = math.floor(tonumber(root.seeds[tostring(team)]) or 0)
-    if seed < 0 or seed > SEED_DEFAULT_MAX then return 0 end
-    return seed
-end
--- 本机队伍与它的种子（没有就当场掷一枚；关掉开关就一律按 0 走旧逻辑）
 function ST.EnchTeamSeed()
     local team = ST.EnchLocalTeam()
-    if SeedRules().Enabled == false then return team, 0 end
-    return team, ST.EnchSeedEnsure(team)
+    return team, ST.EnchSeedOf(team)
 end
--- 幂等写入：本机先写与广播收端走同一入口
-function ST.EnchSeedApply(teamId, seed)
-    local team = math.floor(tonumber(teamId) or 0)
-    local value = math.floor(tonumber(seed) or 0)
-    if team <= 0 or value <= 0 or value > SEED_DEFAULT_MAX then return false end
-    local root = Root(true)
-    if type(root) ~= "table" then return false end
-    if type(root.seeds) ~= "table" then root.seeds = {} end
-    root.seeds[tostring(team)] = value
-    return true
+function ST.EnchSeedEnsure(team)
+    return ST.EnchSeedOf(team)
 end
--- 掷种子：本地随机不进共享确定性流，结果靠广播统一（与爆炸掉落同一口径）
-local function RollSeed()
-    local maxSeed = SeedLimit()
-    if type(GetRandomIntegerLocal) == "function" then
-        local ok, value = MCF_Invoke(GetRandomIntegerLocal, 1, maxSeed)
-        if ok and type(value) == "number" and value == value then
-            local n = math.floor(value)
-            if n >= 1 and n <= maxSeed then return n end
-        end
-    end
-    if type(GetRandomFloatLocal) == "function" then
-        local ok, value = MCF_Invoke(GetRandomFloatLocal, 0, 1)
-        if ok and type(value) == "number" and value == value then
-            if value < 0 then value = 0 end
-            if value >= 1 then value = 0.999999 end
-            return math.floor(value * maxSeed) + 1
-        end
-    end
-    -- 两条本地随机接口都没有时按共享帧派生，至少能拿到一个非零值
-    return (Hash(tostring(ST.frame or 0), 7919) % maxSeed) + 1
-end
--- 确保本队有种子：没有就掷一枚、本机先写、再广播。新开局由帧 1 统一初始化，这里是兜底
-function ST.EnchSeedEnsure(teamId)
-    local team = math.floor(tonumber(teamId) or 0)
-    if team <= 0 then return 0 end
-    if SeedRules().Enabled == false then return 0 end
-    local seed = ST.EnchSeedOf(team)
-    if seed > 0 then return seed end
-    seed = RollSeed()
-    if seed <= 0 then return 0 end
-    ST.EnchSeedApply(team, seed)
-    ST.EnchBroadcast("MCF_EnchSeed", tostring(team) .. "|" .. tostring(seed))
-    STLog("ench seed team=" .. tostring(team) .. " seed=" .. tostring(seed))
-    return seed
-end
--- 换一枚新种子（每次附魔成功）：本机掷 + 广播，收端覆盖写
-function ST.EnchSeedReroll(teamId)
-    local team = math.floor(tonumber(teamId) or 0)
-    if team <= 0 then return 0 end
-    if SeedRules().Enabled == false then return 0 end
-    local seed = RollSeed()
-    if seed <= 0 then return 0 end
-    ST.EnchSeedApply(team, seed)
-    ST.EnchBroadcast("MCF_EnchSeed", tostring(team) .. "|" .. tostring(seed))
-    STLog("ench seed reroll team=" .. tostring(team) .. " seed=" .. tostring(seed))
-    return seed
-end
--- 新开局第一帧：给所有队伍各掷一枚种子。
--- 各端同帧、同顺序、同次数取同步随机，结果天然一致，所以这里不广播。
 function ST.EnchSeedInitAll()
-    local root = Root(true)
-    if root == nil then return false end
-    if type(root.seeds) ~= "table" then root.seeds = {} end
-    if SeedRules().Enabled == false then return false end
-    if type(GetTeamCount) ~= "function" or type(GetTeamId) ~= "function"
-        or type(GetRandomInteger) ~= "function" then
-        return false
-    end
-    local maxSeed = SeedLimit()
-    local okCount, count = MCF_Invoke(GetTeamCount)
-    count = okCount and math.floor(tonumber(count) or 0) or 0
-    local i
-    for i = 0, count - 1 do
-        local okId, value = MCF_Invoke(GetTeamId, i)
-        local team = okId and math.floor(tonumber(value) or 0) or 0
--- 不论是否写表，每个队伍都要取一次，保证各端随机序列的消费次数一致
-        local okSeed, rolled = MCF_Invoke(GetRandomInteger, 1, maxSeed, "mcf enchant seed")
-        local seed = okSeed and math.floor(tonumber(rolled) or 0) or 0
-        if team > 0 and seed > 0 and root.seeds[tostring(team)] == nil then
-            root.seeds[tostring(team)] = seed
-        end
-    end
-    STLog("ench seed init teams=" .. tostring(count))
-    return true
+    return Root(true) ~= nil
 end
--- 确认附魔（物理帧）：扣经验 -> 写词条 -> 扣青金石 -> 重算档位 -> 广播
-function ST.EnchApply(option)
-    local rec = ST.EnchRecord(false)
-    if type(rec) ~= "table" or type(rec.item) ~= "table" then return false end
-    -- 需求 2026-12-01：已有词条的物品不允许再进附魔台结算。
-    -- EnchBuildOffers 已经不给档位了，这里再挡一道 —— 老存档里遗留的 offers、
-    -- 或者面板打开期间词条被别的端改掉，都不能靠旧档位白拿一条词条。
-    if rec.item.item ~= BOOK_ITEM then
-        local have = UnpackEnch(rec.item.ench)
-        if have ~= nil then
-            ST.status = LangPick("这件物品已经带附魔了，附魔台不能重复附魔",
-                "This item is already enchanted")
-            ST.statusColour = nil
-            ST.statusUntil = (ST.frame or 0) + 90
-            STLog("ench denied already-enchanted item=" .. tostring(rec.item.item))
-            return false
-        end
-    end
-    local offers = rec.offers
-    if type(offers) ~= "table" then return false end
-    local pick = offers[math.floor(tonumber(option) or 0)]
-    if type(pick) ~= "table" then return false end
-    local lapis = math.floor(tonumber(rec.lapis) or 0)
-    local needLapis = math.floor(tonumber(pick.lapis) or 0)
-    if lapis < needLapis then
-        ST.status = string.format(LangPick("青金石不足（需要 %d，你有 %d）", "Not enough lapis (need %d, have %d)"),
-            needLapis, lapis)
-        ST.statusColour = nil
-        ST.statusUntil = (ST.frame or 0) + 90
-        STLog("ench denied lapis need=" .. tostring(needLapis) .. " have=" .. tostring(lapis))
-        return false
-    end
-    local pid = B.PlayerId()
-    if pid == nil then return false end
-    local token = string.format("encl_%d_%d", math.floor(pid), NextSeq())
-    if XpSpend(pid, pick.levels, token) ~= true then
-        local need = math.floor(tonumber(pick.levels) or 0)
-        local have = math.floor(tonumber(ST.enchLevel) or 0)
-        ST.status = string.format(LangPick("经验等级不足（需要 %d 级，你有 %d 级）", "Not enough levels (need %d, have %d)"),
-            need, have)
-        ST.statusColour = nil
-        ST.statusUntil = (ST.frame or 0) + 90
-        STLog("ench denied xp need=" .. tostring(need) .. " have=" .. tostring(have))
-        return false
-    end
-    local isBook = (rec.item.item == BOOK_ITEM)
-    -- 一档可能带多条词条（第 2/3 档有概率多给），把它们全部并进去
-    local add = {}
-    local id, level
-    local pickEnch = type(pick.ench) == "table" and pick.ench or nil
-    if pickEnch ~= nil then
-        for id, level in pairs(pickEnch) do add[id] = math.floor(tonumber(level) or 1) end
-    end
-    if add[pick.id] == nil then add[pick.id] = math.floor(tonumber(pick.level) or 1) end
-    -- 主词条已在同级：往上升一级（原版"同名同级的第二条可以叠上去"）
-    local cap = MCF_ENCH.MaxLevel(pick.id) or 1
-    local curEnch = type(rec.item.ench) == "table" and rec.item.ench or {}
-    local cur = tonumber(curEnch[pick.id]) or 0
-    local target = math.min(cap, math.max(cur, add[pick.id]))
-    if target <= cur then target = math.min(cap, cur + 1) end
-    add[pick.id] = target
-    local stack = nil
-    local applied = nil
-    if isBook then
-        -- 书 -> 附魔书：整个物品换掉，词条写在物品 id 里（与 02_register 的注册规则一致，
-        -- 悬停提示本来就会从 id 反解词条，不需要再挂 ench 字段）
-        local bookItem = BookItemOf(pick.id, target)
-        if bookItem == nil then return false end
-        stack = { item = bookItem, count = 1 }
-        applied = { [pick.id] = target }
-        -- 万一格子里是一整摞（老存档 / Shift 搬进来的），多出来的书退回背包，不能吞物品
-        local extra = math.floor(tonumber(rec.item.count) or 1) - 1
-        if extra > 0 then GiveEnchanted(pid, BOOK_ITEM, extra, nil, nil) end
+local function reroll(rec, team) -- 成功结算后废弃上一轮的档位
+    local r = Root(true)
+    local key = tostring(team or rec.team or 0)
+    r.seeds[key] = nil
+    if r.offerRolls then r.offerRolls[key] = nil end
+end
+function ST.EnchSeedReroll(teamId) -- 兼容外部主动刷新请求；共同接收器废弃已缓存的档位随机量。
+    local team = math.floor(tonumber(teamId) or 0)
+    if team < 1 then return 0 end
+    local seed = ST.EnchSeedOf(team) % 1000000 + 1
+    if ST.EnchBroadcast("MCF_EnchSeed", team .. "|" .. seed) then return seed end
+    return 0
+end
+local function payAndDeliver(pid, rec, anvil, cost, output, op) -- 核心包一次确认费用与出货
+    local token = string.format("ench_%d_%d_%d_%d_%d_%d_%d", pid, rec.dim or 0, rec.col, rec.row, rec.revision or 0,
+        anvil and 1 or 0, op)
+    local spec = { pid = pid, dim = rec.dim or 0, col = rec.col, row = rec.row, cost = cost, token = token,
+        block = anvil and "anvil" or "enchanting_table", output = output }
+    return MCF_CallScript(MCF_Target("_mcf"), -1, "mcf_enchant_checkout", { spec }, nil) == true
+end
+local function orderTable(pid, rec, option) -- 余额、词条和青金石均通过后提交档位
+    local pick = rec.offers and rec.offers[option]
+    if not pick or not rec.item or PackEnch(rec.item.ench) ~= "" or (rec.lapis or 0) < pick.lapis then return false end
+    local stack, extra
+    if rec.item.item == BOOK_ITEM then
+        local item = BookItemOf(pick.id, pick.level)
+        if not item then return false end
+        stack = { item = item, count = 1 }
+        if rec.item.count > 1 then extra = { item = BOOK_ITEM, count = rec.item.count - 1 } end
     else
-        local ench = MergeEnch(rec.item.ench, add)
-        if MCF_ENCH.Validate(rec.item.item, ench) ~= true then
--- 以前这里是静默 return：界面上什么都不发生，玩家只会以为"点了没用"
-            ST.status = LangPick("这件物品不能再附魔了", "Cannot enchant this item")
-            ST.statusColour = nil
-            ST.statusUntil = (ST.frame or 0) + 90
-            STLog("ench invalid item=" .. tostring(rec.item.item) .. " id=" .. tostring(pick.id))
-            return false
-        end
-        stack = { item = rec.item.item, count = rec.item.count,
-            dur = rec.item.dur, ench = ench }
-        applied = ench
+        local ench = MergeEnch(rec.item.ench, pick.ench or { [pick.id] = pick.level })
+        if not MCF_ENCH.Validate(rec.item.item, ench) then return false end
+        stack = { item = rec.item.item, count = rec.item.count, dur = rec.item.dur, ench = ench }
     end
-    -- 成功就换新种子：本次重算与广播都带上它，收端不依赖两个包的先后
-    local team = ST.EnchLocalTeam()
-    local seed = ST.EnchSeedReroll(team)
-    ST.EnchApplyTableSet(rec.col, rec.row, stack, seed, team)
-    ST.EnchApplyTableLapis(rec.col, rec.row, math.max(0, lapis - math.floor(pick.lapis or 0)))
-    ST.EnchBroadcast("MCF_EnchTableSet", table.concat({ tostring(rec.col),
-        tostring(rec.row), tostring(team), tostring(seed), PackStack(stack) }, "|"))
-    ST.EnchBroadcast("MCF_EnchTableLapis", string.format("%d|%d|%d", rec.col, rec.row,
-        math.max(0, lapis - math.floor(pick.lapis or 0))))
--- 成功回执：以前点完附魔界面上什么都不变（格子图标一模一样），玩家只能靠猜。
--- 现在提示行闪一条"附魔成功：锋刃 I"，格子里那件东西也会叠一层闪光。
-    local _, line = EnchText(applied, pick.id)
-    ST.status = line ~= nil
-        and string.format(LangPick("附魔成功：%s", "Enchanted: %s"), line)
-        or LangPick("附魔成功", "Enchanted")
-    ST.statusColour = COL_OK_DARK
-    ST.statusUntil = (ST.frame or 0) + 120
-    STLog("ench applied id=" .. tostring(pick.id) .. " lv=" .. tostring(target)
-        .. " on=" .. tostring(rec.item.item))
-    ST.EnchRefresh()
+    if not payAndDeliver(pid, rec, false, pick.levels, extra, option) then return false end
+    rec.item, rec.lapis, rec.offers = stack, rec.lapis - pick.lapis, nil
+    reroll(rec)
+    bump(rec)
     return true
 end
--- 取走铁砧结果（物理帧）：扣经验 -> 发物品 -> 清两格 -> 广播
-function ST.EnchTake()
-    local rec = ST.EnchRecord(false)
-    if type(rec) ~= "table" then return false end
+local function orderAnvil(pid, rec) -- 共同铁砧产物先验后交付
     local result = ST.EnchAnvilResult(rec)
-    if type(result) ~= "table" then return false end
-    -- 隔离判定在结果里已经成立，这里再挡一道：绝不把混了别的装备大类的词条发出去
-    if result.blocked == true then
-        ST.status = LangPick("该附魔与这件装备的类型不符", "Enchantment doesn't fit this item")
-        ST.statusColour = nil
-        ST.statusUntil = (ST.frame or 0) + 90
-        STLog("anvil denied type-mismatch")
-        return false
-    end
-    local pid = B.PlayerId()
-    if pid == nil then return false end
-    local token = string.format("avlt_%d_%d", math.floor(pid), NextSeq())
-    if XpSpend(pid, result.levels, token) ~= true then
-        local need = math.floor(tonumber(result.levels) or 0)
-        local have = math.floor(tonumber(ST.enchLevel) or 0)
-        ST.status = string.format(LangPick("经验等级不足（需要 %d 级，你有 %d 级）", "Not enough levels (need %d, have %d)"),
-            need, have)
-        ST.statusColour = nil
-        ST.statusUntil = (ST.frame or 0) + 90
-        STLog("anvil denied xp need=" .. tostring(need) .. " have=" .. tostring(have))
-        return false
-    end
-    if GiveEnchanted(pid, result.item, result.count, result.dur, result.ench) ~= true then
-        -- 背包满了：散落回铁砧旁边，绝不吞掉
-        local wx, wy = CellWorld(rec)
-        if wx ~= nil then
-            B.DropItem(result.item, result.count, wx, wy,
-                string.format("enchout_%d_%d_%d", rec.col, rec.row, NextSeq()),
-                result.dur, result.ench)
-        end
-    end
-    -- 这次出货真的多出/升级了词条，才算一次附魔成功：换新种子（附魔台在 EnchApply 里换）
-    local leftEnch = type(rec.left) == "table" and rec.left.ench or nil
-    if PackEnch(result.ench) ~= PackEnch(leftEnch) then
-        ST.EnchSeedReroll(ST.EnchLocalTeam())
-    end
-    ST.EnchApplyAnvilSet(rec.col, rec.row, "left", nil)
-    ST.EnchApplyAnvilSet(rec.col, rec.row, "right", nil)
-    ST.EnchBroadcast("MCF_EnchAnvilSet", table.concat({ tostring(rec.col),
-        tostring(rec.row), "left", "" }, "|"))
-    ST.EnchBroadcast("MCF_EnchAnvilSet", table.concat({ tostring(rec.col),
-        tostring(rec.row), "right", "" }, "|"))
-    ST.EnchRefresh()
+    if not result or result.blocked or not EnchFits(result.item, result.ench) then return false end
+    if not payAndDeliver(pid, rec, true, result.levels, result, 0) then return false end
+    if PackEnch(rec.left and rec.left.ench) ~= PackEnch(result.ench) then reroll(rec) end
+    rec.left, rec.right = nil, nil
+    bump(rec)
     return true
 end
--- 物理帧：消费排队中的结算请求（按键回调只登记，不做跨模组调用）
-function ST.EnchFlushQueue()
-    local q = ST.enchQueue
-    if type(q) ~= "table" or #q == 0 then return end
-    ST.enchQueue = nil
-    local i
-    for i = 1, #q do
-        local job = q[i]
-        local ok, err
-        if job.kind == "apply" then
-            ok, err = pcall(ST.EnchApply, job.option)
-        elseif job.kind == "take" then
-            ok, err = pcall(ST.EnchTake)
+local function returnInputs(pid, rec, anvil) -- 每个退还槽成功后才清空，失败物品留在台面
+    local slots = anvil and { "left", "right" } or { "item", "lapis" }
+    for i = 1, #slots do
+        local field, stack = slots[i], rec[slots[i]]
+        if field == "lapis" then stack = (tonumber(stack) or 0) > 0 and { item = "lapis_lazuli", count = stack } or nil end
+        if stack then
+            if not payAndDeliver(pid, rec, anvil, 0, stack, 4 + i) then return false end
+            if field == "lapis" then rec.lapis = 0 else rec[field] = nil end
+            if field == "item" then rec.offers = nil end
+            bump(rec)
         end
-        if not ok then STLog("ench-job failed: " .. tostring(err)) end
     end
+    return true
+end
+function ST.EnchOrder(payload) -- 共同事件只接收位置、玩家、版本和选择
+    if type(payload) ~= "string" then return false end
+    local ps, dim, c, row, kind, rev, op = payload:match("^(%d+)|(%d+)|(%d+)|(%d+)|([TV])|(%d+)|(%d)$")
+    local pid = tonumber(ps)
+    if not pid or pid <= 0 or pid > 159999 then return false end
+    local r = Root(false)
+    local anvil = kind == "V"
+    local rec = r and r[anvil and "anvil" or "table"][stationKey(c, row, tonumber(dim))]
+    if not rec or (rec.revision or 0) ~= tonumber(rev) then return false end
+    op = tonumber(op)
+    if op == 4 then return returnInputs(pid, rec, anvil) end
+    if anvil and op == 0 then return orderAnvil(pid, rec) end
+    if not anvil and op >= 1 and op <= MAX_OFFERS then return orderTable(pid, rec, op) end
+    return false
+end
+local function sendOrder(pid, col, row, kind, op, dim) -- 待槽位差量确认后再引用共同版本
+    local r = Root(false)
+    local rec = r and r[kind == "V" and "anvil" or "table"][stationKey(col, row, dim or ST.enchDim)]
+    if not rec or not pid then return false end
+    return ST.EnchBroadcast("MCF_EnchOrder", table.concat({pid, dim or ST.enchDim or 0, col, row, kind, rec.revision or 0, op}, "|"))
+end
+function ST.EnchApply(option) -- 旧 UI 签名转入共同事件
+    return ST.cell and sendOrder(ST.pid, ST.cell.col, ST.cell.row, "T", option)
+end
+function ST.EnchTake() -- 旧铁砧入口转入共同事件
+    return ST.cell and sendOrder(ST.pid, ST.cell.col, ST.cell.row, "V", 0)
+end
+function ST.EnchFlushQueue() -- 等待同一界面的槽位事务确认再购买
+    local q = ST.enchQueue
+    if not q or #q == 0 then return end
+    if #mcf_container_pending(ST.pid) > 0 then return end
+    ST.enchQueue = nil
+    local job = q[1]
+    local rec = ST.EnchRecord(false)
+    if not rec or job.revision ~= (rec.revision or 0) then ST.EnchRefresh(); return end
+    if job.kind == "apply" then ST.EnchApply(job.option) else ST.EnchTake() end
+end
+
+-- 本机拖放只需唯一请求键，既有 API 负责同步掉落。
+local dropSeq = 0
+local function NextSeq()
+    dropSeq = dropSeq + 1
+    return dropSeq
+end
+local function CellWorld(rec)
+    return B.WorldFromCell(rec.col, rec.row)
 end
 -- ===== 点击 / 丢弃 / 数字键 / 悬停 =====
 -- 点击一个附魔格：档位按钮与结果格排队结算，其余走框架那一份光标交换
@@ -1587,19 +1507,22 @@ function ST.EnchClick(key, right)
     if type(body) ~= "string" then return false end
     local btn = tonumber(body:match("^btn(%d+)$"))
     if btn ~= nil then
-        -- 需求 2026-12-01：物品已带词条时连排队都不排（面板上的档位已按空档位画）
+        -- 档位对应点击时的已确认台面版本。
         local rec = ST.EnchRecord(false)
         if type(rec) == "table" and type(rec.item) == "table"
             and rec.item.item ~= BOOK_ITEM and UnpackEnch(rec.item.ench) ~= nil then
             return false
         end
         ST.enchQueue = ST.enchQueue or {}
-        ST.enchQueue[#ST.enchQueue + 1] = { kind = "apply", option = btn }
+        if not rec then return false end
+        ST.enchQueue[#ST.enchQueue + 1] = { kind = "apply", option = btn, revision = rec.revision or 0 }
         return true
     end
     if body == "result" then
         ST.enchQueue = ST.enchQueue or {}
-        ST.enchQueue[#ST.enchQueue + 1] = { kind = "take" }
+        local rec = ST.EnchRecord(false)
+        if not rec then return false end
+        ST.enchQueue[#ST.enchQueue + 1] = { kind = "take", revision = rec.revision or 0 }
         return true
     end
     local slotKey = "ench:" .. body
@@ -1817,7 +1740,7 @@ function ST.EnchSlotTarget(mx, my)
         if item == nil then return nil end
         return {
             key = key, item = item, count = rec.item.count,
-            label = pick.full or pick.text or MCF_ENCH.Line(pick.id, pick.level),
+            label = MCF_ENCH.Line(pick.id, pick.level),
             needPrice = math.floor(tonumber(pick.levels) or 0),
             level = math.floor(tonumber(ST.enchLevel) or 0),
             showHint = false,
@@ -1856,6 +1779,7 @@ function ST.EnchOpen(kind, col, row)
     ST.kind = "ench"
     ST.cell = { col = math.floor(tonumber(col)), row = math.floor(tonumber(row)) }
     ST.pid = B.PlayerId()
+    ST.enchDim = MCF_CallScript(MCF_Target("_mcf"), -1, "mcf_enchant_player_dim", {ST.pid}, 0)
     ST.status = ""
     ST.enchQueue = nil
     ST.enchHoverBtn = nil
@@ -1881,7 +1805,7 @@ end
 function ST.EnchClose()
     if type(ST.cell) == "table" then
         ST.enchClosePending = { col = ST.cell.col, row = ST.cell.row,
-            kind = ST.enchKind, tries = 0 }
+            kind = ST.enchKind, pid = ST.pid, dim = ST.enchDim }
     end
     ST.EnchDestroy()
     ST.enchKind = nil
@@ -1893,40 +1817,9 @@ end
 function ST.EnchFlushClose()
     local job = ST.enchClosePending
     if type(job) ~= "table" then return end
+    if not job.pid or #mcf_container_pending(job.pid) > 0 then return end
     ST.enchClosePending = nil
-    local key = KeyOf(job.col, job.row)
-    if key == nil then return end
-    local root = Root(false)
-    if root == nil then return end
-    local rec = nil
-    if job.kind == "anvil" then
-        rec = root.anvil[key]
-    else
-        rec = root.table[key]
-    end
-    if type(rec) ~= "table" then return end
-    local pid = math.floor(tonumber(ST.pid) or 0)
-    local wx, wy = B.WorldFromCell(rec.col, rec.row)
-    local function ReturnStack(stack, tag)
-        if type(stack) ~= "table" or type(stack.item) ~= "string" then return end
-        if pid > 0 and GiveEnchanted(pid, stack.item, stack.count or 1, stack.dur, stack.ench) then
-            return
-        end
-        if wx == nil then return end
-        B.DropItem(stack.item, stack.count or 1, wx, wy,
-            string.format("enchreturn_%d_%d_%s", rec.col, rec.row, tag), stack.dur, stack.ench)
-    end
-    if job.kind == "anvil" then
-        ReturnStack(rec.left, "L")
-        ReturnStack(rec.right, "R")
-    else
-        ReturnStack(rec.item, "I")
-        local lapis = math.floor(tonumber(rec.lapis) or 0)
-        if lapis > 0 then ReturnStack({ item = "lapis_lazuli", count = lapis }, "P") end
-    end
-    root.table[key] = nil
-    root.anvil[key] = nil
-    STLog("ench-close-return col=" .. tostring(job.col) .. " row=" .. tostring(job.row))
+    sendOrder(job.pid, job.col, job.row, job.kind == "anvil" and "V" or "T", 4, job.dim)
 end
 -- 显示帧：三档悬停换图（变化才重画，避免每帧刷十几个控件）
 function ST.EnchHoverSync()
@@ -1953,46 +1846,37 @@ function ST.EnchPullLevel()
     if level ~= nil then ST.enchLevel = math.floor(tonumber(level) or 0) end
 end
 -- ===== 方块被拆 =====
--- 与箱子同一条路径：格内物品散落回方块位置，记录无条件清掉（各端都必须清，
--- 否则记录会分叉出"看不见但还在"的台面）。掉落 key 由引擎给的 seed 派生，
--- 各端算出同一个 key，生成天然幂等。返回散落件数。
-function ST.EnchOnBroken(name, col, row, seed)
-    local key = KeyOf(col, row)
-    if key == nil then return 0 end
-    local root = Root(false)
-    if root == nil then return 0 end
-    local isAnvil = (name == "anvil")
-    local rec = isAnvil and root.anvil[key] or root.table[key]
-    if type(rec) ~= "table" then
-        -- 记录可能已经不在了（面板关过 / 别的端先处理）：清干净即可
-        root.table[key] = nil
-        root.anvil[key] = nil
-        return 0
+-- 方块删除时冻结台面内容，交给世界物理帧逐堆确认归还。
+function ST.EnchOnBroken(name, col, row, seed, dim)
+    local r, key = Root(false), stationKey(col, row, dim)
+    if not r or not key then return 0 end
+    local kind = name == "anvil" and "anvil" or "table"
+    local rec = r[kind][key]
+    if not rec then return 0 end
+    local queue, n = r.breakDrops or {}, 0
+    r.breakDrops = queue
+    local function add(stack, slot)
+        if not stack or (stack.count or 0) <= 0 then return end
+        local token = "enchbrk_" .. key .. "_" .. tostring(seed or rec.revision or 0) .. "_" .. slot
+        queue[#queue + 1] = { dim = dim or 0, col = col, row = row, stack = stack, token = token }
+        n = n + stack.count
     end
-    local wx, wy = B.WorldFromCell(rec.col, rec.row)
-    local stamp = tostring(seed or "0")
-    local count = 0
-    local function Scatter(stack, tag)
-        if type(stack) ~= "table" or type(stack.item) ~= "string" then return end
-        if wx == nil then return end
-        local n = math.max(1, math.floor(tonumber(stack.count) or 1))
-        B.DropItem(stack.item, n, wx, wy,
-            string.format("enchbrk_%d_%d_%s_%s", rec.col, rec.row, stamp, tag), stack.dur, stack.ench)
-        count = count + n
+    if kind == "anvil" then add(rec.left, "L"); add(rec.right, "R")
+    else add(rec.item, "I"); add({item = "lapis_lazuli", count = rec.lapis or 0}, "P") end
+    r[kind][key] = nil
+    if r.dirty then r.dirty[key] = nil end
+    return n
+end
+function ST.EnchFlushBroken() -- 跨脚本失败的散落条目保留到下一物理帧
+    local r = Root(false)
+    local q = r and r.breakDrops
+    if not q then return end
+    for i = math.min(#q, 8), 1, -1 do
+        if MCF_CallScript(MCF_Target("_mcf"), -1, "mcf_enchant_drop_contents", {q[i]}, false) then
+            table.remove(q, i)
+        end
     end
-    if isAnvil then
-        Scatter(rec.left, "L")
-        Scatter(rec.right, "R")
-    else
-        Scatter(rec.item, "I")
-        local lapis = math.floor(tonumber(rec.lapis) or 0)
-        if lapis > 0 then Scatter({ item = "lapis_lazuli", count = lapis }, "P") end
-    end
-    root.table[key] = nil
-    root.anvil[key] = nil
-    STLog("ench-broken name=" .. tostring(name) .. " col=" .. tostring(col)
-        .. " row=" .. tostring(row) .. " dropped=" .. tostring(count))
-    return count
+    if #q == 0 then r.breakDrops = nil end
 end
 -- ===== 与框架的接缝 =====-- ST.Refresh 是全框架共用的刷新入口（15 帧节拍、点击后刷新都走它）。
 -- 附魔面板有自己的绘制实现，这里包一层分派，其它四种 kind 仍走原实现。

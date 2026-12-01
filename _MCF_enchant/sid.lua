@@ -389,6 +389,7 @@ function MCF_ENCH.FromRoman(text)
     return total
 end
 function MCF_ENCH.Pack(ench)
+    if type(ench) == "string" then ench = MCF_ENCH.Unpack(ench) end
     if type(ench) ~= "table" then return nil end
     local parts = {}
     for id, level in MCF_SortedPairs(ench) do
@@ -416,11 +417,14 @@ function MCF_ENCH.Unpack(text)
     return ench
 end
 function MCF_ENCH.Get(entry, id)
-    if type(entry) ~= "table" or type(entry.ench) ~= "table" then return nil end
-    return entry.ench[id]
+    if type(entry) ~= "table" then return nil end
+    local ench = entry.ench
+    if type(ench) == "string" then ench = MCF_ENCH.Unpack(ench) end
+    return type(ench) == "table" and ench[id] or nil
 end
 function MCF_ENCH.Set(entry, id, level)
     if type(entry) ~= "table" or type(id) ~= "string" then return entry end
+    if type(entry.ench) == "string" then entry.ench = MCF_ENCH.Unpack(entry.ench) end
     local n = math.floor(tonumber(level) or 0)
     if n <= 0 then
         if type(entry.ench) == "table" then entry.ench[id] = nil end
@@ -434,6 +438,7 @@ function MCF_ENCH.Set(entry, id, level)
     return entry
 end
 function MCF_ENCH.Clone(ench)
+    if type(ench) == "string" then return MCF_ENCH.Unpack(ench) end
     if type(ench) ~= "table" then return nil end
     local out = {}
     for id, level in pairs(ench) do out[id] = math.floor(tonumber(level) or 0) end

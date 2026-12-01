@@ -81,6 +81,54 @@ function __MCF_SCOPE.Atan2(y, x)
     if y < 0 then return -math.pi * 0.5 end
     return 0
 end
+-- 附魔叠层所在模组根：优先用路径层解析 _MCF_enchant，拿不到再按同级目录兜底
+local glintRoot = nil
+function __MCF_SCOPE.GlintRoot()
+    if glintRoot ~= nil then return glintRoot end
+    local script = nil
+    if type(MCF_Target) == "function" then script = MCF_Target("_mcf_enchant") end
+    if type(script) == "string" and script ~= "" then
+        glintRoot = string.gsub(script, "/script%.lua$", "")
+    end
+    if glintRoot == nil or glintRoot == script then
+        local sid = __MCF_SCOPE.sidInstance or MCF_SID
+        local base = sid and sid.ModPath or ""
+        glintRoot = string.gsub(base, "/[^/]+$", "") .. "/_MCF_enchant"
+    end
+    return glintRoot
+end
+-- 附魔叠层特效路径：特效与贴图都在 _MCF_enchant 的 effects/ 下，用模组根拼接
+function __MCF_SCOPE.GlintEffect(key, mirror)
+    if type(key) ~= "string" or key == "" then return nil end
+    local file = "effects/glint_" .. key .. (mirror and "_flip" or "") .. ".lua"  -- 目标模组内相对路径
+    return __MCF_SCOPE.GlintRoot() .. "/" .. file
+end
+-- 手持物 -> 世界模型叠层类型；只列真正有独立手持模型的类型
+function __MCF_SCOPE.HeldGlintKey(item)
+    item = type(item) == "string" and item or ""
+    if item == "" then return nil end
+    if string.find(item, "^ench_book_", 1) ~= nil then return "book" end
+    if item == "bow" or string.sub(item, -4) == "_bow" then return "bow" end
+    if item == "crossbow" or item == "crossbow_loaded"
+        or string.find(item, "crossbow", 1, true) ~= nil then
+        return "crossbow"
+    end
+    if item == "shield" then return "shield" end
+    if item == "mace" then return "mace" end
+    if item == "fishing_rod" then return "fishing_rod" end
+    if item == "shears" then return "shears" end
+    local suffixes = {
+        { "_pickaxe", "pickaxe" }, { "_axe", "axe" }, { "_shovel", "shovel" },
+        { "_hoe", "hoe" }, { "_sword", "sword" }, { "_spear", "spear" },
+    }
+    for i = 1, #suffixes do
+        local suffix = suffixes[i][1]
+        if #item >= #suffix and string.sub(item, -#suffix) == suffix then
+            return suffixes[i][2]
+        end
+    end
+    return nil
+end
 -- 实例
 __MCF_SCOPE.ActorMT = {}
 __MCF_SCOPE.ActorMT.__index = __MCF_SCOPE.ActorMT
@@ -162,6 +210,11 @@ function __MCF_SCOPE.Actor.New(opts)
     self.holdTier = 0
 -- 当前穿在身上的护具材质：{ head=, chest=, legs=, feet= }，nil = 裸体
     self.armor = nil
+-- 附魔叠层开关：手持物是否带附魔、四件护具是否带附魔
+-- 由玩家模块每帧对账；变化时才重建挂件，避免每帧刷特效
+    self.holdGlint = false
+    self.armorGlint = {}
+    self.glintKey = nil
 -- 运动状态
     self.state = "idle"  -- idle / walk / run / crouch / crouch_walk / jump / swim
 -- / mine / place / crouch_mine / crouch_place

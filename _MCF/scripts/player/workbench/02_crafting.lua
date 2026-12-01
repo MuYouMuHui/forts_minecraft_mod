@@ -130,6 +130,14 @@ end
 function __MCF_SCOPE.IconName(index)
     return __MCF_SCOPE.CELL_PREFIX .. tostring(index)
 end
+-- 工作台格 / 背包格的附魔遮罩：复用背包 UI 的共享实现，子控件挂在图标下。
+-- 工作台自己维护计数器和缓存，帧号不会和背包 / 快捷栏互相带快。
+local function PaintGlint(parent, entry, size)
+    local ui = MCFModules and MCFModules.inventory_ui
+    if type(ui) ~= "table" or type(ui.EnchGlintPaint) ~= "function" then return end
+    ui.EnchGlintPaint(parent, "__glint", entry, size or 40,
+        __MCF_SCOPE.WB.glintCache, __MCF_SCOPE.WB.glintCounter or 0)
+end
 -- 物品栏图标 + 数量：把玩家背包当前内容画到容器贴图自带的槽位上
 function __MCF_SCOPE.RefreshInventory(actor)
     local total = __MCF_SCOPE.INV_COLS * (__MCF_SCOPE.INV_ROWS + 1)
@@ -150,6 +158,7 @@ function __MCF_SCOPE.RefreshInventory(actor)
         end
         __MCF_SCOPE.SetSprite(__MCF_SCOPE.ROOT, __MCF_SCOPE.SLOT_ICON .. tostring(slot), sprite)
         __MCF_SCOPE.SetText(__MCF_SCOPE.SLOT_ICON .. tostring(slot), __MCF_SCOPE.SLOT_COUNT .. tostring(slot), text)
+        PaintGlint(__MCF_SCOPE.SLOT_ICON .. tostring(slot), entry, g.iconSize)
 -- 耐久条：背包格里的工具 / 护具显示耐久（与背包面板同一口径，案板记状态不每帧重写）
         if ui ~= nil then
             local barFrac = nil
@@ -183,6 +192,7 @@ function __MCF_SCOPE.WB.Refresh()
             end
             __MCF_SCOPE.SetSprite(__MCF_SCOPE.ROOT, __MCF_SCOPE.IconName(i), sprite)
             __MCF_SCOPE.SetText(__MCF_SCOPE.IconName(i), __MCF_SCOPE.COUNT_PREFIX .. tostring(i), text)
+            PaintGlint(__MCF_SCOPE.IconName(i), entry, g.iconSize)
 -- 耐久条：3x3 合成格里的工具显示耐久（放在格子里等合成时也能看到剩余量）
             if ui ~= nil then
                 local barFrac = nil
@@ -220,12 +230,14 @@ function __MCF_SCOPE.WB.Destroy()
     __MCF_SCOPE.ResetSetterCache()
     __MCF_SCOPE.WithScreen(function()
         for i = 1, __MCF_SCOPE.CELLS do
+            __MCF_SCOPE.DeleteOne(__MCF_SCOPE.IconName(i), "__glint")
             __MCF_SCOPE.DeleteOne(__MCF_SCOPE.IconName(i), WB_BAR .. tostring(i))
             __MCF_SCOPE.DeleteOne(__MCF_SCOPE.IconName(i), WB_BARBG .. tostring(i))
             __MCF_SCOPE.DeleteOne(__MCF_SCOPE.IconName(i), __MCF_SCOPE.COUNT_PREFIX .. tostring(i))
             __MCF_SCOPE.DeleteOne("", __MCF_SCOPE.IconName(i))
         end
         for slot = 1, __MCF_SCOPE.INV_COLS * (__MCF_SCOPE.INV_ROWS + 1) do
+            __MCF_SCOPE.DeleteOne(__MCF_SCOPE.SLOT_ICON .. tostring(slot), "__glint")
             __MCF_SCOPE.DeleteOne(__MCF_SCOPE.SLOT_ICON .. tostring(slot), WB_SBAR .. tostring(slot))
             __MCF_SCOPE.DeleteOne(__MCF_SCOPE.SLOT_ICON .. tostring(slot), WB_SBARBG .. tostring(slot))
             __MCF_SCOPE.DeleteOne(__MCF_SCOPE.SLOT_ICON .. tostring(slot), __MCF_SCOPE.SLOT_COUNT .. tostring(slot))
@@ -249,6 +261,9 @@ function __MCF_SCOPE.WB.Destroy()
     __MCF_SCOPE.WB.built = false
     __MCF_SCOPE.WB.cellBars = {}
     __MCF_SCOPE.WB.slotBars = {}
+    __MCF_SCOPE.WB.glintCache = {}
+    __MCF_SCOPE.WB.glintClock = 0
+    __MCF_SCOPE.WB.glintCounter = 0
 end
 function __MCF_SCOPE.WB.Build()
     __MCF_SCOPE.WB.Destroy()

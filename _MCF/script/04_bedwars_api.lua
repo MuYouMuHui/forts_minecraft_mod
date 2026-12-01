@@ -375,10 +375,13 @@ function MCF_BW_AddExp(params)
         pidS, amountS, xS, yS, token = pid2, amt2, x2, y2, tok2
         levelS = nil
     end
-    local pid, amount = tonumber(pidS), tonumber(amountS)
-    local x, y = tonumber(xS) or 0, tonumber(yS) or 0
-    if pid == nil or pid <= 0 or amount == nil or amount <= 0
-        or type(token) ~= "string" then return false end
+    return Grid.BedWarsExp.Credit(tonumber(pidS), tonumber(amountS), tonumber(levelS),
+        tonumber(xS) or 0, tonumber(yS) or 0, token)
+end
+-- 同一共同动作直接入账；旧事件格式由上面的接收器适配。
+function Grid.BedWarsExp.Credit(pid, amount, level, x, y, token)
+    if type(pid) ~= "number" or pid <= 0 or type(amount) ~= "number" or amount < 1
+        or type(token) ~= "string" or token == "" then return false end
     local d = EnsureTables()
     if d.mcfBWExpTokens[token] == true then return false end
     d.mcfBWExpTokens[token] = true
@@ -388,8 +391,7 @@ function MCF_BW_AddExp(params)
     -- 这里只按发送端给的 level 加，LevelGain=false 时退回"按阈值推导"的老算法。
     local cfg = (type(Grid) == "table") and Grid.ExpConfig or nil
     local directGain = (type(cfg) == "table" and cfg.LevelGain ~= false)
-    local gain = math.floor(tonumber(levelS) or 0)
-    if levelS == nil then gain = math.floor(amount) end
+    local gain = math.floor(level or amount)
     if directGain and gain > 0 then
         local have = math.max(0, math.floor(tonumber(d.mcfLevel[pid]) or 1))
         d.mcfLevel[pid] = have + gain
@@ -420,4 +422,82 @@ function MCF_BW_ReturnCancel(params)
     end
     local ok, applied = MCF_Invoke(Grid.BedWarsReturn.Cancel, params)
     return ok and applied == true
+end
+-- 世界包在共同事件内按同一快照调用；购物和经验余额仍归核心包。
+function mcf_enchant_draws() -- 每组档位使用已存档的 API 随机池
+    local values = {}
+    for i = 1, 10 do values[i] = MCFRandPool.TakeInt(1, 1000000) end
+    return values
+end
+local function settleEnchantment(spec) -- 先验证余额和出货位置，再一次提交
+    local pid, cost, token = spec.pid, spec.cost, spec.token
+    local rec = MCFNet.Canonical(pid)
+    if not rec or not MCFNet.Alive(pid) or tonumber(rec.worldIndex or 0) ~= (spec.dim or 0) then return false end
+    if Grid.BlockSync.NameAt(spec.dim or 0, spec.col, spec.row) ~= spec.block then return false end
+    local x, y = Grid.Grid.WorldFromCell(spec.col, spec.row)
+    if not x or not y then return false end
+    local receipts = data.mcfEnchantReceipts or {}
+    data.mcfEnchantReceipts = receipts
+    if receipts[pid] == token then return true end
+    local pool = data.mcfXP and data.mcfXP[pid] or 0
+    if cost > 0 and Grid.ExpLevelFromTotal(pool) < cost then return false end
+    local function pay() -- 扣费仍使用原经验等级公式和幂等入口
+        if cost == 0 then return true end
+        return MCF_XP_Spend(string.format("%d|%d|%s", pid, cost, token))
+    end
+    local stack = spec.output
+    if stack then
+        local function accept(n)
+            if n == stack.count and pay() then return n end
+            return 0
+        end
+        if MCFPlayers.AddItem(pid, stack.item, stack.count, stack.dur, stack.ench, accept) == stack.count then
+            MCFNet.BumpInventory(rec)
+        else
+            local key = "enchout_" .. token
+            if not MCFItems.CanSpawn(stack.item, x, y, key, data.mcfItems) or not pay() then return false end
+            if not mcf_items_spawn_shared(stack.item, stack.count, x, y, key, 0, 0, 0, 0.94, spec.dim or 0,
+                stack.dur, stack.ench) then
+                if cost > 0 then data.mcfXP[pid] = pool; data.mcfXPSpendTokens[token] = nil end
+                return false
+            end
+        end
+    elseif not pay() then return false end
+    receipts[pid] = token
+    return true
+end
+function mcf_enchant_checkout(spec) -- 世界事务的核心侧入口
+    if type(spec) ~= "table" or type(spec.token) ~= "string" or not spec.token:match("^[%w_]+$")
+        or not MCFNet.Int(spec.pid, 1, 159999) or not MCFNet.Int(spec.cost, 0, 1000)
+        or not MCFNet.Int(spec.col, 0, 1000000) or not MCFNet.Int(spec.row, 0, 1000000)
+        or (spec.block ~= "enchanting_table" and spec.block ~= "anvil") then return false end
+    return MCFNet.SharedCall(settleEnchantment, spec)
+end
+-- 本机打开台面时采样已确认维度，仅写入将要发送的意图。
+function mcf_enchant_player_dim(pid)
+    local rec = MCFNet.Canonical(pid)
+    return rec and rec.worldIndex or 0
+end
+-- 书架只查指定维度的共同方块，跳过本机视口和放置预测。
+function mcf_enchant_shelves(dim, col, row, radius, cap)
+    local n = 0
+    for dc = -radius, radius do
+        for dr = -radius, radius do
+            if (dc ~= 0 or dr ~= 0) and Grid.BlockSync.NameAt(dim, col + dc, row + dr) == "bookshelf" then
+                n = n + 1
+                if n >= cap then return cap end
+            end
+        end
+    end
+    return n
+end
+-- 世界包脱离拆除回调栈后提交确定性掉落。
+function mcf_enchant_drop_contents(job)
+    local x, y = Grid.Grid.WorldFromCell(job.col, job.row)
+    if not x or not y then return false end
+    local stack = job.stack
+    local state = data.mcfItems
+    if state and ((state.byKey and state.byKey[job.token]) or (state.retiredKeys and state.retiredKeys[job.token])) then return true end
+    return mcf_items_spawn_shared(stack.item, stack.count, x, y, job.token, 0, 0, 0, 0.94,
+        job.dim, stack.dur, stack.ench) == true
 end

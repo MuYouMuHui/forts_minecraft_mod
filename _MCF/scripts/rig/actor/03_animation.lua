@@ -61,7 +61,8 @@ function __MCF_SCOPE.ActorMT:PlaceAttachments(nowSec, facing, sup, unit, ox, oy)
 -- isBowCard 由 02_pose 的 RefreshAttachments 打在 spec 上；这里**只读**它，
 -- 真正重建仍然靠 SetHold -> RefreshAttachments，不会每帧建特效。
             local effMain, effMirror = spec.effect, spec.mirrorEffect
-            if spec.isBowCard == true and type(MCFActors) == "table"
+            if spec.isBowCard == true and spec.isGlint ~= true
+                and type(MCFActors) == "table"
                 and type(MCFActors.Settings) == "table"
                 and type(MCFActors.Settings.Components) == "table"
                 and MCFActors.Settings.Components.BowCardFollowStage ~= false then
@@ -101,7 +102,7 @@ function __MCF_SCOPE.ActorMT:PlaceAttachments(nowSec, facing, sup, unit, ox, oy)
 -- 贴图主轴在贴图坐标里是 45°（枪尖朝右上），世界仰角 = 45 + 部件角 + 附件角，
 -- 所以要把仰角定成 pitch，附件角 = pitch − 45 − 手臂当前角。
 -- 朝左时贴图换 _flip 且方向 x 取反，仰角不变，左右严格对称。
-            if slot == "tool" and spec.isSpearCard == true then
+            if (slot == "tool" or slot == "glint_tool") and spec.isSpearCard == true then
                 local name = self.animName
                 local pitchKey = nil
                 if name == "spear_thrust" then
@@ -157,7 +158,9 @@ function __MCF_SCOPE.ActorMT:PlaceAttachments(nowSec, facing, sup, unit, ox, oy)
 -- 镜像变换 M(x,y) = (−x, y) → 期望镜像图朝向 (sinθ, cosθ)。
 -- 代码给的是 wux = −sinθ、wuy = cosθ，正好等于 M(原图 dir)。✓
             local mirrorDir = true
-            if (slot == "tool" or slot == "offhand") and type(effMirror) ~= "string" then
+            if (slot == "tool" or slot == "offhand"
+                or slot == "glint_tool" or slot == "glint_offhand")
+                and type(effMirror) ~= "string" then
                 mirrorDir = false
             end
             local mirrorAngle = tonumber(spec.angleMirror)
@@ -173,7 +176,7 @@ function __MCF_SCOPE.ActorMT:PlaceAttachments(nowSec, facing, sup, unit, ox, oy)
 -- 公式：弓身轴角 = 贴图x轴角 − tilt（tilt = 弓身在贴图里相对 x 轴的角度）
 -- 要弓身轴垂直于弹道，就得让贴图 x 轴再多转 45°，即 baseAngle 里减去 tilt。
 -- ⇒ HoldAngleBowTilt = −45 时，实际等效于 HoldAngleBowPerp = 135。
-            if slot == "tool" and spec.isBowCard == true
+            if (slot == "tool" or slot == "glint_tool") and spec.isBowCard == true
                 and (self.drawActive == true or self.raisedPose == true)
                 and type(self.bowAimLocalDeg) == "number" then
                 local bowMode = "align"
@@ -204,7 +207,7 @@ function __MCF_SCOPE.ActorMT:PlaceAttachments(nowSec, facing, sup, unit, ox, oy)
 -- ⇒ 盾面正立、正对前方；贴图 x 轴变成世界水平，盾的左右边也不歪。
 -- HoldAngleShieldBias 是留给手感的微调角（正 = 逆时针偏一点），默认 0 = 完全竖直。
 -- 朝左时照旧走 mirrorDir（_flip 贴图 + 方向 x 取反），因此左右严格对称。
-            if slot == "tool" and spec.isShieldCard == true then
+            if (slot == "tool" or slot == "glint_tool") and spec.isShieldCard == true then
                 local shieldMode = "world"
                 if type(__MCF_SCOPE.ComponentString) == "function" then
                     local m = __MCF_SCOPE.ComponentString("HoldAngleShieldMode", "world")
@@ -242,6 +245,8 @@ function __MCF_SCOPE.ActorMT:PlaceAttachments(nowSec, facing, sup, unit, ox, oy)
             if type(effect) == "string" and effect ~= "" then
                 local slotKey = "att:" .. slot
                 local forceRespawn = (self.bornNow ~= nil and self.bornNow[bone] == true)
+-- 叠层不跟身体部件强制重建：nowSec 粒度过粗时 bornNow 会连续为真，每帧重开特效会让帧序列永远停在第一帧
+                if string.sub(slot, 1, 6) == "glint_" then forceRespawn = false end
 -- 手持件的世界锚点（贴图中心，含镜像/朝向修正后的最终位置）：
 -- 外部表现层直接读它对准手持物（scripts/fishing_rod.lua 的鱼线起点），
 -- 不用在层外再猜一遍手臂几何。

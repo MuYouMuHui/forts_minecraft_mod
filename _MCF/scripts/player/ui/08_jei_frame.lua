@@ -146,7 +146,7 @@ local RETRY_GAP = 30
 local function CanBuild()
     return (JEI.frames or 0) - (JEI.failFrame or -1e9) >= RETRY_GAP
 end
-local function FrameImpl()
+local function FrameImpl(timeDelta)
     JEI.frames = (JEI.frames or 0) + 1
 -- ★ 模式限定物品（床战兑换箱等）：注册发生在开局投票结算帧，晚于 JEI 的
 -- 一次性快照（Load 阶段取一次、整局不再取）—— data.mcfMode 变化时重取
@@ -233,6 +233,9 @@ local function FrameImpl()
         return
     end
     if not JEI.visible then return end
+    if type(JEI.RefreshGlint) == "function" then
+        JEI.RefreshGlint(timeDelta)
+    end
     local m = JEI.M()
     local sw = JEI.ScreenW()
     if sw ~= JEI.sw then
@@ -316,7 +319,7 @@ end
 function JEI.OnFrame(timeDelta)
     if type(JEI.settings) ~= "table" or JEI.settings.enabled == false then return false end
     MCF_Invoke(__MCF_SCOPE.RunScreen, function()
-        FrameImpl()
+        FrameImpl(timeDelta)
         return true
     end)
     return true

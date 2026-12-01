@@ -111,13 +111,17 @@ local function MuzzleAndDir(actor)
     return muzzleX, muzzleY, dirX, dirY, cell
 end
 -- 消耗 1 个（照 vitals/07_ranged.lua 的 TakeOneArrow 口径：跨端同步扣格）
-local function ConsumeOne(actor, item)
+local function ConsumeOne(actor, item, preferred)
     if type(actor) ~= "table" then return false end
     if type(MCFPlayers) ~= "table" then return false end
     local P = MCFPlayers
     local Set = P.SetSlotAndBroadcast
     local slot, count = nil, 0
-    if type(P.Slots) == "function" then
+    if preferred then
+        local held = P.Slot(actor, preferred)
+        if not held or held.item ~= item then return false end
+        slot, count = preferred, tonumber(held.count) or 0
+    elseif type(P.Slots) == "function" then
         local okS, slots = MCF_Invoke(P.Slots, actor)
         if okS and type(slots) == "table" then
             local keys = {}
@@ -496,7 +500,7 @@ end
 -- 位置与速度是共享射弹字段，各端按同一份物理帧算出同一结果（确定性）。
 local function TridentStep(rec, frame)
     if rec == nil or rec.returning ~= true then return end
-    local ownerPid = tonumber(rec.owner) or 0
+    local ownerPid = tonumber(rec.returnOwner or rec.owner) or 0
     local rec2 = nil
     if type(data) == "table" and type(data.mcfPlayers) == "table"
         and type(data.mcfPlayers.byId) == "table" then
@@ -554,22 +558,11 @@ local function TridentThrow(actor, ctx)
         if ctx ~= nil then ctx.handled = true end
         return true
     end
--- 出手前把这一格的附魔/耐久抄下来：ConsumeOne 之后格子已经清空
-    local entry = nil
-    if type(MCFPlayers) == "table" and type(MCFPlayers.Slots) == "function" then
-        local okS, slots = MCF_Invoke(MCFPlayers.Slots, actor)
-        if okS and type(slots) == "table" then
-            local keys = {}
-            for k, e in pairs(slots) do
-                if type(k) == "number" and type(e) == "table" and e.item == "trident" then
-                    keys[#keys + 1] = k
-                end
-            end
-            table.sort(keys)
-            if #keys > 0 then entry = slots[keys[1]] end
-        end
-    end
-    if ConsumeOne(actor, "trident") ~= true then return false end
+    local slot = MCFActors.SelectedBagSlot(actor)
+    local entry = slot and MCFPlayers.Slot(actor, slot)
+    if not entry or entry.item ~= "trident" then return false end
+    local dur, ench = tonumber(entry.dur), MCF_ENCH.Clone(entry.ench)
+    if ConsumeOne(actor, "trident", slot) ~= true then return false end
     local muzzleX, muzzleY, dirX, dirY, cell = MuzzleAndDir(actor)
     local speed = Num(cfg.ThrowSpeed, 18, 1, 200)
     local frame = 0
@@ -578,21 +571,12 @@ local function TridentThrow(actor, ctx)
         dirX * speed * cell, dirY * speed * cell, pid, tonumber(actor.teamId) or 0, frame)
     if rec == nil then
         if type(MCFPlayers) == "table" and type(MCFPlayers.AddItem) == "function" then
-            MCF_Invoke(MCFPlayers.AddItem, actor, "trident", 1)
+            MCF_Invoke(MCFPlayers.AddItem, actor, "trident", 1, dur, ench)
         end
         return false
     end
--- 附魔与耐久挂在射弹记录上：落地掉落 / 忠诚回收要用它们还原同一把戟
-    if type(entry) == "table" then
-        rec.itemDur = tonumber(entry.dur)
-        if type(entry.ench) == "table" then
-            rec.ench = {}
-            local id, level
-            for id, level in pairs(entry.ench) do rec.ench[id] = level end
-            rec.loyalty = tonumber(entry.ench.loyalty) or 0
-            rec.impaling = tonumber(entry.ench.impaling) or 0
-        end
-    end
+    rec.itemDur, rec.ench = dur, ench
+    if ench then rec.loyalty, rec.impaling = ench.loyalty or 0, ench.impaling or 0 end
     if R ~= nil and type(R.Sync) == "table" and type(R.Sync.BroadcastShot) == "function" then
         MCF_Invoke(R.Sync.BroadcastShot, rec, 0, frame)
     end

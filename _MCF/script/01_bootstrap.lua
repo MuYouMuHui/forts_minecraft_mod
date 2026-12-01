@@ -140,6 +140,8 @@ __MCF_SCOPE.SID.Load("scripts/bedwars/shop_catalog.lua")  -- 配置编译 / 物�
 __MCF_SCOPE.SID.Load("scripts/bedwars/shop.lua")  -- 购买 UI（主包自建，不依赖 _MCF_world）
 __MCF_SCOPE.SID.Load("scripts/bedwars/drops.lua")  -- 岛屿资源掉落发生器（帧号计时器）
 __MCF_SCOPE.SID.Load("scripts/bedwars/experience.lua")  -- 经验 / 等级 / 经验条
+__MCF_SCOPE.SID.Load("scripts/player/experience_orbs.lua")
+__MCF_SCOPE.SID.Load("scripts/player/orb_view.lua")
 __MCF_SCOPE.SID.Load("scripts/bedwars/deathexp.lua")  -- 死亡经验：保留 / 一半 / 全部（击中句柄 + 转移给击杀者）
 __MCF_SCOPE.SID.Load("scripts/bedwars/return_charge.lua")  -- 回城火药：右键读条 5 秒回主岛
 -- 起床战争：持有量上限的定期兜底清扫。
@@ -608,6 +610,19 @@ function mcf_api_IsSolidWorld(x, y)
     local top = Blocks.SolidTopY(row, height, mcf_api_GetUpSign())
     if top == nil then return true end
     return (top - y) * mcf_api_GetUpSign() >= 0
+end
+-- 掉落物共同碰撞以实体维度查询地形，预测格和摄像机不参与。
+function mcf_api_ItemTerrain(dim, kind, x, y)
+    local fn = kind == "solid" and mcf_api_IsSolidWorld or kind == "surface" and mcf_api_SurfaceAtWorld
+        or kind == "liquid" and mcf_api_LiquidAtWorld
+    if not fn then return nil end
+    local previous = Blocks.SetPredictBlind(true)
+    local ok, value
+    if Blocks.viewDim == dim then ok, value = pcall(fn, x, y, 1)
+    else ok, value = pcall(Blocks.WithViewDim, dim, fn, x, y, 1) end
+    Blocks.SetPredictBlind(previous)
+    if not ok then error(value, 0) end
+    return value
 end
 -- 某个网格格是否参与碰撞（人物物理用；床这类半格方块仍然算实心）
 function mcf_api_IsSolidCell(col, row)

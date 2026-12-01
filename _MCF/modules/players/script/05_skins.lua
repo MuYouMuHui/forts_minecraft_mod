@@ -567,7 +567,7 @@ function MCFActors.OnUpdate(timeDelta)
 -- 快捷栏也是屏幕控件，在显示帧里维护最稳。
             local hotbar = MCFPlayers.UI.Hotbar
             if type(hotbar) == "table" and type(hotbar.OnFrame) == "function" then
-                MCF_Invoke(hotbar.OnFrame, __MCF_SCOPE.State.controlled)
+                MCF_Invoke(hotbar.OnFrame, __MCF_SCOPE.State.controlled, timeDelta)
             end
 -- 三条状态条（护甲 / 饱食度 / 生命）画在快捷栏正上方：
             local vitalsBar = MCFPlayers.UI.VitalsBar

@@ -207,7 +207,6 @@ local function RegisterBlocks()
             } })
             if type(ret) == "table" and ret.ok == true then
 -- 注册器回的 id 是方块名；数字 id 由方块系统自己分配，这里只记"已登记"
-                State.blockIds[spec.name] = 1
                 local item = B.CallRaw("_mcf", "mcf_register_item", { {
                     id = spec.name,
                     label = spec.label,
@@ -222,7 +221,9 @@ local function RegisterBlocks()
                     descriptionEn = spec.descriptionEn,
                     descriptionRu = spec.descriptionRu,
                 } })
-                if not (type(item) == "table" and item.ok == true) then
+                if type(item) == "table" and item.ok == true then
+                    State.blockIds[spec.name] = 1
+                else
                     pending = pending + 1
                 end
             else

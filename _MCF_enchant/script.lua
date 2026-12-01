@@ -37,6 +37,11 @@ end
 -- ===== 跨模组调用入口 =====
 -- 设备类型查询：功能站框架没认出来时由这里兜底（方块名 -> 界面类型）。
 -- 正常路径是 _MCF_world 的 mcf_functions_station_kind 先命中它自己注册的映射。
+function mcf_enchant_rules() -- 世界包读取同一套附魔台与铁砧配置
+    local cfg = MCFE.Register.Config()
+    if not cfg then return nil end
+    return { Table = cfg.Table, Anvil = cfg.Anvil }
+end
 function mcf_enchant_station_kind(name)
     if name == "enchanting_table" then return "enchant_table" end
     if name == "anvil" then return "anvil" end

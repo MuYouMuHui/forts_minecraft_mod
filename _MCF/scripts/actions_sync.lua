@@ -389,31 +389,17 @@ local function ApplyBlockAction(params)  -- 所有实例共同验证生命代数
 -- 详见 scripts/blocks/chest_break.lua 的文件头说明。
             MCF_Invoke(Grid.ChestBreak.Drop, col, row, dropSeed, false)
         elseif type(MCF_CallScript) == "function" then
-            MCF_CallScript(MCF_Target("_mcf_functions"), -1, "mcf_functions_on_block_broken", { name, col, row, dropSeed }, nil)
+            MCF_CallScript(MCF_Target("_mcf_functions"), -1, "mcf_functions_on_block_broken", { name, col, row, dropSeed, dim }, nil)
         end
--- 附魔拓展：附魔台 / 铁砧被挖掉时由拓展模组归还台内物品（书架无状态不用管）
-        if (name == "enchanting_table" or name == "anvil") and type(MCF_CallScript) == "function" then
-            MCF_CallScript(MCF_Target("_mcf_enchant"), -1, "mcf_enchant_block_broken", { name, col, row, dropSeed }, nil)
-        end
--- 矿物经验：《我的世界》口径 —— 含经验矿物被玩家挖掉时按种子随机生成经验球。
--- 经验球 = xp_ 前缀掉落（count 段 = 经验点数），拾取转经验见 player/actions_sync.lua。
-        local oreExp = (type(Grid) == "table" and type(Grid.ExpConfig) == "table")
-            and Grid.ExpConfig.OreXP or nil
-        if type(oreExp) == "table" and type(oreExp[name]) == "table"
-            and type(mcf_items_spawn_shared) == "function" then
-            local lo = math.max(0, math.floor(tonumber(oreExp[name][1]) or 0))
-            local hi = math.max(lo, math.floor(tonumber(oreExp[name][2]) or lo))
-            local seed = 0
-            for seedByte = 1, #dropSeed do
-                seed = (seed * 131 + string.byte(dropSeed, seedByte)) % 2147483647
-            end
-            local amount = (hi > lo) and (lo + seed % (hi - lo + 1)) or lo
+-- 成功破坏后按矿物范围从共同随机池取值。
+        local range = Grid.ExpConfig.OreXP and Grid.ExpConfig.OreXP[name]
+        if Grid.ExpConfig.Enabled ~= false and type(range) == "table" then
+            local lo = math.max(0, math.floor(tonumber(range[1]) or 0))
+            local hi = math.max(lo, math.floor(tonumber(range[2]) or lo))
+            local amount = hi > lo and MCFRandPool.TakeInt(lo, hi) or lo
             if amount > 0 then
                 local wx, wy = Grid.Grid.WorldFromCell(col, row)
-                if wx ~= nil and wy ~= nil then
-                    mcf_items_spawn_shared("experience_orb", amount, wx, wy,
-                        "xp_" .. dropSeed .. ":" .. name, 0, 0, 0, 0.94, Blocks.viewDim)
-                end
+                Grid.ExperienceOrbs.Spawn(amount, wx, wy, dim, "xp_" .. dropSeed .. ":" .. name)
             end
         end
 -- 破坏后音效：按“被破坏方块类型”播一次（统一的类型播放表）

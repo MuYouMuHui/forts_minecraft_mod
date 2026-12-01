@@ -264,7 +264,6 @@ function __MCF_SCOPE.UI.ApplyInventory(actor)
         if not __MCF_SCOPE.UI.built or not __MCF_SCOPE.Exists() then return false end
         __MCF_SCOPE.SyncItemSprites()
     local s = __MCF_SCOPE.UI.settings
-    __MCF_SCOPE.UI.glintCounter = (__MCF_SCOPE.UI.glintCounter or 0) + 1  -- glint 帧推进
 -- 图标像素尺寸：耐久条按图标大小定形（与 Build 里同一套算式，不能差一像素）
     local ux, uy = __MCF_SCOPE.UX(), __MCF_SCOPE.UY()
     local iconW = s.iconSize * ux
@@ -381,6 +380,9 @@ function __MCF_SCOPE.UI.ApplyInventory(actor)
             end
             if ok then __MCF_SCOPE.UI.lastText[key] = text end
         end
+-- 附魔闪光遮罩层：合成格内的附魔物品同样叠一层
+        __MCF_SCOPE.EnchGlintPaint(name, "__glint", entry, iconW,
+            __MCF_SCOPE.UI.lastGlints, __MCF_SCOPE.UI.glintCounter)
     end
 -- 结果槽：有匹配配方时显示产物，否则空
     local resSprite = s.emptyItemSprite
@@ -447,6 +449,9 @@ function __MCF_SCOPE.UI.ApplyInventory(actor)
                         barFrac, { w = iconW, h = iconH })
                 end
             end
+-- 附魔闪光遮罩层：护具槽与背包格同款
+            __MCF_SCOPE.EnchGlintPaint(__MCF_SCOPE.ARMOR_ICON .. tostring(i), "__glint", entry, iconW,
+                __MCF_SCOPE.UI.lastGlints, __MCF_SCOPE.UI.glintCounter)
         end
     end
 -- 副手槽（1 个）：图标 + 数量文字
@@ -475,9 +480,45 @@ function __MCF_SCOPE.UI.ApplyInventory(actor)
             end
             if ok then __MCF_SCOPE.UI.lastText.offhand = text end
         end
+-- 附魔闪光遮罩层：副手槽与背包格同款
+        __MCF_SCOPE.EnchGlintPaint(__MCF_SCOPE.OFFHAND_ICON, "__glint", entry, iconW,
+            __MCF_SCOPE.UI.lastGlints, __MCF_SCOPE.UI.glintCounter)
     end
     return true
     end)
+end
+-- 每显示帧只推进遮罩帧：背包对账 0.4 秒一次，靠 ApplyInventory 驱动会几十秒转一圈。
+function __MCF_SCOPE.UI.RefreshGlint(actor, timeDelta)
+    if not __MCF_SCOPE.UI.built or not __MCF_SCOPE.UI.visible then return end
+    if type(__MCF_SCOPE.EnchGlintPaint) ~= "function" then return end
+    __MCF_SCOPE.UI.glintClock = __MCF_SCOPE.EnchGlintNow(timeDelta)
+    local counter = __MCF_SCOPE.UI.glintClock * 60
+    __MCF_SCOPE.UI.glintCounter = counter
+    local s = __MCF_SCOPE.UI.settings
+    local iconW = s.iconSize * __MCF_SCOPE.UX()
+    local cache = __MCF_SCOPE.UI.lastGlints
+    local items = __MCF_SCOPE.CollectItems(actor)
+    local i
+    for i = 1, s.slotCount do
+        __MCF_SCOPE.EnchGlintPaint(__MCF_SCOPE.ITEM_PREFIX .. i, "__glint",
+            items[i], iconW, cache, counter)
+    end
+    if type(__MCF_SCOPE.UI.craftCells) == "table" then
+        for i = 1, __MCF_SCOPE.CRAFT_CELLS do
+            __MCF_SCOPE.EnchGlintPaint(__MCF_SCOPE.CRAFT_ICON .. tostring(i), "__glint",
+                __MCF_SCOPE.UI.craftCells[i], iconW, cache, counter)
+        end
+    end
+    if s.armorSlots ~= false then
+        for i = 1, __MCF_SCOPE.ARMOR_CELLS do
+            __MCF_SCOPE.EnchGlintPaint(__MCF_SCOPE.ARMOR_ICON .. tostring(i), "__glint",
+                __MCF_SCOPE.ArmorEntry(actor, i), iconW, cache, counter)
+        end
+    end
+    if s.offhandSlots ~= false then
+        __MCF_SCOPE.EnchGlintPaint(__MCF_SCOPE.OFFHAND_ICON, "__glint",
+            __MCF_SCOPE.OffhandEntry(actor), iconW, cache, counter)
+    end
 end
 -- 合成格（背包 2x2）
 function __MCF_SCOPE.CallFunctions(fnName, args)

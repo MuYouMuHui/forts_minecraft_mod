@@ -94,6 +94,9 @@ do
         { "bucket", 1 },  -- 空桶
         { "water_bucket", 1 },  -- 水桶
         { "lava_bucket", 1 },  -- 岩浆桶
+        { "anvil", 1 },  -- 铁砧（方块本体由附魔拓展注册）
+        { "enchanting_table", 1 },  -- 附魔台（方块本体由附魔拓展注册）
+        { "lapis_lazuli", 64 },  -- 青金石一组（附魔台耗材）
     }
     I.BonusStartItemsMod = "3776674378"
     I.BonusStartItemsModes = { "Skirmish", "Sandbox", "Multiplayer" }

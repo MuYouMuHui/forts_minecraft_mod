@@ -354,8 +354,8 @@ function N.Install()
         local pid = tonumber(values[1])  -- 人物稳定编号
         local rec = N.Canonical(pid)  -- 共同人物记录
 -- 字段顺序必须和发送端 scripts/player/remote/02_remote.lua 的 R.SendPose 一致：
---   新格式 pid|dim|x|y|facing|anim|skin|held|alive|head|stage（11 段）
---   第 11 段是手持阶段，只给远端表现层用，这里按位置取值不受影响
+--   新格式 pid|dim|x|y|facing|anim|skin|held|alive|head|stage|heldGlint|armorMask（13 段）
+--   前 11 段的含义不变；末尾附魔开关只给远端表现层用，这里按位置取值不受影响
 --   旧格式 pid|x|y|facing|anim|skin|held|alive[|head]（8/9 段，没有 dim）
 -- 这里以前按旧格式从第 2 段取 x：dim(0) 被当成 x、真实 x 被当成 y，
 -- 共同记录坐标恒错位（日志 ax=0 ay=-3175.2 dist=45.49），

@@ -636,30 +636,11 @@ function actors_inventory_give_enchanted(id, item, count, dur, ench)
     local key = id
     if actor ~= nil then key = actor.playerId or actor.id end
     if key == nil then return false end
-    if MCFPlayers == nil or type(MCFPlayers.Slots) ~= "function" then return false end
-    local maxStack = math.max(1, math.floor(tonumber(MCFPlayers.MaxStackOf(item)) or 64))
-    local total = math.max(9, math.floor(tonumber(MCFPlayers.SLOT_COUNT) or 36))
-    local slots = MCFPlayers.Slots(key)
-    if type(slots) ~= "table" then return false end
-    local empty, partial = nil, nil
-    local i
-    for i = 1, total do
-        local entry = slots[i]
-        if type(entry) ~= "table" or type(entry.item) ~= "string" or entry.item == "" then
-            if empty == nil then empty = i end
-        elseif entry.item == item and ench == nil then
-            local cur = math.floor(tonumber(entry.count) or 0)
-            if cur > 0 and cur < maxStack and partial == nil then partial = i end
-        end
+    if type(MCFPlayers.AddItem) ~= "function" then return false end
+    local function whole(capacity) -- 此接口的布尔成功值表示整批发放
+        return capacity == count and count or 0
     end
-    local slot = partial or empty
-    if slot == nil then return false end
-    if partial ~= nil then
-        local cur = math.floor(tonumber(slots[partial].count) or 0)
-        local put = math.min(maxStack - cur, count)
-        return actors_inventory_slot_set(key, partial, item, cur + put, nil, nil) == true
-    end
-    return actors_inventory_slot_set(key, slot, item, math.min(maxStack, count), dur, ench) == true
+    return MCFPlayers.AddItem(key, item, count, dur, ench, whole) == count
 end
 -- 作弊发放的跨端广播（需求 m00003）
 -- 症状：JEI 作弊模式给"指定玩家"（不是自己）加物品时，只有动手的那台机器

@@ -49,6 +49,10 @@ __MCF_SCOPE.WB.cell = nil  -- { col =, row = } 打开的是哪一台工作台
 __MCF_SCOPE.WB.cells = {}  -- 本机渲染缓存：1..9 -> { item=, count=, dur= }
 __MCF_SCOPE.WB.cellBars = {}  -- 合成格耐久条账本：1..9 -> 上次画的状态
 __MCF_SCOPE.WB.slotBars = {}  -- 背包格耐久条账本：1..36 -> 上次画的状态
+-- 附魔遮罩：cache 记每格上次精灵，clock 按秒累计后换算成 60 帧计数（和背包 / 快捷栏同速）
+__MCF_SCOPE.WB.glintCache = {}
+__MCF_SCOPE.WB.glintClock = 0
+__MCF_SCOPE.WB.glintCounter = 0
 __MCF_SCOPE.WB.matched = nil
 __MCF_SCOPE.WB.signature = ""
 __MCF_SCOPE.WB.status = ""

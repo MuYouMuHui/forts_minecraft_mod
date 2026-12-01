@@ -27,6 +27,7 @@ local eatSequences = {}  -- 本机吃食物请求序号
 local eatNext = {}  -- 本机发送节流 不用于共同生命结算
 local hitSequences = {}  -- 每个攻击者独立的请求序号
 local suicideSequences = {}  -- 自杀请求序号（按人物独立，不复用 hitSequences）
+local pickupPlayerKeys = {}
 local pickupSequences = {}  -- 本机拾取请求序号
 -- 爆炸类命中来源的两种写法：TNT = "explosion"、火焰弹 = "explosion_fire"
 -- （弹种变体由 scripts/explosion.lua 发出，接收端据它叠加击退倍率，
@@ -857,9 +858,7 @@ end
 -- 共同拾取（唯一结算点）：先过幂等 / 1 秒间隔 / 距离 / 冷却，再走物品模块的
 -- 严格认领（TakeStrict）。所有端在同一帧读同一份 data，算出的结果必然一致；
 -- 同一颗掉落只有一个玩家能认领成功，且只生效一次。
-local function ApplyPickup(params)
-    if type(params) ~= "string" then return false end
-    local ps, gs, ss, ds = params:match("^(%d+)|(%d+)|(%d+)|(%d+)$")  -- 拾取请求字段
+local function ApplyPickup(ps, gs, ss, ds) -- 单球认领和背包提交的唯一实现
     local pid, generation = N.Int(ps, 1, 159999), N.Int(gs, 0, 16000000)  -- 人物编号及生命代数
     local sequence, dropId = N.Int(ss, 1, 16000000), N.Int(ds, 1, 16000000)  -- 请求号及共同掉落编号
     if not pid or not generation or not sequence or not dropId or not N.Alive(pid) then return false end
@@ -892,31 +891,10 @@ local function ApplyPickup(params)
     local dx, dy = (tonumber(rec.x) or 0) - (tonumber(info.x) or 0),
         (tonumber(rec.y) or 0) - (tonumber(info.y) or 0)  -- 共同位置差
     local radius = ((tonumber(A.Config and A.Config.pickupRadius) or 0.9) + 0.75) * 128  -- 包含一个姿态包延迟余量的共同拾取范围
-    if dx * dx + dy * dy > radius * radius then return false end
--- 起床战争：岛屿掉落物（bw_ 前缀）不进背包，直接兑换经验（原逻辑从
--- player/pickup.lua 的本地分支搬到这里 —— 结算必须和认领在同一个共同帧里，
--- 否则"经验加了、地上那颗没扣"或反过来，都是刷物品的口子）。
-    -- 经验球（xp_ 前缀）不进背包：数量段 = 经验点数，拾取直接转经验。
-    -- 与矿石经验掉落配对（break 侧在 scripts/actions_sync.lua 的破坏分支）。
-    local orbKey = tostring(info.key or "")
-    if string.sub(orbKey, 1, 3) == "xp_" then
-        local claimed = nil
-        if type(mcf_items_claim) == "function" then
-            claimed = mcf_items_claim(dropId, count, pid, frame, sequence)
-        end
-        if type(claimed) == "table" and claimed.ok == true then
-            if type(MCF_BW_Send) == "function" then
-                MCF_BW_Send("MCF_BW_AddExp", string.format("%d|%d|0|%d|%d|%s",
-                    pid, math.max(1, math.floor(count)),
-                    math.floor(tonumber(info.x) or 0),
-                    math.floor(tonumber(info.y) or 0), orbKey))
-            end
-            rec.pickupUntilFrame = frame + PickupIntervalFrames()
-            rec.pickupBurstFrame = frame
-            return true
-        end
-        return false
-    end
+    if (tonumber(info.dim) or 0) ~= (tonumber(rec.worldIndex) or 0)
+        or dx * dx + dy * dy > radius * radius then return false end
+    -- 旧经验物品由首帧迁移；普通拾取不得抢占未迁移的记录。
+    if info.item == "experience_orb" then return false end
     local ec = (type(Grid) == "table") and Grid.ExpConfig or nil
     if type(ec) == "table" and ec.Enabled ~= false
         and type(info.key) == "string" and type(ec.Values) == "table" then
@@ -924,7 +902,7 @@ local function ApplyPickup(params)
         if string.sub(info.key, 1, #prefix) == prefix then
             local value = tonumber(ec.Values[info.item])
 -- 发不出经验就先别消耗这颗掉落：宁可留在地上，也不能"扣了没给"
-            if value ~= nil and value > 0 and type(MCF_BW_Send) == "function" then
+            if value ~= nil and value > 0 and type(Grid.BedWarsExp.Credit) == "function" then
                 local lv = 0
                 if ec.LevelGain ~= false and type(ec.LevelValues) == "table" then
                     lv = math.max(0, math.floor(tonumber(ec.LevelValues[info.item]) or 0))
@@ -934,12 +912,7 @@ local function ApplyPickup(params)
                     claimed = mcf_items_claim(dropId, count, pid, frame, sequence)
                 end
                 if type(claimed) == "table" and claimed.ok == true then
-                    if type(MCF_BW_Send) == "function" then
-                        MCF_BW_Send("MCF_BW_AddExp", string.format("%d|%d|%d|%d|%d|%s",
-                            pid, math.floor(value), lv,
-                            math.floor(tonumber(info.x) or 0),
-                            math.floor(tonumber(info.y) or 0), tostring(info.key)))
-                    end
+                    Grid.BedWarsExp.Credit(pid, math.floor(value), lv, info.x, info.y, info.key)
                     rec.pickupUntilFrame = frame + PickupIntervalFrames()
                     rec.pickupBurstFrame = frame
                     return true
@@ -960,69 +933,51 @@ local function ApplyPickup(params)
             add = (team % 2 == 1) and "blue_wool" or "red_wool"
         end
     end
--- ④ 先按"实际能装下多少"加包，再向账本认领同样数量：
---    认领是原子的，多出来的部分立刻退回 —— 绝不出现"加进去了但地上没扣"。
-    local added = nil  -- 实际装进背包的数量
-    local changedSlots = nil  -- 装进去了哪些格子（单件耐久物品回填耐久用）
-    do
-        local n, slots = P.AddItem(pid, add, count)
-        added = math.max(0, math.min(count, tonumber(n) or 0))
-        changedSlots = slots
+    local function claim(capacity) -- 同一笔掉落只写回实际获准的数量
+        local result = mcf_items_claim(dropId, capacity, pid, frame, sequence)
+        return type(result) == "table" and result.ok and result.granted or 0
     end
-    if added <= 0 then
-        return false  -- 背包满：这颗原地不动，等有空间再捡
-    end
--- 掉落保留耐久：单件耐久物品（count=1 必落一格）捡回背包时把耐久写回落槽
-    local dropDur = tonumber(info.dur)
-    if added > 0 and dropDur ~= nil and dropDur > 0
-        and type(changedSlots) == "table" and #changedSlots == 1
-        and type(P.SetSlotDur) == "function" then
-        MCF_Invoke(P.SetSlotDur, pid, changedSlots[1], dropDur)
-    end
--- 掉落保留附魔：捡回背包时把附魔写回落槽（失败无害，槽位可能已被回滚清掉）
-    local dropEnch = info.ench
-    if added > 0 and type(dropEnch) == "table"
-        and type(changedSlots) == "table" and #changedSlots == 1
-        and type(P.SetSlotEnch) == "function" then
-        MCF_Invoke(P.SetSlotEnch, pid, changedSlots[1], dropEnch)
-    end
-    local claim = nil
-    if type(mcf_items_claim) == "function" then
-        claim = mcf_items_claim(dropId, added, pid, frame, sequence)
-    end
-    local granted = 0
-    if type(claim) == "table" and claim.ok == true then
-        granted = math.max(0, math.min(added, math.floor(tonumber(claim.granted) or 0)))
-    end
-    if granted < added then
--- 认领失败（别人先认领 / 已结算 / 已销毁）：把刚加进去的多余部分原样退回。
--- 退回数量恒为 added - granted（granted 为 0 时就是全部），一次写清楚，
--- 不留"部分退回"的分支漏洞；退不回去必须留痕，宁可日志吵也不能悄悄多出来。
-        local back = added - granted
-        if back > 0 and type(P.RemoveItem) == "function" then
-            local okBack, removed = MCF_Invoke(P.RemoveItem, pid, add, back)
-            if (okBack ~= true or removed ~= true) and type(LogToFile) == "function" then
-                MCF_Invoke(LogToFile, string.format(
-                    "[MCF.Pickup] rollback FAILED pid=%s item=%s back=%d claimed=%d",
-                    tostring(pid), tostring(add), back, granted))
-            end
-        end
-        if granted <= 0 then return false end
-    end
+    if type(mcf_items_claim) ~= "function" or P.AddItem(pid, add, count, info.dur, info.ench, claim) <= 0 then return false end
     MCFNet.BumpInventory(rec)
 -- ⑤ 记下这次拾取的窗口：1 秒内同一名玩家不再接受新的拾取请求
     rec.pickupUntilFrame = frame + PickupIntervalFrames()
     rec.pickupBurstFrame = frame
     return true
 end
-function MCF_PickupRequest(params)  -- 只通过共同事件竞争掉落 防止两人各自本地加包
-    return N.SharedCall(ApplyPickup, params)
+local PICKUP_BATCH = "MCF_PickupBatch"
+local PICKUP_LIMIT = 8
+function MCF_PickupRequest(params) -- 兼容旧单条拾取包
+    if type(params) ~= "string" then return false end
+    return N.SharedCall(ApplyPickup, params:match("^(%d+)|(%d+)|(%d+)|(%d+)$"))
 end
-function P.Pickup.Tick(actor, frame)  -- 本地只请求附近掉落 不提前加物品或删除世界掉落
+local function applyBatch(params) -- 先完整验证，再按包内顺序认领
+    if not Grid.Api.IsSyncPacket(params) then return false end
+    local pid, gen, seq, list = params:match("^(%d+)|(%d+)|(%d+)|([%d,]+)$")
+    if not list or not N.Int(pid, 1, 159999) or not N.Int(gen, 0, 16000000)
+        or not N.Int(seq, 1, 16000000) then return false end
+    local ids = {}
+    for field in (list .. ","):gmatch("(.-),") do
+        local id = N.Int(field, 1, 16000000)
+        if not id or #ids >= PICKUP_LIMIT then return false end
+        ids[#ids + 1] = id
+    end
+    seq = tonumber(seq)
+    if seq + #ids - 1 > 16000000 then return false end
+    local taken = false
+    for i = 1, #ids do
+        if ApplyPickup(pid, gen, seq + i - 1, ids[i]) then taken = true end
+    end
+    return taken
+end
+function MCF_PickupBatch(params) -- 一次共同事件处理同一玩家的近处掉落
+    return N.SharedCall(applyBatch, params)
+end
+function P.Pickup.RequestNearby(actor, frame) -- 本地只提交有界差量
     if not actor or not N.Alive(actor.playerId) or type(SendScriptEvent) ~= "function" then return 0 end
     frame = math.floor(tonumber(frame) or 0)
     local pid = actor.playerId  -- 本机操作人物
-    local key = tostring(pid)  -- 请求缓存键
+    local key = pickupPlayerKeys[pid]
+    if not key then key = tostring(pid); pickupPlayerKeys[pid] = key end
 -- 本地节流：1 秒一个批次。这里只是"少发包"，真正的裁决在 ApplyPickup。
 -- 帧号大幅回退（换局 / 中途加入从第 1 帧重新计数）时不沿用上一局的节流值。
     local nextFrame = tonumber(P.Pickup.nextFrame and P.Pickup.nextFrame[key]) or 0
@@ -1041,15 +996,13 @@ function P.Pickup.Tick(actor, frame)  -- 本地只请求附近掉落 不提前�
         P.Pickup.nextFrame[key] = frame + 10
         return 0
     end
--- 同一批次最多带 8 颗：一次把脚边这堆捡完，下一批至少要等满 1 秒
-    for index = 1, math.min(#items, 8) do
-        local item = items[index]  -- 当前候选掉落
-        local sequence = math.max(pickupSequences[key] or 0, rec.pickupSequence or 0) + 1  -- 本机递增请求号
-        pickupSequences[key] = sequence
-        local packet = table.concat({ tostring(pid), tostring(rec.actionGeneration or 0), tostring(sequence), tostring(item.id) }, "|")  -- 共同拾取输入
-        SendScriptEvent("MCF_PickupRequest", string.format("%q", packet), MCF_Target("_mcf_players"), true)
+    local first = math.max(pickupSequences[key] or 0, rec.pickupSequence or 0) + 1
+    local ids = {}
+    for i = 1, math.min(#items, PICKUP_LIMIT) do ids[i] = items[i].id end
+    local packet = table.concat({ pid, rec.actionGeneration or 0, first, table.concat(ids, ",") }, "|")
+    if Grid.Api.SendSyncPacket(PICKUP_BATCH, packet, MCF_Target("_mcf_players")) then
+        pickupSequences[key] = first + #ids - 1
     end
-    P.Pickup.nextFrame = P.Pickup.nextFrame or {}
     P.Pickup.nextFrame[key] = frame + PickupIntervalFrames()
     return 0
 end

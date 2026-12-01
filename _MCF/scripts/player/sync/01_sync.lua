@@ -22,7 +22,6 @@ N.frame = 0  -- 本机最近一次物理帧 仅用于发包节流
 local groups = { { "S", "slots", 36 }, { "C", "craftSlots", 4 }, { "B", "benchSlots", 9 }, { "O", "offhand", 1 } }  -- 可交易槽位类别（O = 副手单格）
 local armor = { "head", "chest", "legs", "feet" }  -- 固定顺序的护甲槽
 local cursors = { "ui", "wb", "ch" }  -- 三种本地鼠标缓存名称
-local TX_DEBUG = false -- 可选事务流水
 -- 共同背包变更水位用于比较快照采样时点。
 function N.BumpInventory(rec)
     rec.inventoryRevision = (tonumber(rec.inventoryRevision) or 0) + 1
@@ -37,16 +36,8 @@ function N.Aggregate(rec)
     end
     rec.inventory = totals
 end
-local function TxLog(text)  -- 事务调试日志 只吃ASCII 每事务多行流水 改走 LogToFile 不刷控制台
-    if not TX_DEBUG and (text:match("^frame=") or text:match("^  rebase")) then return end
-    local safe = string.gsub(tostring(text), "[^\32-\126]", "?")
-    if type(MCFLog) == "table" and type(MCFLog.Write) == "function" then
-        MCFLog.Write("[MCF.Tx] ", safe, true)
-    elseif type(LogToFile) == "function" then
-        if type(MCF_Invoke) == "function" then MCF_Invoke(LogToFile, "[MCF.Tx] " .. safe) else LogToFile("[MCF.Tx] " .. safe) end
-    elseif type(Log) == "function" then
-        if type(MCF_Invoke) == "function" then MCF_Invoke(Log, "[MCF.Tx] " .. safe) else Log("[MCF.Tx] " .. safe) end
-    end
+local function TxReject(reason)
+    if MCFLog then MCFLog.Count(reason, 1, "Warn") end
 end
 function N.Copy(value)  -- 复制纯数据 避免本地与共同状态共享可变表引用
     if type(value) ~= "table" then return value end
@@ -217,7 +208,7 @@ function N.RestorePanels(pid, rec, reset)
             local value = rec.cursors and rec.cursors[cursors[index]] -- 当前投影手持
             local changed = not N.Equal(panel.cursor, value)
                 or (panel.cursor and panel.cursor.dur) ~= (value and value.dur) -- 耐久变化也需回写
-                or (panel.cursor and panel.cursor.ench) ~= (value and value.ench) -- 词条变化同理
+                or MCF_ENCH.Pack(panel.cursor and panel.cursor.ench) ~= MCF_ENCH.Pack(value and value.ench)
             panel.cursor = N.Copy(value)
             if reset then
                 panel.paintDone, panel.paintCellDone, panel.splitSession = nil, nil, nil
@@ -435,7 +426,7 @@ function N.Pump(frame)  -- 仅在物理帧发送有界事务片段
         if not pending and common then
             local body, container = N.Build(pid, state.byId[pid], N.baselines[pid] or common)  -- 待发送的事务内容及容器变化
             if body and #body > txBytes * txParts then
-                TxLog("  REJECT local-size pid=" .. pid .. " bytes=" .. #body)
+                TxReject("tx_local_size")
                 N.Rebase(pid, nil, false)
             elseif body then
                 local seq = math.max(tonumber(common.inventorySequence) or 0, N.sequences[pid] or 0) + 1  -- 单调事务号
@@ -446,7 +437,7 @@ function N.Pump(frame)  -- 仅在物理帧发送有界事务片段
                     container = N.Copy(container) }
                 N.pending[pid] = pending
                 N.drops[pid] = nil
-                TxLog("frame=" .. tostring(frame) .. " send pid=" .. tostring(pid) .. " seq=" .. tostring(seq) .. " parts=" .. tostring(pending.total))
+                if MCFLog then MCFLog.Count("tx_send") end
             end
         end
         if pending then
@@ -496,7 +487,7 @@ function N.ValidStack(item, count)  -- 检查物品名 数量和堆叠上限
 end
 function N.Apply(pid, body, seq)  -- 在共同事件内先验证全部操作 再一次性提交
     local rec = N.Canonical(pid)  -- 共同玩家记录
-    if not rec or not N.Alive(pid) then TxLog("  REJECT no-record-or-dead pid=" .. tostring(pid)); return false end
+    if not rec or not N.Alive(pid) then TxReject("tx_no_record_or_dead"); return false end
     local lines = Split(body, ";")  -- 按原顺序解析事务
     local revision = lines[1] and N.Int(lines[1]:match("^R,(%d+)$"), 0, 999999999) -- 发送基线用于诊断
     if not revision or #lines < 2 then return false end
@@ -511,7 +502,7 @@ function N.Apply(pid, body, seq)  -- 在共同事件内先验证全部操作 再
 -- E = 末影箱（按玩家分桶的个人仓库）。这里必须一起放行：
 -- 漏了 E 会被下面的 else 当成玩家背包槽位行，PlayerField 认不出 E 直接整单拒绝
 -- （日志表现为 "REJECT bad-slot-line E,1,0,1,,0,iron_axe,1" + 每笔放入都回滚）。
-        if kind == "H" or kind == "F" or kind == "E" then
+        if kind == "H" or kind == "F" or kind == "E" or kind == "T" or kind == "V" then
             containers[#containers + 1] = lines[lineIndex]
         elseif kind == "D" then
             local count = N.Int(values[3], 1, 65535)  -- 掉落数量
@@ -546,39 +537,35 @@ function N.Apply(pid, body, seq)  -- 在共同事件内先验证全部操作 再
                 oldEnch, newEnch = values[9], values[10]
             end
             if (#values ~= 6 and #values ~= 8 and #values ~= 10) or not field or index == nil or (#values ~= 6 and (oldDur == nil or newDur == nil))
-                or not N.ValidStack(values[3], oldCount) or not N.ValidStack(values[5], newCount) then TxLog("  REJECT bad-slot-line " .. tostring(lines[lineIndex])); return false end
+                or not N.ValidStack(values[3], oldCount) or not N.ValidStack(values[5], newCount) then TxReject("tx_bad_slot_line"); return false end
 -- 附魔段合法性：新附魔过词条注册表校验（等级上限 / 分组 / 互斥）
             if #values == 10 and (type(MCF_ENCH) ~= "table" or type(MCF_ENCH.ValidPack) ~= "function"
                 or (newEnch ~= "" and not MCF_ENCH.ValidPack(values[5], newEnch))) then
-                TxLog("  REJECT slot-ench-pack field=" .. tostring(field) .. " idx=" .. tostring(index))
+                TxReject("tx_slot_ench_pack")
                 return false
             end
             local key = kind .. ":" .. tostring(index)  -- 当前槽位的去重键
-            if seen[key] then TxLog("  REJECT dup-slot " .. key); return false end
+            if seen[key] then TxReject("tx_dup_slot"); return false end
             seen[key] = true
             local old = rec[field] and rec[field][index]  -- 当前共同槽位值
             if not N.Equal(old, N.Value(values[3], oldCount)) then
                 local oi, oc = N.Stack(old)  -- 共同槽位实际值
-                TxLog("  REJECT slot-old field=" .. tostring(field) .. " idx=" .. tostring(index) .. " common=" .. tostring(oi) .. "x" .. tostring(oc) .. " want=" .. tostring(values[3]) .. "x" .. tostring(oldCount))
+                TxReject("tx_slot_old")
                 return false
             end
 -- 带耐久段的行还要校验旧耐久：共同槽位当前规范值必须和事务期望一致，
 -- 否则（期间被共同事件扣过耐久）整单拒绝，由本机按新基线重建事务重发
             if (N.SlotDurValue(rec, field, index) or 0) ~= (oldDur or 0)
                 or (newDur or 0) > P.MaxDurOf(values[5]) then
-                TxLog("  REJECT slot-dur field=" .. tostring(field) .. " idx=" .. tostring(index)
-                    .. " common=" .. tostring(N.SlotDurValue(rec, field, index) or 0)
-                    .. " want=" .. tostring(oldDur))
+                TxReject("tx_slot_dur")
                 return false
             end
 -- 带附魔段的行同样校验旧附魔（附魔台 / 铁砧结算期间被共同事件改过就整单拒绝）
             if (N.SlotEnchValue(rec, field, index) or "") ~= oldEnch then
-                TxLog("  REJECT slot-ench field=" .. tostring(field) .. " idx=" .. tostring(index)
-                    .. " common=" .. tostring(N.SlotEnchValue(rec, field, index) or "")
-                    .. " want=" .. tostring(oldEnch))
+                TxReject("tx_slot_ench")
                 return false
             end
-            if kind == "A" and newCount > 1 then TxLog("  REJECT armor-count"); return false end
+            if kind == "A" and newCount > 1 then TxReject("tx_armor_count"); return false end
             writes[#writes + 1] = { field = field, index = index, item = values[5], count = newCount, newDur = newDur, newEnch = newEnch }
         end
     end
@@ -590,12 +577,17 @@ function N.Apply(pid, body, seq)  -- 在共同事件内先验证全部操作 再
             local op = Split(containers[i], ",") -- 解析共同容器槽预检所需字段
 -- 需求 2026-12-01：容器行也带词条段（8 / 10 / 12 段；11、12 = 旧 / 新附魔包串）
             if #op ~= 8 and #op ~= 10 and #op ~= 12 then return false end
-            local k, c, r = op[1], N.Int(op[2], 0, 1000000), N.Int(op[3], 0, 1000000)
+            local k = op[1]
+            local dimText, cx = op[2]:match("^(%d+):(%d+)$")
+            if dimText and k ~= "T" and k ~= "V" then return false end
+            local dim = N.Int(dimText or 0, 0, 255)
+            local c, r = N.Int(cx or op[2], 0, 1000000), N.Int(op[3], 0, 1000000)
             if not c or not r or not N.ValidStack(op[5], tonumber(op[6])) or not N.ValidStack(op[7], tonumber(op[8])) then return false end
             if k ~= "E" then
-                if not Blocks or not Grid.BlockSync or tonumber(rec.worldIndex or 0) ~= 0 then return false end
-                local kind = Grid.BlockSync.NameAt(0, c, r) -- 绕开本机预测
-                if (k == "H" and kind ~= "chest") or (k == "F" and kind ~= "furnace" and kind ~= "furnace_lit") then
+                if not Blocks or not Grid.BlockSync or dim == nil or tonumber(rec.worldIndex or 0) ~= dim then return false end
+                local kind = Grid.BlockSync.NameAt(dim, c, r) -- 绕开本机预测
+                if (k == "H" and kind ~= "chest") or (k == "F" and kind ~= "furnace" and kind ~= "furnace_lit")
+                    or (k == "T" and kind ~= "enchanting_table") or (k == "V" and kind ~= "anvil") then
                     return false
                 end
             end
@@ -624,8 +616,8 @@ function N.Apply(pid, body, seq)  -- 在共同事件内先验证全部操作 再
             if not MCFItems.CanSpawn(drop[2], tonumber(drop[4]), tonumber(drop[5]), prefix .. i) then return false end
         end
     end
-    if #containers > 0 and WorldCall("mcf_container_apply", containers, tonumber(pid), seq, frame, Grid.Api.WorldSerial(), caps) ~= true then
-        TxLog("  REJECT container pid=" .. pid .. " n=" .. #containers)
+    if #containers > 0 and WorldCall("mcf_container_apply", containers, tonumber(pid), seq, frame, Grid.Api.WorldSerial(), caps, rec.teamId) ~= true then
+        TxReject("tx_container")
         return false
     end
     local offhandChanged = false -- 副手刷新帧只随实际写入改变
@@ -676,7 +668,7 @@ end
 function N.Acknowledge(pid, seq, accepted)  -- 本地确认只更新预测界面 不修改共同结果
     local pending = N.pending[tostring(pid)]  -- 本机相应的在途事务
     if not pending or pending.sequence ~= seq then return end
-    TxLog("frame=" .. tostring(N.frame) .. " ack pid=" .. tostring(pid) .. " seq=" .. tostring(seq) .. " accepted=" .. tostring(accepted))
+    if MCFLog then MCFLog.Count("tx_ack") end
     N.pending[tostring(pid)] = nil
     local previous = N.shared -- 本机界面投影不写共同记录
     N.shared = false
@@ -720,7 +712,7 @@ function MCF_InventoryTransaction(packet)
     if Grid.Api.SyncHash(body) ~= hash then return false end
     rec.inventorySequence = seq
     local ok, accepted = pcall(N.SharedCall, N.Apply, pid, body, seq) -- 共同事务结果
-    if not ok then TxLog("  APPLY error seq=" .. seq .. " " .. tostring(accepted)); accepted = false end
+    if not ok then MCFLog.Err("Tx", function() return "  APPLY error seq=" .. seq .. " " .. tostring(accepted) end); accepted = false end
     rec.inventoryAccepted = accepted == true
     N.Acknowledge(pid, seq, accepted)
     return accepted
@@ -829,7 +821,7 @@ function N.InvApplyChunk(pid, body, stamp)
     rec.slotsInitialized, rec.inventoryRevision, rec.offhandFrame = true, rev, offFrame
     -- 快照不重放容器与掉落；保留去重水位，已纳入快照的旧事务不得再动槽位。
     local localSeq = tonumber(rec.inventorySequence) or 0
-    if seq > localSeq then TxLog("[MCF.Inv] repair sequence gap pid=" .. pid .. " local=" .. localSeq .. " host=" .. seq) end
+    if seq > localSeq then MCFLog.Info("Tx", function() return "[MCF.Inv] repair sequence gap pid=" .. pid .. " local=" .. localSeq .. " host=" .. seq end) end
     if seq >= localSeq then rec.inventorySequence, rec.inventoryAccepted = seq, accepted == "1" end
     local key = tostring(pid) -- 本机在途事务键
     local pending = N.pending[key] -- 仅已被本次采样涵盖的事务可提前结束
@@ -839,7 +831,7 @@ function N.InvApplyChunk(pid, body, stamp)
         N.CaptureCursors()
         N.Rebase(pid, N.baselines[key], true)
     end
-    TxLog("[MCF.Inv] repaired pid=" .. pid .. " rev=" .. rev)
+    MCFLog.Info("Tx", function() return "[MCF.Inv] repaired pid=" .. pid .. " rev=" .. rev end)
     return true
 end
 -- 摘要只比较槽位与副手帧，局部计数漂移不等于物品分叉。

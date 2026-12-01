@@ -483,7 +483,33 @@ function R.SendPose(actor, alive)  -- 背包、血量这些业务数据走各自
     local holdStage = math.floor(tonumber(actor.holdStage) or 0)
     if holdStage < 0 then holdStage = 0 end
     if holdStage > 4 then holdStage = 4 end
-    local payload = table.concat({
+-- 附魔叠层开关：手持 0/1 + 四件护具位掩码（head=1, chest=2, legs=4, feet=8）
+-- 只发布尔量，远端不需要知道具体词条；换装/换手持都会在下一包纠正
+    local heldGlint = 0
+    local heldItem = Clean(actor.holdItem or "")
+    if heldItem ~= "" then
+        if string.sub(heldItem, 1, 10) == "ench_book_" then
+            heldGlint = 1
+        elseif MCFPlayers ~= nil and type(MCFPlayers.Slot) == "function"
+            and type(MCFPlayers.HeldSlotOf) == "function" then
+            local slot = MCFPlayers.HeldSlotOf(actor)
+            local entry = slot and MCFPlayers.Slot(actor, slot) or nil
+            if type(entry) == "table" and type(entry.ench) == "table"
+                and next(entry.ench) ~= nil then
+                heldGlint = 1
+            end
+        end
+    end
+    local armorMask = 0
+    if MCFPlayers ~= nil and type(MCFPlayers.WornEnch) == "function" then
+        local slots = { "head", "chest", "legs", "feet" }
+        local bits = { 1, 2, 4, 8 }
+        for i = 1, #slots do
+            local ench = MCFPlayers.WornEnch(actor, slots[i])
+            if ench ~= nil and next(ench) ~= nil then armorMask = armorMask + bits[i] end
+        end
+    end
+    local fields = {
         tostring(pid),
         tostring(Blocks.viewDim or 0),
         string.format("%.2f", tonumber(actor.x) or 0),
@@ -491,11 +517,18 @@ function R.SendPose(actor, alive)  -- 背包、血量这些业务数据走各自
         tostring(actor.facing or 1),
         Clean(actor.animName or "idle"),
         Clean(actor.skinId or ""),
-        Clean(actor.holdItem or ""),
+        heldItem,
         alive and "1" or "0",
         headText,
         tostring(holdStage),
-    }, "|")
+    }
+-- 只有真的带附魔叠层时才追加后两段：没附魔的玩家仍然是 11 段旧包，
+-- 老版本客户端仍能正常显示，不会因为多两个字段整包解析失败。
+    if heldGlint ~= 0 or armorMask ~= 0 then
+        fields[#fields + 1] = tostring(heldGlint)
+        fields[#fields + 1] = tostring(armorMask)
+    end
+    local payload = table.concat(fields, "|")
     MCF_Invoke(SendScriptEvent, "MCF_PlayerPose", string.format("%q", payload),
         MCF_Target("_mcf_players"), true)
 end

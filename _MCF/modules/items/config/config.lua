@@ -444,11 +444,6 @@ MCFItems.Config = {
             sprite = "MCF_ICON_LAPIS_LAZULI",
             description = "青金石矿石掉落的蓝色宝石。9 个可以压成青金石块。",
         },
-        experience_orb = {
-            label = "经验球", maxStack = 1, category = "item",
-            sprite = "MCF_ICON_EXPERIENCE_ORB",
-            description = "蕴含经验的发光球体。拾取直接转化为经验，不会进入背包。",
-        },
         redstone = {
             label = "红石", maxStack = 64, category = "item",
             sprite = "MCF_ICON_REDSTONE",

@@ -237,6 +237,10 @@ function ST.Refresh()
                     ST.DurBarUpdate(ChestIconName(index), "chest_" .. tostring(index),
                         ST.BarFracOf(stack), ICON, ICON)
                 end
+-- 箱子格里的附魔物品：叠一层和背包同一套 UI 遮罩
+                if type(ST.EnchGlintUpdate) == "function" then
+                    ST.EnchGlintUpdate(ChestIconName(index), stack)
+                end
             end
 -- 底部不再放常驻操作提示（原版没有这一行，用户反馈"下面多了一行字"）：
 -- 只显示一次性反馈（取出 xN / 背包已满 / 箱子已满 之类），没有消息就留空。
@@ -259,6 +263,12 @@ function ST.Refresh()
                 ST.DurBarUpdate(IconName("input"), "furn_input", ST.BarFracOf(input), ICON, ICON)
                 ST.DurBarUpdate(IconName("fuel"), "furn_fuel", ST.BarFracOf(fuel), ICON, ICON)
                 ST.DurBarUpdate(IconName("output"), "furn_output", ST.BarFracOf(output), ICON, ICON)
+            end
+-- 熔炉三格里的附魔物品：和背包 / 附魔台同一套遮罩
+            if type(ST.EnchGlintUpdate) == "function" then
+                ST.EnchGlintUpdate(IconName("input"), input)
+                ST.EnchGlintUpdate(IconName("fuel"), fuel)
+                ST.EnchGlintUpdate(IconName("output"), output)
             end
 -- 进度条（箭头 = 熔炼进度，火焰 = 燃料剩余）
             local cookFrames0 = math.max(1, math.floor((tonumber(Config.SmeltSeconds) or 8) * 25))

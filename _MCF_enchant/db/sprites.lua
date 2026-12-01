@@ -105,9 +105,9 @@ RegisterSprite("MCFE_FIELD_ERR", "/ui/table/anvil_error.png")
 -- 附魔台左上角的书本插图：未放物品（合着）/ 已放物品（摊开、符文格书页）两态
 RegisterSprite("MCFE_UI_BOOK_IDLE", "/ui/table/book_idle.png")
 RegisterSprite("MCFE_UI_BOOK_GRID", "/ui/table/book_grid.png")
--- 附魔闪光遮罩帧：核心模组的槽位绘制按 "<系列>_F01".."_F45" 取帧，
+-- 附魔闪光遮罩帧：核心模组的槽位绘制按 "<系列>_F01".."_F30" 取帧，
 -- 系列名必须与物品定义 def.glint 逐字一致，否则那件装备只是不闪，不报错。
-local GLINT_FRAMES = 45
+local GLINT_FRAMES = 30
 local function RegisterGlintSeries(series, dir, fileName)
     if type(series) ~= "string" or series == "" then return 0 end
     local n = 0
@@ -124,28 +124,16 @@ local function RegisterGlintSeries(series, dir, fileName)
 end
 -- 附魔书共用一套闪光（书本身没有按词条区分的遮罩）
 local glintOk = RegisterGlintSeries("MCF_GLINT_BOOK", nil, "MCF_GLINT_BOOK")
--- 装备闪光：近战 / 工具 / 弩 / 三叉戟逐件一套
-local GEAR_SERIES = {
-    "BOW", "TRIDENT", "CROSSBOW_STANDBY",
-    "WOODEN_SWORD", "STONE_SWORD", "COPPER_SWORD", "IRON_SWORD",
-    "GOLDEN_SWORD", "DIAMOND_SWORD", "NETHERITE_SWORD",
-    "WOODEN_PICKAXE", "STONE_PICKAXE", "COPPER_PICKAXE", "IRON_PICKAXE",
-    "GOLDEN_PICKAXE", "DIAMOND_PICKAXE", "NETHERITE_PICKAXE",
-    "WOODEN_AXE", "STONE_AXE", "COPPER_AXE", "IRON_AXE",
-    "GOLDEN_AXE", "DIAMOND_AXE", "NETHERITE_AXE",
-    "WOODEN_SHOVEL", "STONE_SHOVEL", "COPPER_SHOVEL", "IRON_SHOVEL",
-    "GOLDEN_SHOVEL", "DIAMOND_SHOVEL", "NETHERITE_SHOVEL",
-    "WOODEN_HOE", "STONE_HOE", "COPPER_HOE", "IRON_HOE",
-    "GOLDEN_HOE", "DIAMOND_HOE", "NETHERITE_HOE",
+-- 装备闪光按物品类型归并：同类型的所有材质共用一套遮罩
+local GLINT_TYPES = {
+    "SWORD", "PICKAXE", "AXE", "SHOVEL", "HOE", "SPEAR",
+    "HELMET", "CHESTPLATE", "LEGGINGS", "BOOTS",
+    "BOW", "CROSSBOW", "TRIDENT", "SHIELD", "MACE",
+    "FISHING_ROD", "SHEARS",
 }
-for i = 1, #GEAR_SERIES do
-    glintOk = glintOk + RegisterGlintSeries("MCF_GLINT_" .. GEAR_SERIES[i], nil,
-        "MCF_GLINT_" .. GEAR_SERIES[i])
-end
--- 弩的闪光资产只有 standby 一套，但物品 id 是 crossbow / crossbow_loaded：
--- 核心模组按物品名自动解析出 MCF_GLINT_CROSSBOW[_LOADED]，这里登记别名指向同一批文件
-for _, alias in ipairs({ "MCF_GLINT_CROSSBOW", "MCF_GLINT_CROSSBOW_LOADED" }) do
-    glintOk = glintOk + RegisterGlintSeries(alias, nil, "MCF_GLINT_CROSSBOW_STANDBY")
+for i = 1, #GLINT_TYPES do
+    glintOk = glintOk + RegisterGlintSeries("MCF_GLINT_" .. GLINT_TYPES[i], nil,
+        "MCF_GLINT_" .. GLINT_TYPES[i])
 end
 DbLog("MCFE: sprites registered " .. registered .. " failed " .. failed
     .. " glint " .. glintOk)

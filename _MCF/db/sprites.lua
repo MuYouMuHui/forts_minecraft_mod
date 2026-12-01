@@ -29,6 +29,13 @@ local function RegisterSprite(name, file)
     end
     return ok
 end
+-- 经验球七帧循环，播放由引擎精灵状态驱动。
+local orbFrames = { duration = 0.10, blendColour = false, blendCoordinates = false, mipmap = false }
+for i = 1, 7 do
+    orbFrames[i] = { texture = path .. string.format("/ui/item/experience_orb_%02d.png", i) }
+end
+table.insert(Sprites, { Name = "MCF_XP_ORB", States = {
+    Default = { Frames = orbFrames, NextState = "Default" } } })
 -- 网格线用的纯白底图
 RegisterSprite("MCF_GRID_TEX", "/ui/tex.png")
 -- 方块系统的基础方块

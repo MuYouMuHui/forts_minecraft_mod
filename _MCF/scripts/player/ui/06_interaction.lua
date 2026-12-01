@@ -606,6 +606,9 @@ function __MCF_SCOPE.UI.OnFrame(timeDelta, shiftDown)
             return
         end
         local actor = __MCF_SCOPE.CurrentActor()
+        if type(__MCF_SCOPE.UI.RefreshGlint) == "function" then
+            __MCF_SCOPE.UI.RefreshGlint(actor, timeDelta)
+        end
         local mx, my = __MCF_SCOPE.MousePos()
         if mx == nil then
             __MCF_SCOPE.HideTooltip()

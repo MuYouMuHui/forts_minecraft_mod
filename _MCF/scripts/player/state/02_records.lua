@@ -524,7 +524,7 @@ end
 -- 主体合并→主体空槽"在"主体有半堆 + 快捷栏有空槽"时会把新物品单独开堆放进
 -- 快捷栏，主体的半堆合不上去。现在改成两趟全背包扫描：第一趟只合并、第二趟
 -- 只补空槽，与原版"先叠堆后开堆"口径一致。工具/护具单格上限 1，天然不参与合并。
-function __MCF_SCOPE.P.AddItem(actorOrId, item, count)
+function __MCF_SCOPE.P.AddItem(actorOrId, item, count, dur, ench, commit)
     if type(item) ~= "string" or item == "" then return 0, nil end
     count = math.floor(tonumber(count) or 1)
     if count <= 0 then return 0, nil end
@@ -535,57 +535,55 @@ function __MCF_SCOPE.P.AddItem(actorOrId, item, count)
         rec = __MCF_SCOPE.EnsureRecord(id)
     end
     if rec == nil then return 0, nil end
--- 单格上限由物品系统决定（不同物品可以不一样）
     local maxStack = math.max(1, math.floor(tonumber(__MCF_SCOPE.P.MaxStackOf(item)) or 64))
-    local remaining = count
-    local changed = {}
--- 两段槽位：先快捷栏，后背包主体
+    if item == "experience_orb" then return 0, nil end
+    local pack = MCF_ENCH.Pack(ench)
+    dur = tonumber(dur)
+    if dur and dur <= 0 then dur = nil end
+    local remaining, plan, changed = count, {}, {}
+    -- 先查能容纳的格子，再认领，最后只写实际获准的数量。
+    local function reserve(slot, capacity)
+        local add = math.min(capacity, remaining)
+        if add <= 0 then return end
+        plan[#plan + 1] = { slot = slot, count = add }
+        remaining = remaining - add
+    end
     local first, last = __MCF_SCOPE.P.HotbarRange()
     local mFirst, mLast = __MCF_SCOPE.P.MainRange()
--- 第一趟：只塞进同类未满堆叠，不开新堆
-    local function MergeRange(from, to)
+    -- 先合入完全相同的物品实例，再分配空槽。
+    local function scan(from, to, empty)
         for i = from, to do
-            if remaining <= 0 then return end
+            if remaining == 0 then break end
             local entry = rec.slots[i]
-            if type(entry) == "table" and entry.item == item then
-                local cur = math.floor(tonumber(entry.count) or 0)
-                if cur < 0 then cur = 0 end
-                if cur < maxStack then
-                    entry.count = cur
-                    local add = math.min(maxStack - cur, remaining)
-                    if add > 0 then
-                        entry.count = cur + add
-                        remaining = remaining - add
-                        changed[#changed + 1] = i
-                    end
-                end
+            if empty then
+                if entry == nil then reserve(i, maxStack) end
+            elseif entry and entry.item == item and tonumber(entry.dur) == dur and MCF_ENCH.Pack(entry.ench) == pack then
+                reserve(i, maxStack - math.max(0, math.floor(tonumber(entry.count) or 0)))
             end
         end
     end
--- 第二趟：只用空槽开新堆
-    local function EmptyRange(from, to)
-        for i = from, to do
-            if remaining <= 0 then return end
-            if rec.slots[i] == nil then
-                local add = math.min(maxStack, remaining)
-                rec.slots[i] = { item = item, count = add }
-                remaining = remaining - add
-                changed[#changed + 1] = i
-            end
+    scan(first, last, false)
+    scan(mFirst, mLast, false)
+    scan(first, last, true)
+    scan(mFirst, mLast, true)
+    local grant = count - remaining
+    if grant > 0 and commit then grant = math.min(grant, math.max(0, tonumber(commit(grant)) or 0)) end
+    local left = grant
+    for i = 1, #plan do
+        if left <= 0 then break end
+        local op = plan[i]
+        local entry = rec.slots[op.slot]
+        if not entry then
+            entry = { item = item, count = 0, dur = dur, ench = MCF_ENCH.Unpack(pack) }
+            rec.slots[op.slot] = entry
         end
+        local n = math.min(left, op.count)
+        entry.count = math.max(0, tonumber(entry.count) or 0) + n
+        left = left - n
+        changed[#changed + 1] = op.slot
     end
-    MergeRange(first, last)  -- 快捷栏先合并
-    if remaining > 0 then
-        MergeRange(mFirst, mLast)  -- 再合并背包主体的半堆
-    end
-    if remaining > 0 then
-        EmptyRange(first, last)  -- 快捷栏开新堆
-    end
-    if remaining > 0 then
-        EmptyRange(mFirst, mLast)  -- 最后背包主体开新堆
-    end
-    __MCF_SCOPE.SyncAggregate(rec)
-    return count - remaining, changed
+    if grant > 0 then __MCF_SCOPE.SyncAggregate(rec) end
+    return grant, changed
 end
 -- 背包移除物品；数量不够时整次失败，不做部分扣除
 function __MCF_SCOPE.P.RemoveItem(actorOrId, item, count)

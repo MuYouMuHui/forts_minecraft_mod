@@ -317,13 +317,6 @@ end
 function OnDraw(timeDelta)
     if McfScriptDisabled() then return end
     Grid.Api.OnDraw(timeDelta)
--- 掉落物控件补建：物品模块（V0.1.5 逻辑）在物理帧建控件，引擎有时只让
--- 一部分 AddSpriteControl 生效。这里在显示帧再叫它补一次；
--- 已经建出来的那颗在 Items.views 里有名字，补建逻辑不会重复创建。
-    if type(MCF_CallScript) == "function" then
-        MCF_Invoke(MCF_CallScript, MCF_Target("_mcf_actors"), -1,
-            "mcf_items_on_draw", {}, nil)
-    end
 -- 起床战争：生物（村民 / 守卫）的分段角色全部是本机表现，只读共同 data.mcfMobs。
     if type(MCFMob) == "table" and type(MCFMob.Draw) == "function" then
         local now = 0

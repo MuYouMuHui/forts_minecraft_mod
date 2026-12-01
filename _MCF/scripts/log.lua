@@ -1021,7 +1021,7 @@ function LOG.Selftest()  -- 只打一次：本文件会被同一环境 dofile �
 end
 LOG.Selftest()
 -- 把日志器本体交回调用方（同时也有全局 MCFLog 可用，双保险）
-LOG.debug = false
+if LOG.debug == nil then LOG.debug = false end
 -- 设置调试开关（由 MCF_LogDebug 事件 / 框架接口调用）
 function LOG.SetDebug(on)
     LOG.debug = (on == true or on == 1 or on == "1" or on == "on" or on == "true")
@@ -1038,6 +1038,7 @@ local function LevelHead(tag, level)
 end
 -- 写一行：含中文走宽接口，纯 ASCII 走窄接口；宽接口不可用时降级，绝不丢行
 local function LevelWrite(head, text)
+    if type(text) == "function" then text = text() end
     if type(text) ~= "string" then text = tostring(text) end
     if string.find(text, "[^\32-\126\t]") ~= nil then
         CaptureEngine()
@@ -1057,6 +1058,7 @@ end
 -- 调试：受总开关控制
 function LOG.Debug(tag, text)
     if LOG.debug ~= true then return false end
+    if type(text) == "function" then text = text() end
     return LevelWrite(LevelHead(tag, "D"), text)
 end
 -- 信息：正常诊断
@@ -1080,6 +1082,28 @@ end
 function LOG.ErrPcall(tag, what, ok, err)
     if ok == true then return false end
     return LOG.Err(tag, tostring(what) .. " failed: " .. tostring(err))
+end
+-- 高频事件只累计计数；物理帧把本窗口的计数合为一条 Debug。
+local counts = {}
+local warnings = {}
+function LOG.Count(key, n, level)
+    local target
+    if level == "Warn" then target = warnings elseif LOG.debug then target = counts else return end
+    target[key] = (target[key] or 0) + (n or 1)
+end
+local function flushGroup(group, writer)
+    if not next(group) then return end
+    local parts = {}
+    for key, n in MCF_SortedPairs(group) do
+        parts[#parts + 1] = key .. "=" .. n
+        group[key] = nil
+    end
+    writer("Tick", table.concat(parts, " "))
+end
+function LOG.FlushCounts(frame)
+    if frame % 25 ~= 0 then return end
+    if LOG.debug then flushGroup(counts, LOG.Debug) elseif next(counts) then counts = {} end
+    flushGroup(warnings, LOG.Warn)
 end
 LOG.LevelWrite = LevelWrite
 LOG.LevelHead = LevelHead

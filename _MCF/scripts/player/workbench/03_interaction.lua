@@ -559,6 +559,20 @@ function __MCF_SCOPE.WB.OnFrame(timeDelta, shiftDown)
         end)
         return
     end
+-- 遮罩时钟优先共用背包的墙钟；取不到时再按显示帧步长自行累加
+    local clock = nil  -- 遮罩秒数
+    if type(MCFModules) == "table" and type(MCFModules.inventory_ui) == "table"
+        and type(MCFModules.inventory_ui.EnchGlintNow) == "function" then
+        clock = MCFModules.inventory_ui.EnchGlintNow(timeDelta)
+    end
+    if clock == nil then
+        local step = tonumber(timeDelta) or (1 / 60)  -- 兜底秒步长
+        if step > 1 then step = step / 1000 end
+        if step <= 0 or step > 0.25 then step = 1 / 60 end
+        clock = (tonumber(__MCF_SCOPE.WB.glintClock) or 0) + step
+    end
+    __MCF_SCOPE.WB.glintClock = clock
+    __MCF_SCOPE.WB.glintCounter = clock * 60
 -- 右键拖动：Shift = 平分；否则 = 逐格放 1 个（每帧按当前 Shift 现判）
     if __MCF_SCOPE.WB.rightHeld then
         local actor = __MCF_SCOPE.WB.actor

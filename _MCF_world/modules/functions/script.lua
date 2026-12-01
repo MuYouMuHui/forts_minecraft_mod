@@ -669,7 +669,7 @@ function mcf_functions_seed_chest(col, row, slots)
     return n
 end
 -- 方块被拆掉时的钩子：箱子里有东西就吐出来
-function mcf_functions_on_block_broken(name, col, row, seed)
+function mcf_functions_on_block_broken(name, col, row, seed, dim)
     if name == "furnace" or name == "furnace_lit" then
         if type(ST.StampFurnaceBroken) == "function" then
             MCF_Invoke(ST.StampFurnaceBroken, col, row, seed)
@@ -679,7 +679,7 @@ function mcf_functions_on_block_broken(name, col, row, seed)
     if name == "enchanting_table" or name == "anvil" then
 -- 附魔台 / 铁砧：格内物品散落回方块位置，记录一并清掉（与箱子被拆同一条路径）
         if type(ST.EnchOnBroken) == "function" then
-            local okE, droppedE = MCF_Invoke(ST.EnchOnBroken, name, col, row, seed)
+            local okE, droppedE = MCF_Invoke(ST.EnchOnBroken, name, col, row, seed, dim)
             if okE then return tonumber(droppedE) or 0 end
             LogLine("ench break failed: " .. tostring(droppedE))
         end
@@ -941,7 +941,7 @@ end
 function MCFunctions.OnUpdate(timeDelta)
     if MCFScriptDisabled() then return end
 -- 功能方块 GUI 的刷新（背包数量、熔炉进度）
-    local ok, err = MCF_Invoke(ST.OnFrame)
+    local ok, err = MCF_Invoke(ST.OnFrame, timeDelta)
     if not ok then LogLineFile("station frame failed: " .. tostring(err)) end
 end
 function MCFunctions.OnRestart()

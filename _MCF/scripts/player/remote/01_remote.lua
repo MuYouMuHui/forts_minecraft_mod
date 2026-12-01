@@ -295,13 +295,35 @@ end
 function R.SetSelfIds(map)
     R.selfIds = type(map) == "table" and map or {}
 end
+-- 远端附魔叠层开关：手持 0/1 + 护具位掩码（head=1, chest=2, legs=4, feet=8）
+local function ApplyGhostGlint(g, heldS, maskS)
+    if type(g) ~= "table" or type(g.actor) ~= "table"
+        or type(g.actor.SetGlint) ~= "function" then
+        return
+    end
+    local mask = math.floor(tonumber(maskS) or 0)
+    local armor = {
+        head = (mask % 2 == 1),
+        chest = (math.floor(mask / 2) % 2 == 1),
+        legs = (math.floor(mask / 4) % 2 == 1),
+        feet = (math.floor(mask / 8) % 2 == 1),
+    }
+    MCF_Invoke(g.actor.SetGlint, g.actor, heldS == "1", armor)
+end
 -- 接收端：pose / gone 事件
 function R.OnPose(params)
     if type(params) ~= "string" then return end
--- 新格式 "pid|dim|x|y|facing|anim|skin|held|alive|head|stage"
+-- 新格式 "pid|dim|x|y|facing|anim|skin|held|alive|head|stage|heldGlint|armorMask"
 -- 末尾的阶段段是收弓兜底：只有它能让"漏掉的收弓包"在 0.1 秒内自愈。
-    local pidS, dimS, xs, ys, fs, anim, skin, held, aliveS, headS, stageS =
-        params:match("^([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)$")
+    local pidS, dimS, xs, ys, fs, anim, skin, held, aliveS, headS, stageS, heldGlintS, armorMaskS =
+        params:match("^([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)$")
+    if pidS == nil then
+-- 11 段（没有附魔开关）
+        pidS, dimS, xs, ys, fs, anim, skin, held, aliveS, headS, stageS =
+            params:match("^([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)$")
+        heldGlintS = nil
+        armorMaskS = nil
+    end
     if pidS == nil then
 -- 旧 10 段（没有 stage 字段）：拉弓阶段只认事件包
         pidS, dimS, xs, ys, fs, anim, skin, held, aliveS, headS =
@@ -425,6 +447,7 @@ function R.OnPose(params)
                 R.ghosts[pid] = ng
                 R.built = R.built + 1
                 RefreshArmor(ng)
+                ApplyGhostGlint(ng, heldGlintS, armorMaskS)
                 RLog("ghost rebuilt (skin change): pid=" .. tostring(pid)
                     .. " skin=" .. skinNew)
             end
@@ -549,6 +572,8 @@ function R.OnPose(params)
     end
 -- 阶段 / 手持任一变了就把贴图和姿势整份重挂（SetHold 内部同值会自己跳过）
     if stageChanged then ApplyBowState(g, pid) end
+-- 每包全量快照：换装 / 换手持 / 附魔变化都会在下一包纠正
+    ApplyGhostGlint(g, heldGlintS, armorMaskS)
 end
 -- 接收端：对方拉弓阶段
 -- params = "pid|stage"（两段，越小越好；由 MCFPlayers.Remote.SendBowStage 发）

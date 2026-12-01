@@ -64,6 +64,9 @@ function SY.BroadcastShot(rec, charge, frame, colour)
     if colourIndex >= 1 and colourIndex <= 999 then
         payload = payload .. "|" .. tostring(colourIndex)
     end
+    if rec.arrow == "trident" and ((rec.loyalty or 0) > 0 or (rec.impaling or 0) > 0) then
+        payload = payload .. string.format("|t%d:%d:%d", rec.owner, rec.loyalty or 0, rec.impaling or 0)
+    end
     if #payload > 120 then
         PJ.Warn("shotlen", "shot payload too long: " .. #payload)
         return false
@@ -107,6 +110,12 @@ end
 --  接收：发射
 function SY.OnShot(params)
     if type(params) ~= "string" then return false end
+    local body, returnOwner, loyalty, impaling = params:match("^(.-)|t(%d+):(%d+):(%d+)$")
+    if body then
+        returnOwner, loyalty, impaling = tonumber(returnOwner), tonumber(loyalty), tonumber(impaling)
+        if returnOwner < 1 or returnOwner > 159999 or loyalty > 3 or impaling > 5 then return false end
+        params = body
+    end
 -- 新格式 11 段（末段是药水颜色序号，可选）；10 段（带发射端维度）；
 -- 旧格式 9 段（没有维度段，按主世界兜底）。缺哪段就按对应的旧格式解析。
     local client, gen, seq, arrowIdx, x, y, vx, vy, charge, dimS, colourS =
@@ -155,6 +164,9 @@ function SY.OnShot(params)
     if rec == nil then return false end
     rec.charge = ch
     rec.remote = true
+    if arrowId == "trident" and body then
+        rec.returnOwner, rec.loyalty, rec.impaling = returnOwner, loyalty, impaling
+    end
 -- ★ 箭的维度归属以发射端声明为准：CreateProjectile 盖的是收端本机视图维度，
 --   收端视角停在别的维度时（观战 / 切维度途中）会把箭盖错维度。
     if shotDim ~= nil then rec.dim = shotDim end

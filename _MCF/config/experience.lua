@@ -8,6 +8,10 @@ Grid = Grid or {}
 Grid.ExpConfig = {
 -- 总开关：false = 整套经验 / 商店 / 掉落发生器静默
     Enabled = true,
+    -- 半径单位为格，速度单位为格/秒；显示预算不限制共同实体数。
+    Orbs = { Radius = 3, ContactRadius = 0.4, MinSpeed = 2, MaxSpeed = 12,
+        StepFrames = 2, Precision = 16, ReplayWindow = 252,
+        ViewFrames = 4, ViewLimit = 160, Size = 32, Z = -165 },
 -- 掉落物物品名 -> 经验价值（只用于 mcfXP / 累计经验与死亡转移，商店按等级结算）
 -- 绿宝石只在"岛屿数 > 5"的局里由中央岛产出（见 Terrain.Source.IslandResourceFor）
     Values = {

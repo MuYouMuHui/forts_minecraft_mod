@@ -641,7 +641,8 @@ function __MCF_SCOPE.V.HeldEnch(actor)
         if ok then slot = got end
     end
     if slot == nil then return {} end
-    local entry = __MCF_SCOPE.P.Slot(actor, slot)
+    local rec = MCFNet.Canonical(actor.playerId or actor.id)
+    local entry = rec and rec.slots and rec.slots[slot]
     if type(entry) ~= "table" then return {} end
     local ench = entry.ench
     if type(ench) == "string" and type(MCF_ENCH) == "table"

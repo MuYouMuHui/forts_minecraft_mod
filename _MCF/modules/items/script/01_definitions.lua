@@ -326,6 +326,34 @@ function __MCF_SCOPE.MaxDurOf(item)
     maxDurCache[item] = 0  -- 0 = 查过、没有耐久
     return nil
 end
+-- 装备遮罩按物品类型归并，所有材质共用同一套纹理
+local function GearGlintSeries(item)
+    if type(item) ~= "string" or item == "" then return nil end
+    if string.find(item, "^ench_book_", 1) ~= nil then return "MCF_GLINT_BOOK" end
+    if item == "bow" or string.sub(item, -4) == "_bow" then return "MCF_GLINT_BOW" end
+    if item == "crossbow" or item == "crossbow_loaded"
+        or string.find(item, "crossbow", 1, true) ~= nil then
+        return "MCF_GLINT_CROSSBOW"
+    end
+    if item == "trident" then return "MCF_GLINT_TRIDENT" end
+    if item == "shield" then return "MCF_GLINT_SHIELD" end
+    if item == "mace" then return "MCF_GLINT_MACE" end
+    if item == "fishing_rod" then return "MCF_GLINT_FISHING_ROD" end
+    if item == "shears" then return "MCF_GLINT_SHEARS" end
+    local suffixes = {
+        { "_pickaxe", "PICKAXE" }, { "_axe", "AXE" }, { "_shovel", "SHOVEL" },
+        { "_hoe", "HOE" }, { "_sword", "SWORD" }, { "_spear", "SPEAR" },
+        { "_helmet", "HELMET" }, { "_chestplate", "CHESTPLATE" },
+        { "_leggings", "LEGGINGS" }, { "_boots", "BOOTS" },
+    }
+    for i = 1, #suffixes do
+        local suffix = suffixes[i][1]
+        if #item >= #suffix and string.sub(item, -#suffix) == suffix then
+            return "MCF_GLINT_" .. suffixes[i][2]
+        end
+    end
+    return nil
+end
 -- 注册/补全一条物品定义。
 -- spec = { item=, label=, block=, sprite=, maxStack=, category=, blockIcon= }
 -- 配置表里的 label / maxStack / description / blockIcon / category
@@ -416,18 +444,15 @@ function __MCF_SCOPE.Items.RegisterItem(spec)
         def.category = "block"
     end
 -- 附魔闪光遮罩层系列（槽位图标叠加，10_glint.lua 消费）：
--- spec/config 显式指定优先（附魔书写 "MCF_GLINT_BOOK"）；缺省给近战/工具/弓弩
--- 按物品名自动解析（遮罩帧在 _MCF_enchant/ui/glint/，装备贴图逐件生成）。
+-- spec/config 显式指定优先（附魔书写 "MCF_GLINT_BOOK"）；其余按物品类型归并，
+-- 同类型的木/石/铜/铁/金/钻石/下界合金共用一套遮罩。
     if type(cfg) == "table" and type(cfg.glint) == "string" and cfg.glint ~= "" then
         def.glint = cfg.glint
     elseif type(spec.glint) == "string" and spec.glint ~= "" then
         def.glint = spec.glint
-    elseif def.glint == nil
-        and (string.match(item, "(_sword)$") or string.match(item, "(_pickaxe)$")
-            or string.match(item, "(_axe)$") or string.match(item, "(_shovel)$")
-            or string.match(item, "(_hoe)$") or item == "bow"
-            or string.find(item, "crossbow", 1, true) ~= nil) then
-        def.glint = "MCF_GLINT_" .. string.upper(item)
+    elseif def.glint == nil then
+        local series = GearGlintSeries(item)
+        if series ~= nil then def.glint = series end
     end
 -- 工具 / 护具 / 武器 / 食物字段：只有配置表能给（方块系统没有这个概念）
 -- tool / tier 工具类型与等级（挖掘判定用，见 _MCF/blocks/registry.lua）

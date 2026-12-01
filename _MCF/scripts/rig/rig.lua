@@ -52,6 +52,12 @@ function Rig.Spawn(effectFile, x, y, ux, uy, z)
     local ok, id = MCF_Invoke(SpawnEffectEx, effectFile,
         { x = x, y = y, z = z or 0 },
         { x = dx, y = dy, z = 0 })
+-- 叠层特效留痕：只记录 glint 路径，确认 spawn 返回值和 id
+    if type(Log) == "function" and type(effectFile) == "string"
+        and string.find(effectFile, "glint", 1, true) ~= nil then
+        Log("[MCF.Rig] spawn " .. effectFile .. " ok=" .. tostring(ok)
+            .. " id=" .. tostring(id))
+    end
     if not ok then return nil end
 -- 引擎返回 0 表示没生成成功
     if type(id) ~= "number" or id == 0 then return nil end
