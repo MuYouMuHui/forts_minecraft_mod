@@ -330,9 +330,10 @@ MCF_ENCH.Defs = MCF_ENCH.Defs or {}
 MCF_ENCH.ROMAN_PAIRS = { { 1000, "M" }, { 900, "CM" }, { 500, "D" }, { 400, "CD" },
     { 100, "C" }, { 90, "XC" }, { 50, "L" }, { 40, "XL" },
     { 10, "X" }, { 9, "IX" }, { 5, "V" }, { 4, "IV" }, { 1, "I" } }
--- def = { id=, max=, group=, zh=, en=, ru=, excl= }；group 为字符串或数组：
+-- def = { id=, max=, group=, zh=, en=, ru=, excl=, slot= }；group 为字符串或数组：
 -- sword / tool / bow / crossbow / trident / armor / all / mace / rod / shield / elytra；
--- excl = 互斥标签（同标签词条不能共存）
+-- excl = 互斥标签（同标签词条不能共存）；
+-- slot = 护甲细分槽位（head / chest / legs / feet，可为数组），空表示该组内任意部位
 function MCF_ENCH.Register(defs)
     if type(defs) ~= "table" then return false end
     local ok = true
@@ -342,7 +343,8 @@ function MCF_ENCH.Register(defs)
 -- 写成 "^%w+$" 会把带下划线的词条（bane_of_arthropods / projectile_protection …）
 -- 全部判为非法 id —— 表现就是「部分附魔书没有简介、标题直接把 id 当名字」。
         if type(id) ~= "string" or not id:find("^[%w_]+$") or max == nil or max < 1
-            or type(def.group) ~= "string" and type(def.group) ~= "table" then
+            or type(def.group) ~= "string" and type(def.group) ~= "table"
+            or def.slot ~= nil and type(def.slot) ~= "string" and type(def.slot) ~= "table" then
             ok = false
         elseif MCF_ENCH.Defs[id] ~= nil and MCF_ENCH.Defs[id].max ~= max then
             ok = false -- 同 id 不同内容拒绝，防加载顺序决定结果
@@ -350,6 +352,7 @@ function MCF_ENCH.Register(defs)
             MCF_ENCH.Defs[id] = {
                 max = math.floor(max),
                 group = def.group,
+                slot = def.slot,
                 zh = tostring(def.zh or id),
                 en = tostring(def.en or id),
                 ru = tostring(def.ru or id),
@@ -478,7 +481,34 @@ function MCF_ENCH.GroupOf(item)
     if item == "elytra" then return "elytra" end
     return nil
 end
-function MCF_ENCH.Validate(item, ench)
+-- 护甲细分槽位：头盔 / 胸甲 / 护腿 / 靴子。与 GroupOf 同一套后缀规则，非护甲返回 nil。
+-- 只报"穿在哪"，不含材质；未列出的护甲件（如鞘翅）不参与细分限制。
+local MCF_ARMOR_SLOTS = { { "_helmet", "head" }, { "_chestplate", "chest" },
+    { "_leggings", "legs" }, { "_boots", "feet" } }
+function MCF_ENCH.SlotOf(item)
+    if type(item) ~= "string" or item == "" then return nil end
+    local i
+    for i = 1, #MCF_ARMOR_SLOTS do
+        local suffix, slot = MCF_ARMOR_SLOTS[i][1], MCF_ARMOR_SLOTS[i][2]
+        if #suffix <= #item and string.sub(item, -#suffix) == suffix then return slot end
+    end
+    return nil
+end
+-- 词条是否允许挂在这件护甲的这个槽位（def.slot 为空表示整个 armor 分组都行）
+function MCF_ENCH.SlotAllows(def, item)
+    if type(def) ~= "table" or def.slot == nil then return true end
+    local slot = MCF_ENCH.SlotOf(item)
+    if slot == nil then return false end
+    if type(def.slot) == "table" then
+        local i
+        for i = 1, #def.slot do
+            if def.slot[i] == slot then return true end
+        end
+        return false
+    end
+    return def.slot == slot
+end
+function MCF_ENCH.Validate(item, ench, skipSlot)
     if type(ench) ~= "table" then return false end
     local group = MCF_ENCH.GroupOf(item)
     local count, exclusives = 0, {}
@@ -495,6 +525,11 @@ function MCF_ENCH.Validate(item, ench)
             elseif def.group == group then hit = true end
             if not hit then return false end
         end
+-- 护甲再按槽位卡一道：摔落缓冲 / 深海探索者 / 冰霜行者 / 灵魂疾行只能上靴子，
+-- 水下呼吸 / 水下速掘只能上头盔，迅捷潜行只能上护腿；胸甲、护腿不许再吃靴子词条。
+-- skipSlot=true 只查结构（分组 / 等级 / 互斥），给同步层放行老存档里已经存在的
+-- 非法组合用：老存档里带错词条的胸甲一旦被拒，整包背包快照都会被丢掉。
+        if skipSlot ~= true and not MCF_ENCH.SlotAllows(def, item) then return false end
         if def.excl ~= nil then
             if exclusives[def.excl] then return false end
             exclusives[def.excl] = true
@@ -506,7 +541,7 @@ function MCF_ENCH.Validate(item, ench)
 end
 function MCF_ENCH.ValidPack(item, text)
     local ench = MCF_ENCH.Unpack(text)
-    return ench ~= nil and MCF_ENCH.Validate(item, ench)
+    return ench ~= nil and MCF_ENCH.Validate(item, ench, true)
 end
 -- 当前词条文案语言："zh" / "en" / "ru"。
 -- 依次问框架已确认的语言、跨模组推送的 mcfLangName、引擎 Language()。
@@ -681,14 +716,14 @@ MCF_ENCH.Register({
     { id = "fire_protection", max = 4, group = "armor", excl = "protect", zh = "火焰保护", en = "Fire Protection", ru = "Огнеупорность" },
     { id = "projectile_protection", max = 4, group = "armor", excl = "protect", zh = "弹射物保护", en = "Projectile Protection", ru = "Защита от снарядов" },
     { id = "blast_protection", max = 4, group = "armor", excl = "protect", zh = "爆炸保护", en = "Blast Protection", ru = "Взрывоустойчивость" },
-    { id = "feather_falling", max = 4, group = "armor", zh = "摔落缓冲", en = "Feather Falling", ru = "Невесомость" },
+    { id = "feather_falling", max = 4, group = "armor", slot = "feet", zh = "摔落缓冲", en = "Feather Falling", ru = "Невесомость" },
     { id = "thorns", max = 3, group = "armor", zh = "荆棘", en = "Thorns", ru = "Шипы" },
-    { id = "respiration", max = 3, group = "armor", zh = "水下呼吸", en = "Respiration", ru = "Подводное дыхание" },
-    { id = "aqua_affinity", max = 1, group = "armor", zh = "水下速掘", en = "Aqua Affinity", ru = "Подводник" },
-    { id = "depth_strider", max = 3, group = "armor", excl = "boots", zh = "深海探索者", en = "Depth Strider", ru = "Глубинный шагатель" },
-    { id = "frost_walker", max = 2, group = "armor", excl = "boots", zh = "冰霜行者", en = "Frost Walker", ru = "Ледоход" },
-    { id = "soul_speed", max = 3, group = "armor", zh = "灵魂疾行", en = "Soul Speed", ru = "Скорость души" },
-    { id = "swift_sneak", max = 3, group = "armor", zh = "迅捷潜行", en = "Swift Sneak", ru = "Быстрая скрытность" },
+    { id = "respiration", max = 3, group = "armor", slot = "head", zh = "水下呼吸", en = "Respiration", ru = "Подводное дыхание" },
+    { id = "aqua_affinity", max = 1, group = "armor", slot = "head", zh = "水下速掘", en = "Aqua Affinity", ru = "Подводник" },
+    { id = "depth_strider", max = 3, group = "armor", excl = "boots", slot = "feet", zh = "深海探索者", en = "Depth Strider", ru = "Глубинный шагатель" },
+    { id = "frost_walker", max = 2, group = "armor", excl = "boots", slot = "feet", zh = "冰霜行者", en = "Frost Walker", ru = "Ледоход" },
+    { id = "soul_speed", max = 3, group = "armor", slot = "feet", zh = "灵魂疾行", en = "Soul Speed", ru = "Скорость души" },
+    { id = "swift_sneak", max = 3, group = "armor", slot = "legs", zh = "迅捷潜行", en = "Swift Sneak", ru = "Быстрая скрытность" },
     { id = "binding_curse", max = 1, group = "armor", zh = "绑定诅咒", en = "Curse of Binding", ru = "Проклятие привязи" },
     -- 重锤
     { id = "density", max = 5, group = "mace", zh = "密度", en = "Density", ru = "Плотность" },

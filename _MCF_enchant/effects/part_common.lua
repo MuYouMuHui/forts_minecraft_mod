@@ -14,7 +14,9 @@ local function GlintRoot()
 end
 -- 世界模型附魔叠层：30 帧循环，避免播完停在末帧；单帧 0.1667 秒，一圈约 5 秒
 -- prefix 对应 effects/media/glint_world 下的 <prefix>_F01.png ... <prefix>_F30.png
-function MCF_GlintEffect(name, prefix, length, z, canvas, frameDuration)
+-- additive=false 时走普通混合：深紫遮罩压在护甲上（颜色会"加深"而不是只发亮），
+-- 护甲用它做出原版的深紫观感；手持工具仍用加法，保持发光不压暗贴图。
+function MCF_GlintEffect(name, prefix, length, z, canvas, frameDuration, additive)
     local count = 30
     local repeatCount = 10
     local duration = tonumber(frameDuration) or 0.1667
@@ -62,7 +64,7 @@ function MCF_GlintEffect(name, prefix, length, z, canvas, frameDuration)
             Acceleration = { x = 0, y = 0, z = 0 },
             Drag = 0,
             Sprite = name,
-            Additive = true,
+            Additive = additive ~= false,
             TimeToLive = lifetime,
             Angle = 0,
             InitialSize = initial,
