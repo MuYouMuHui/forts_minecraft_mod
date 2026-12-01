@@ -272,5 +272,11 @@ function PH.Step(frame)
             end
         end
     end
+-- ★ 本机预览也在这里推进（只有几帧，直线飞行）：它是**表现层**，不参与
+--   碰撞 / 命中 / 伤害，事件一到就按 key 撤掉换成真正的共同记录。
+    local SY = __MCF_SCOPE.Sync
+    if type(SY) == "table" and type(SY.Step) == "function" then
+        MCF_Invoke(SY.Step, frame)
+    end
     return stats
 end

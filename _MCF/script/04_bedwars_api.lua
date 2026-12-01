@@ -383,8 +383,30 @@ function Grid.BedWarsExp.Credit(pid, amount, level, x, y, token)
     if type(pid) ~= "number" or pid <= 0 or type(amount) ~= "number" or amount < 1
         or type(token) ~= "string" or token == "" then return false end
     local d = EnsureTables()
-    if d.mcfBWExpTokens[token] == true then return false end
-    d.mcfBWExpTokens[token] = true
+-- ★ token 幂等表要退役（同步规范 §7.8 长局）：旧实现只增不减，一局打久了
+--   共同 data 里的 token 会无限膨胀（还会被整体写进存档 / 快照）。
+--   现在用先进先出队列按数量封顶，淘汰最老的一批（512 个）。
+    local tokens = d.mcfBWExpTokens
+    if type(d.mcfBWExpTokenOrder) ~= "table" then d.mcfBWExpTokenOrder = {} end
+    local order = d.mcfBWExpTokenOrder
+    if tokens[token] == true then return false end
+    tokens[token] = true
+    order[#order + 1] = token
+    if #order > 2048 then
+        local keep, drop = {}, 0
+        for i = 1, #order do
+            if i <= 512 then
+                tokens[order[i]] = nil -- 退役旧 token
+                drop = drop + 1
+            else
+                keep[#keep + 1] = order[i]
+            end
+        end
+        d.mcfBWExpTokenOrder = keep
+        if drop > 0 and type(LogToFile) == "function" then
+            MCF_Invoke(LogToFile, "[MCF.BedWars] exp token retired=" .. drop)
+        end
+    end
     d.mcfXP[pid] = math.floor(tonumber(d.mcfXP[pid]) or 0) + math.floor(amount)
     d.mcfTotalXP[pid] = math.floor(tonumber(d.mcfTotalXP[pid]) or 0) + math.floor(amount)
     -- 等级直加：铁 +1 / 金 +10 / 钻石 +100 / 绿宝石 +200。

@@ -305,39 +305,96 @@ function Sync.Replay()
     return applied
 end
 -- 重进补发按房主采样帧分轮；与近期对账使用相同的格编码。
-function Sync.BroadcastAll()
+-- ★ 分页补发（同步规范 §7.7 的"长局补发"）：
+--   旧实现把整张改动表压进**一轮**（最多 resyncMax 包），装不下的格直接
+--   计数丢弃 —— 长局改动上万格时，重进端永远拿不到后半截，而"完成"消息
+--   照样报成功。现在改成带游标的分页：每轮只装一页，job.cursor 跨轮保留，
+--   直到全部发完才发完成消息（含轮数 / 格数 / 包数，供收端核对摘要）。
+--   ★ 游标只活在房主内存里（本机状态），绝不写 data：这条路径只有房主走，
+--     写进共同表会让各端 data 形状不同。
+function Sync.BroadcastAll(job)
     local frame, world = Frame(), Grid.Api.WorldSerial() -- 采样时点与世界
-    local packets, body, cells, skipped = {}, "", 0, 0 -- 有界整轮发送缓冲
+    if type(job) ~= "table" or job.world ~= world then
+        job = { cursor = 0, cells = 0, packets = 0, rounds = 0, world = world, skipped = 0, lastKey = nil }
+    end
+    local packets, body, cells, skipped = {}, "", 0, 0 -- 有界整页发送缓冲
     local function Packet(part, total, text)
         return table.concat({ world, frame, part, total, Grid.Api.SyncHash(text), text }, "|")
     end
-    for _, e in MCF_SortedPairs(NormalizeEdits()) do
-        if type(e) == "table" and e.col and e.row and Sync.NameAt(e.dim, e.col, e.row) == e.name then
-            local row = Row(e) -- 下一格绝对值
-            local trial = body == "" and row or body .. ";" .. row -- 尝试放到同包
-            if not Grid.Api.IsSyncPacket(Packet(Sync.CFG.resyncMax, Sync.CFG.resyncMax, trial)) then
-                if body ~= "" and #packets < Sync.CFG.resyncMax - 1 then
-                    packets[#packets + 1] = body
-                    body, trial = "", row
-                else
-                    trial = nil
-                end
-            end
-            if trial and Grid.Api.IsSyncPacket(Packet(Sync.CFG.resyncMax, Sync.CFG.resyncMax, trial)) then
-                body, cells = trial, cells + 1
-            else
-                skipped = skipped + 1
-            end
+    local maxPackets = Sync.CFG.resyncMax
+    local list = NormalizeEdits() -- 已归一化的共同改动表
+-- 按 key 排序后从游标处继续：分页必须跨轮稳定，否则中间插入一格就会漏发 / 重发
+    local keys = {}
+    for key, e in pairs(list) do
+        if type(e) == "table" and e.col and e.row
+            and Sync.NameAt(e.dim, e.col, e.row) == e.name then
+            keys[#keys + 1] = key
         end
     end
-    if body ~= "" then packets[#packets + 1] = body end
-    -- 为完成消息和容器数据预留批量发件箱空间。
+    table.sort(keys)
+-- ★ 游标用"上一页最后一格的 key"而不是下标：
+--   补发期间改动表还在增长，下标会随插入/删除整体漂移 —— 漂移就是漏格。
+--   key 有序，二分找第一个 > lastKey 的位置，跨页永远接得上。
+    local i = 1
+    if job.lastKey ~= nil then
+        local lo, hi = 1, #keys + 1
+        while lo < hi do
+            local mid = math.floor((lo + hi) / 2)
+            if keys[mid] <= job.lastKey then lo = mid + 1 else hi = mid end
+        end
+        i = lo
+    end
+    local last = job.lastKey
+    local stop = false
+    while i <= #keys and not stop do
+        local e = list[keys[i]]
+        local row = Row(e) -- 下一格绝对值
+        local trial = (body == "") and row or (body .. ";" .. row) -- 尝试放到同包
+        if not Grid.Api.IsSyncPacket(Packet(maxPackets, maxPackets, trial)) then
+-- 装不下：当前包先收口，这一格另起一包再试一次
+            if body ~= "" then
+                packets[#packets + 1] = body
+                body = ""
+                trial = row
+            else
+                trial = nil
+            end
+        end
+        if trial ~= nil and Grid.Api.IsSyncPacket(Packet(maxPackets, maxPackets, trial)) then
+            body, cells = trial, cells + 1
+        else
+-- 单格本身就超长：跳过这一格，绝不卡住整轮（其余格照发）
+            skipped = skipped + 1
+        end
+        last = keys[i]
+        i = i + 1
+        if #packets >= maxPackets - 1 then stop = true end
+    end
+    if body ~= "" then
+        if #packets < maxPackets then
+            packets[#packets + 1] = body
+        else
+            stop = true   -- 游标已过这一格，下一轮重新打包它
+        end
+    end
+    local exhausted = (i > #keys)
+-- 空页 + 没翻完（理论上只在极端页容量下出现）：不发空包，交回调用方下一轮再试
+    if #packets == 0 and not exhausted then return nil, nil end
+-- 为完成消息和容器数据预留批量发件箱空间。
     if not Grid.Api.CanQueueBulk(#packets + 1) then return nil, nil end
     if skipped > 0 then Report("resync cells outside send budget=" .. skipped) end
-    for i = 1, #packets do
-        Grid.Api.SendBulkEvent("MCF_ResyncBatch", Packet(i, #packets, packets[i]), MCF_Target("_mcf"))
+    for p = 1, #packets do
+        Grid.Api.SendBulkEvent("MCF_ResyncBatch", Packet(p, #packets, packets[p]), MCF_Target("_mcf"))
     end
-    return cells, #packets, frame
+    job.cursor = i
+    job.lastKey = last
+    job.cells = (tonumber(job.cells) or 0) + cells
+    job.packets = (tonumber(job.packets) or 0) + #packets
+    job.rounds = (tonumber(job.rounds) or 0) + 1
+    job.skipped = (tonumber(job.skipped) or 0) + skipped
+    job.lastRound = frame
+    job.done = exhausted
+    return cells, #packets, frame, job
 end
 -- 每轮独立计数；同序号的重发不重复落地。
 function Sync.OnResyncBatch(params)
@@ -354,12 +411,24 @@ function Sync.OnResyncBatch(params)
     if not recv or stamp > recv.round then
         recv = { round = stamp, total = total, seen = {}, waiting = {}, seenCount = 0, cells = 0, failed = 0 }
         Sync.resyncRecv = recv
+-- 补发作业累计：一页一轮、轮次 stamp 递增。完成消息只带"最后一页"的轮号 +
+-- 整次作业的轮数/格数/包数，收端拿这里的累计值对摘要（缺一页就对不上）。
+        local job = Sync.resyncJob
+        if type(job) ~= "table" or (stamp - (tonumber(job.lastStamp) or 0)) > 3000 then
+            job = { rounds = 0, cells = 0, packets = 0, jobId = stamp, lastStamp = stamp }
+            Sync.resyncJob = job
+        end
+        job.rounds = (tonumber(job.rounds) or 0) + 1
+        job.lastStamp = stamp
     end
     if recv.total ~= total then return false end
     if recv.seen[part] then return true end
     recv.seen[part], recv.seenCount, recv.last = true, recv.seenCount + 1, Frame()
+    local job = Sync.resyncJob
+    if type(job) == "table" then job.packets = (tonumber(job.packets) or 0) + 1 end
     for i = 1, #edits do
         recv.cells = recv.cells + 1
+        if type(job) == "table" then job.cells = (tonumber(job.cells) or 0) + 1 end
         local ok, key = Reconcile(edits[i], stamp)
         if not ok then recv.failed = recv.failed + 1
         elseif key then recv.waiting[key] = true end
@@ -417,6 +486,7 @@ end
 function Sync.Reset()
     Sync.applying, Sync.pendingReplay, Sync.replaySettled = false, false, false
     Sync.retryQueue, Sync.retryKeys, Sync.samples, Sync.resyncRecv = {}, {}, {}, nil
+    Sync.resyncJob = nil
     Sync.recent = { lookup = {}, size = 0, round = {}, cursor = 1, next = 0 }
     Sync.gaveUp, Sync.nextError, Sync.nextSizeLog = 0, nil, nil
 end

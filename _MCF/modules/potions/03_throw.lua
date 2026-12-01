@@ -384,32 +384,53 @@ function PT.ThrowPotion(actor, ctx, item)
     local vx, vy = dirX * speed * cell, dirY * speed * cell
     local team = tonumber(actor.teamId) or 0
     local frame = SharedFrame()
-    local rec = PJ.CreateProjectile("splash_potion_shot", muzzleX, muzzleY, vx, vy, pid, team, frame)
-    if rec == nil then
--- 射弹没建出来（超上限 / 系统关闭）：把扣掉的还回去
+-- 射弹自带色表短 id：命中回调按它查效果表。
+-- ★ 色键 / 瓶型 / 颜色序号全部进共同载荷：所有端写进各自记录的字段完全一致
+--   （旧写法只在本机 rec 上写 potionBase，远端拿到的是另一套字段 —— data 不同形）。
+    local base = PT.BaseOf(item)
+    local colourIndex = 0
+    if type(PT.Fx) == "table" and type(PT.Fx.Index) == "function" then
+        local okI, idx = MCF_Invoke(PT.Fx.Index, base)
+        if okI then colourIndex = math.floor(tonumber(idx) or 0) end
+    end
+-- 序号 0 = 色表认不出这个键，远端复制品就拿不到环绕特效，记一行限频日志
+    if colourIndex < 1 then
+        LogRate("colour-key", "[MCF.Potions] colour index missing base=" .. tostring(base))
+    end
+-- 上限预检：建不出箭就别把瓶子扣掉
+    if type(PJ.CanCreate) == "function" and PJ.CanCreate() ~= true then
         local players = P()
         if players ~= nil and type(players.AddItem) == "function" then
             MCF_Invoke(players.AddItem, actor, item, 1)
         end
         return false
     end
--- 射弹自带色表短 id：命中回调按它查效果表
-    rec.potionBase = PT.BaseOf(item)
-    rec.potionKind = kind
--- 广播附带颜色序号（第 11 段，可选）：远端按它给复制品挑同色的环绕特效
--- 色序按归一后的基础色 id 取，档位键（swiftness_ii / swiftness_long）拿到的仍是基础色序号
-    local colourIndex = 0
-    if type(PT.Fx) == "table" and type(PT.Fx.Index) == "function" then
-        local okI, idx = MCF_Invoke(PT.Fx.Index, rec.potionBase)
-        if okI then colourIndex = math.floor(tonumber(idx) or 0) end
+    if type(R) ~= "table" or type(R.Sync) ~= "table"
+        or type(R.Sync.SubmitShot) ~= "function" then
+        local players = P()
+        if players ~= nil and type(players.AddItem) == "function" then
+            MCF_Invoke(players.AddItem, actor, item, 1)
+        end
+        return false
     end
--- 序号 0 = 色表认不出这个键，远端复制品就拿不到环绕特效，记一行限频日志
-    if colourIndex < 1 then
-        LogRate("colour-key", "[MCF.Potions] colour index missing base=" .. tostring(rec.potionBase))
+    local dim = 0
+    if type(Blocks) == "table" and tonumber(Blocks.viewDim) ~= nil then
+        dim = math.floor(tonumber(Blocks.viewDim))
     end
-    if type(R) == "table" and type(R.Sync) == "table"
-        and type(R.Sync.BroadcastShot) == "function" then
-        MCF_Invoke(R.Sync.BroadcastShot, rec, 0, frame, colourIndex)
+-- ★ 药水射弹也只在共同发射事件里创建（见 ranged/07_sync.lua）
+    local okShot = MCF_Invoke(R.Sync.SubmitShot, {
+        arrow = "splash_potion_shot",
+        x = muzzleX, y = muzzleY, vx = vx, vy = vy,
+        owner = pid, team = team, dim = dim, charge = 0,
+        colour = colourIndex, potionBase = base, potionKind = kind,
+    })
+    if okShot ~= true then
+-- 提交被拒（参数非法 / 系统关闭）：把扣掉的还回去
+        local players = P()
+        if players ~= nil and type(players.AddItem) == "function" then
+            MCF_Invoke(players.AddItem, actor, item, 1)
+        end
+        return false
     end
     -- 出手音效：与弓同源。本机在扣瓶成功处播，远端靠射弹广播各自补一次
     if type(Grid) == "table" and type(Grid.Sound) == "table"

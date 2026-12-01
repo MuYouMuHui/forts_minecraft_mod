@@ -38,18 +38,37 @@ local function trackExpiry(orb)
     local batch = deadlines[due] or {}
     batch[orb.id], deadlines[due] = true, batch
 end
+-- ★ 实体编号换代（同步规范 §7.8 长局）：nextId 只增不减，一局打几十万帧后
+--   id 会飘到浮点整数不可精确表示的区间（2^53 之后相邻 id 相等），
+--   于是两颗球撞成同一个 id、生成 / 销毁互相顶掉。这里封顶回卷，
+--   回卷后跳过仍在地面上的 id，保证不撞号。
+local function nextOrbId()
+    local cap = 16000000
+    local id = math.floor(tonumber(root.nextId) or 1)
+    if id < 1 then id = 1 end
+    if id > cap then id = 1 end
+    local guard = 0
+    while root.live[id] and guard < 4096 do
+        id = id + 1
+        if id > cap then id = 1 end
+        guard = guard + 1
+    end
+    if root.live[id] then return nil end -- 满号：本次放弃生成，等有位置再说
+    root.nextId = id + 1
+    return id
+end
 function O.Spawn(amount, x, y, dim, key, owner) -- 共同事件生成，旧物品入口也转入这里
     amount, x, y, dim = tonumber(amount), tonumber(x), tonumber(y), tonumber(dim) or 0
     if not root or Grid.ExpConfig.Enabled == false or not finite(amount) or amount < 1
         or not finite(x) or not finite(y) or not finite(dim) then return false end
     if key == "" then key = nil end
     if key and (liveKeys[key] or root.retired[key]) then return false end
-    local id = root.nextId
+    local id = nextOrbId()
+    if not id then return false end
     local now = floor(tonumber(data.mcfFrame) or lastSweep or 0)
     local orb = { id = id, amount = floor(amount), dim = floor(dim), key = key, owner = owner,
         expires = now + cfg.LifetimeFrames,
         x = floor(x * cfg.Precision + 0.5), y = floor(y * cfg.Precision + 0.5) }
-    root.nextId = id + 1
     root.live[id] = orb
     root.count = root.count + 1
     insert(orb)

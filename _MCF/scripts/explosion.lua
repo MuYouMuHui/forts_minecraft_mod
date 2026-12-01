@@ -364,25 +364,165 @@ function MCF_ExplosionFuse(payload)
         })
     end
 end
--- 延迟自动激活回调（需求：生存对抗里 TNT 放下不立即点燃，过 6 秒自动激活）。
--- ★ 与 MCF_ExplosionFuse 同理：必须是**全局具名函数**（ScheduleCall 按名回调，
--- 传闭包会直接报错），参数只能走可序列化字符串："col|row|ownerPid"。
-function MCF_ExplosionAutoPrime(payload)
-    local cs, rs, ps = tostring(payload):match("^([^|]*)|([^|]*)|([^|]*)$")
-    local col = tonumber(cs)
-    local row = tonumber(rs)
-    if col == nil or row == nil then return false end
-    -- 到点时方块还在（还是 TNT）才点燃；被挖掉 / 已被炸掉 → Prime 自己 no-op
-    return E.Prime(col, row, tonumber(ps) or 0)
+-- 延迟自动激活（需求：生存对抗里 TNT 放下不立即点燃，过 6 秒自动激活）。
+-- ★ 本版改为**共同状态 + Update 复核**（同步规范 §7.5）：
+--   旧写法用 ScheduleCall 排一个"到点就按 (col,row) 点火"的定时器，只认格子坐标：
+--   等待期间这一格被挖掉、或者被换成**另一颗** TNT，定时器到点照样点 ——
+--   点的是新放下的那颗，谁放的、哪一刻放的全都丢了；维度也不在载荷里，
+--   切维度后甚至可能点在下界/主世界同名格上。
+--   现在写进 data.mcfTNTFuse：{ dim, col, row, ver, due, owner, kind }，
+--   ver 是"这一格的放置版本"（每次放 TNT +1），Update 里逐帧比对版本与实块。
+local function TntCellKey(dim, col, row)
+    return tostring(math.floor(tonumber(dim) or 0)) .. ":"
+        .. tostring(math.floor(tonumber(col) or 0)) .. ":"
+        .. tostring(math.floor(tonumber(row) or 0))
 end
-function E.Prime(col, row, ownerPid, fuseSeconds, soundEvent)
+E.TntCellKey = TntCellKey
+-- 放一颗 TNT：把这一格的放置版本 +1，返回新版本号（各端在同一共同事件里各算一次，
+-- 结果必然相同 —— 调用点是"放置"这条共同上下文）
+local function BumpTntVersion(dim, col, row)
+    if type(data) ~= "table" then return 0 end
+    local map = data.mcfTNTVer
+    if type(map) ~= "table" then
+        map = {}
+        data.mcfTNTVer = map
+    end
+    local key = TntCellKey(dim, col, row)
+    local nextVer = (math.floor(tonumber(data.mcfTNTVerSeq) or 0)) + 1
+    data.mcfTNTVerSeq = nextVer
+    map[key] = nextVer
+-- ★ 长局封顶：这张版本表一格一条、只增不减，打几千颗 TNT 后会把共同 data 撑大。
+--   超过上限整表清空 —— 清空只会让"还在等的引信"因版本对不上而放弃（fail-closed），
+--   绝不会让旧引信点着新放的 TNT。
+    local count = (math.floor(tonumber(data.mcfTNTVerCount) or 0)) + 1
+    if count > 4096 then
+        data.mcfTNTVer, data.mcfTNTVerCount = { [key] = nextVer }, 1
+        if type(LogToFile) == "function" then
+            MCF_Invoke(LogToFile, "[MCF.Explosion] tnt version table reset")
+        end
+    else
+        data.mcfTNTVerCount = count
+    end
+    return nextVer
+end
+local function TntVersionOf(dim, col, row)
+    if type(data) ~= "table" or type(data.mcfTNTVer) ~= "table" then return nil end
+    return tonumber(data.mcfTNTVer[TntCellKey(dim, col, row)])
+end
+-- 待点火表（共同状态）：条目到期后由 E.Step 复核，再决定点不点
+local function FuseList()
+    if type(data) ~= "table" then return nil end
+    local list = data.mcfTNTFuse
+    if type(list) ~= "table" then
+        list = {}
+        data.mcfTNTFuse = list
+    end
+    return list
+end
+function E.ScheduleFuse(dim, col, row, ownerPid, seconds, kind, x, y, ver)
+    local list = FuseList()
+    if list == nil then return false end
+    local frame = math.floor(tonumber(data.mcfFrame) or 0)
+    local due = frame + math.max(1, math.floor((tonumber(seconds) or 0) * 25 + 0.5))
+    if #list >= 64 then return false end
+    list[#list + 1] = {
+        kind = (kind == "fuse") and "fuse" or "prime",
+        dim = math.floor(tonumber(dim) or 0),
+        col = math.floor(tonumber(col) or 0),
+        row = math.floor(tonumber(row) or 0),
+        x = x, y = y,
+        owner = math.floor(tonumber(ownerPid) or 0),
+        due = due,
+        ver = tonumber(ver) or 0,
+    }
+    return true
+end
+-- 本机闪烁特效句柄（只有本机知道，绝不进 data）：cellKey -> fxId
+local blinkByCell = {}
+-- 物理帧：复核到期条目。三条都要过才点火：
+--   ① 版本仍等于放置时的版本（这一格没有被重放 TNT / 没有换过方块）
+--   ② 这一格现在确实是 tnt（被挖掉 / 被炸掉 → 放弃）
+--   ③ 读的是条目自己声明的维度（不是本机视图维度）
+function E.Step(frame)
+    frame = math.floor(tonumber(frame) or 0)
+-- 超时条目清理：掉线 / 延后太久的不再点火（避免共同表越滚越大）
+    local list = (type(data) == "table") and data.mcfTNTFuse or nil
+    if type(list) ~= "table" or #list == 0 then return 0 end
+    local fired = 0
+    local i = 1
+    while i <= #list do
+        local e = list[i]
+        if type(e) ~= "table" then
+            table.remove(list, i)
+        else
+            local due = tonumber(e.due) or 0
+            if frame - due > 250 then
+                table.remove(list, i)      -- 过期：放弃点火
+            elseif frame >= due then
+                table.remove(list, i)
+                local ver = TntVersionOf(e.dim, e.col, e.row)
+                local sameVer = (ver ~= nil) and (ver == (tonumber(e.ver) or 0))
+                local blockName = ""
+                if sameVer and type(Blocks) == "table"
+                    and type(Blocks.WithViewDim) == "function" then
+                    blockName = Blocks.WithViewDim(e.dim, function()
+                        local def = Blocks.byId[Blocks.At(e.col, e.row)]
+                        return (type(def) == "table" and def.name) or ""
+                    end) or ""
+                end
+                if sameVer and blockName == "tnt" then
+                    if e.kind == "fuse" then
+-- 兜底路径（射弹系统不可用）：在记录的坐标上直接爆
+                        E.Explode({ x = e.x, y = e.y, kind = "tnt", ownerPid = e.owner })
+                    else
+                        E.Prime(e.col, e.row, e.owner, nil, nil, e.dim)
+                    end
+                    fired = fired + 1
+                    KBLog(string.format("FUSE fire kind=%s dim=%d cell=%d,%d ver=%s",
+                        tostring(e.kind), e.dim, e.col, e.row, tostring(e.ver)))
+                else
+-- 版本 / 实块不符 = 这颗 TNT 已经不在了：不点火，只留一行诊断
+                    KBLog(string.format("FUSE drop kind=%s dim=%d cell=%d,%d ver=%s now=%s block=%s",
+                        tostring(e.kind), e.dim, e.col, e.row, tostring(e.ver),
+                        tostring(ver), tostring(blockName)))
+                end
+-- 本机闪烁特效：点没点都要撤句柄（否则引信白闪永远留在屏幕上）
+                local key = TntCellKey(e.dim, e.col, e.row)
+                local fx = blinkByCell[key]
+                if fx ~= nil then
+                    if type(CancelEffect) == "function" then MCF_Invoke(CancelEffect, fx) end
+                    blinkByCell[key] = nil
+                end
+            else
+                i = i + 1
+            end
+        end
+    end
+    return fired
+end
+-- 登记本机闪烁句柄（只在本机建，绝不进 data）
+function E.SetBlink(dim, col, row, fxId)
+    if fxId == nil then return end
+    blinkByCell[TntCellKey(dim, col, row)] = fxId
+end
+-- dim 可选：这次点火属于哪个维度。不传 = 本机视图维度（放置 / 打火石都在该维度发生）。
+-- ★ 延迟点火（E.Step）必须显式传进来：玩家此刻可能正在别的维度观战，
+--   用视图维度会点错世界。
+function E.Prime(col, row, ownerPid, fuseSeconds, soundEvent, dim)
     local cfg = E.Cfg()
     if cfg.Enabled ~= true then return false end
     col = math.floor(tonumber(col) or 0)
     row = math.floor(tonumber(row) or 0)
     if not InRange(col, row) then return false end
-    local def = Blocks.byId[Blocks.At(col, row)]
-    if def == nil or def.name ~= "tnt" then return false end
+    local useDim = math.floor(tonumber(dim) or tonumber(Blocks.viewDim) or 0)
+    local blockName = ""
+    if type(Blocks.WithViewDim) == "function" then
+        blockName = Blocks.WithViewDim(useDim, function()
+            local d = Blocks.byId[Blocks.At(col, row)]
+            return (type(d) == "table" and d.name) or ""
+        end) or ""
+    end
+    if blockName ~= "tnt" then return false end
     local fuse = Num(fuseSeconds, Num(cfg.TNT.Fuse, 2.0, 0.1, 30), 0.05, 30)
     -- 本体移除（静默：不掉落、不触发保护钩子——TNT 是被消耗，不是被破坏）
     -- ★ 共同上下文：Prime 在全端都会走到（放置即燃 / 打火石 / 连锁 / 延迟自激活），
@@ -393,14 +533,33 @@ function E.Prime(col, row, ownerPid, fuseSeconds, soundEvent)
     if type(Grid.Actions) ~= "table" then Grid.Actions = {} end
     local prevShared = Grid.Actions.shared
     Grid.Actions.shared = true
-    local okSelf, errSelf = pcall(Blocks.Remove, col, row, true, "explosion")
+-- 删除也必须发生在 useDim 这张表上（延迟点火时本机视图可能停在别的维度）
+    local okSelf, errSelf
+    if type(Blocks.WithViewDim) == "function" then
+        okSelf, errSelf = pcall(function()
+            return Blocks.WithViewDim(useDim, function()
+                return Blocks.Remove(col, row, true, "explosion")
+            end)
+        end)
+    else
+        okSelf, errSelf = pcall(Blocks.Remove, col, row, true, "explosion")
+    end
     Grid.Actions.shared = prevShared
     if not okSelf then error(errSelf) end
     -- 闪烁特效 + 引信（本机表现；引信时长各端一致）
     local x, y = nil, nil
     if type(GridGrid) == "table" and type(GridGrid.WorldFromCell) == "function" then
-        local okW, wx, wy = MCF_Invoke(GridGrid.WorldFromCell, col, row)
-        if okW then x, y = tonumber(wx), tonumber(wy) end
+-- 格坐标 -> 世界坐标也按 useDim 换算（各维度的列数 / 步长不同）
+        local function FromCell()
+            local okI, ix, iy = MCF_Invoke(GridGrid.WorldFromCell, col, row)
+            if okI then return tonumber(ix), tonumber(iy) end
+            return nil, nil
+        end
+        if type(Blocks.WithViewDim) == "function" then
+            x, y = Blocks.WithViewDim(useDim, FromCell)
+        else
+            x, y = FromCell()
+        end
     end
     if x == nil then return false end
     local frame = 0
@@ -425,7 +584,7 @@ function E.Prime(col, row, ownerPid, fuseSeconds, soundEvent)
             local hop = 2.2
             local vyHop = up * hop * CellSize()
             local okP, rec = MCF_Invoke(PJ.CreateProjectile, "tnt_primed",
-                x, y, 0, vyHop, tonumber(ownerPid) or 0, 0, frame)
+                x, y, 0, vyHop, tonumber(ownerPid) or 0, 0, frame, nil, useDim)
             if okP and type(rec) == "table" then
 -- 每颗自己的引信（打火石 = config Fuse；连锁 = 格子哈希短引信）：
 -- def.life 只是 30s 上限兜底，这里按真实引信改帧数
@@ -434,15 +593,16 @@ function E.Prime(col, row, ownerPid, fuseSeconds, soundEvent)
             end
         end
     end
--- ② 兜底：射弹系统没就绪（未装载 / 超上限）→ 旧路径：原地闪烁 + 定时引爆
+-- ② 兜底：射弹系统没就绪（未装载 / 超上限）→ 原地闪烁 + 定时引爆。
+-- ★ 定时器改成共同表里的到期条目（E.Step 复核版本与实块），
+--   不再用 ScheduleCall 排一个只认坐标的回调 —— 那样等待期间同格换了
+--   另一颗 TNT，到点炸的是新那颗。
     local blinkId = 0
     if spawned ~= true then
         blinkId = SpawnFx(SID.Join("effects/fx_tnt_blink.lua"), x, y)
-        if type(ScheduleCall) == "function" and type(MCF_ExplosionFuse) == "function" then
-            local payload = string.format("%.1f|%.1f|%s|%d|%d",
-                x, y, "tnt", math.floor(tonumber(ownerPid) or 0), blinkId)
-            MCF_Invoke(ScheduleCall, fuse, MCF_ExplosionFuse, payload)
-        end
+        if blinkId ~= 0 then E.SetBlink(useDim, col, row, blinkId) end
+        E.ScheduleFuse(useDim, col, row, ownerPid, fuse, "fuse", x, y,
+            TntVersionOf(useDim, col, row) or 0)
     end
     KBLog(string.format("PRIME cell=%d,%d fuse=%.2fs x=%.2f y=%.2f hop=%.1f path=%s",
         col, row, fuse, x, y, up * 2.2, spawned and "projectile" or "fallback"))
@@ -647,15 +807,16 @@ function E.OnPlacedShared(col, row, ownerPid)
     end
     -- 只放不点：先播一次"放置"（点燃那一声留给 Prime 的 "ignite"）
     ThrowableSound("tnt", "place", x, y)
-    -- 延迟自动激活：定时器到点再走 Prime（点燃音效 + 闪烁 + 引信 + 物理）
+    -- 延迟自动激活：到期条目写进共同表，由 E.Step 复核后点火
+    -- ★ 记录里带**维度 + 这一格的放置版本**：等待期间同格换了一颗新 TNT、
+    --   或者整格被挖掉，版本对不上就不点 —— 绝不会点错目标。
     local delay = E.PlaceFuseSeconds()
-    if delay > 0 and type(ScheduleCall) == "function"
-        and type(MCF_ExplosionAutoPrime) == "function" then
-        local payload = string.format("%d|%d|%d",
-            math.floor(tonumber(col) or 0), math.floor(tonumber(row) or 0),
-            math.floor(tonumber(ownerPid) or 0))
-        MCF_Invoke(ScheduleCall, delay, MCF_ExplosionAutoPrime, payload)
-        return true
+    if delay > 0 then
+        local dim = math.floor(tonumber(Blocks.viewDim) or 0)
+        local ver = BumpTntVersion(dim, col, row)
+        if E.ScheduleFuse(dim, col, row, ownerPid, delay, "prime", nil, nil, ver) then
+            return true
+        end
     end
     return false
 end

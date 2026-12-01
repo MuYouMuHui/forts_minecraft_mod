@@ -844,10 +844,16 @@ function V.BowFire(actor, frame)
 -- 箭矢速度单位是"世界单位/秒"，而 speed 是"格/秒"，所以乘 cell
     local pid = actor.playerId or actor.id
     local team = tonumber(actor.teamId) or 0
-    local rec = R.Projectile.CreateProjectile(weapon.arrow, muzzleX, muzzleY,
-        vx, vy, pid, team, now, "bow")
-    if rec == nil then
--- CreateProjectile 返回 nil 的常见原因：同屏箭矢到上限（MaxActive，默认 64）、
+-- ★ 箭的实体**只由共同发射事件创建**（发射端也不例外，见 ranged/07_sync.lua）：
+--   本地先建一份再广播，会让"出生帧 / 位置 / 数量"在各端各不相同 —— 同一个
+--   seq 在发射端是第 now 帧的记录、在远端是第 now+2 帧的记录，data 必然对不上。
+--   这里只负责校验 + 提交，建记录由 MCF_ArrowShot 在所有端同时完成。
+    if R.Sync == nil or type(R.Sync.SubmitShot) ~= "function" then
+        FireLog("no-sync", "R.Sync.SubmitShot unavailable")
+        return false
+    end
+-- 上限预检：建不出箭就别把箭扣掉（扣减发生在调用方之前，这里只拦"必然失败"）
+    if type(R.Projectile.CanCreate) == "function" and R.Projectile.CanCreate() ~= true then
         local live, maxActive = "?", "?"
         if type(R.Projectile.Count) == "function" then
             local okC, n = MCF_Invoke(R.Projectile.Count)
@@ -868,17 +874,24 @@ function V.BowFire(actor, frame)
             "enabled=" .. tostring(R.Projectile.Enabled and R.Projectile.Enabled()))
         return false
     end
-    rec.charge = charge
--- 广播：其他端按同一初速重演（不吃伤害）
-    if R.Sync ~= nil and type(R.Sync.BroadcastShot) == "function" then
-        local okBc, bcErr = MCF_Invoke(R.Sync.BroadcastShot, rec, charge, now)
-        if not okBc then
-            RLog("fire.broadcast-failed", "arrowId=" .. tostring(rec.id)
-                .. " err=" .. tostring(bcErr))
-        end
-    else
-        RLog("fire.no-broadcast", "R.Sync.BroadcastShot unavailable (local-only arrow)")
+    local shotDim = 0
+-- 维度取发射者当前视图维度（本模块的既有口径，见 vitals/02_survival.lua 复活点注释）：
+-- 人在下界射箭而观战视角停在主世界时，箭也必须落在下界，不能跟着视角跑。
+    if type(Blocks) == "table" and tonumber(Blocks.viewDim) ~= nil then
+        shotDim = math.floor(tonumber(Blocks.viewDim))
     end
+    local okShot = MCF_Invoke(R.Sync.SubmitShot, {
+        arrow = weapon.arrow,
+        x = muzzleX, y = muzzleY, vx = vx, vy = vy,
+        owner = pid, team = team, dim = shotDim, charge = charge,
+    })
+    if okShot ~= true then
+        RLog("fire.submit-failed", "arrow=" .. tostring(weapon.arrow)
+            .. " pid=" .. tostring(pid))
+        return false
+    end
+    RLog("fire.submitted", "arrow=" .. tostring(weapon.arrow)
+        .. " pid=" .. tostring(pid) .. " dim=" .. tostring(shotDim))
     BowSound("fire", actor, {
         charge = charge,
         stage = tonumber(V.bow.stage) or 0,
@@ -900,9 +913,9 @@ function V.BowFire(actor, frame)
         MCF_Invoke(MCFPlayers.DamageSlotDur, actor, bowSlot, 1)
     end
     RLog("fire.ok", string.format(
-        "id=%s arrow=%s charge=%.3f speed=%.2f dir=(%.3f,%.3f) muzzle=(%.2f,%.2f) frame=%d",
-        tostring(rec.id), tostring(weapon.arrow), charge, speed,
-        dirX, dirY, muzzleX, muzzleY, now))
+        "arrow=%s charge=%.3f speed=%.2f dir=(%.3f,%.3f) muzzle=(%.2f,%.2f) frame=%d pid=%s",
+        tostring(weapon.arrow), charge, speed,
+        dirX, dirY, muzzleX, muzzleY, now, tostring(pid)))
     return true
 end
 -- 取消（换物品 / 死亡 / 面板打开）
@@ -1446,14 +1459,24 @@ function V.CrossbowFire(actor, frame)
     local speed = tonumber(cb.ArrowSpeed) or 31.5
     local vx, vy = dirX * speed * cell, dirY * speed * cell
     local team = tonumber(actor.teamId) or 0
-    local rec = R.Projectile.CreateProjectile(weapon.arrow, muzzleX, muzzleY,
-        vx, vy, pid, team, f, "crossbow")
-    if rec == nil then return false end
--- charge 传 0：弩箭不暴击（critCharge 在 def 里设成 2）
-    rec.charge = 0
-    if R.Sync ~= nil and type(R.Sync.BroadcastShot) == "function" then
-        MCF_Invoke(R.Sync.BroadcastShot, rec, 0, f)
+-- ★ 与弓同一条链路：弩箭也只在共同发射事件里创建（见 ranged/07_sync.lua）。
+--   charge 传 0：弩箭不暴击（critCharge 在 def 里设成 2）。
+    if R.Sync == nil or type(R.Sync.SubmitShot) ~= "function" then
+        return false
     end
+    if type(R.Projectile.CanCreate) == "function" and R.Projectile.CanCreate() ~= true then
+        return false
+    end
+    local shotDim = 0
+    if type(Blocks) == "table" and tonumber(Blocks.viewDim) ~= nil then
+        shotDim = math.floor(tonumber(Blocks.viewDim))
+    end
+    local okShot = MCF_Invoke(R.Sync.SubmitShot, {
+        arrow = weapon.arrow,
+        x = muzzleX, y = muzzleY, vx = vx, vy = vy,
+        owner = pid, team = team, dim = shotDim, charge = 0,
+    })
+    if okShot ~= true then return false end
 -- ★ 发射后把这格换回空弦弩（物品即状态，换回 "crossbow" = 卸膛）。
 --   SetSlot 先落本机预测、随物品事务落到共同记录 —— "箭已经飞出去、
 --   格子里还是已装填"的那一小段不存在：同一事务里状态原子翻转。

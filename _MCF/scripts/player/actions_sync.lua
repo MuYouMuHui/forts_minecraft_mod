@@ -687,13 +687,31 @@ function V.OnHit(params, frame)  -- 在共同结算前阻止死亡攻击和不�
         if type(GetLocalClientIndex) == "function" then
             client = tonumber(GetLocalClientIndex()) or 0
         end
+-- 致命一击的"原武器槽位 / 原武器名 / 受击者生命代数"：只有这里还在作用域里，
+-- 死亡补算必须靠它们，不能等接收端再去读攻击者"现在"的手持格。
+        local fatalSlot, fatalItem = 0, ""
+        if slotText ~= nil and melee then
+            local fs = N.Int(slotText, 1, P.SLOT_COUNT or 36)
+            local fe = (fs ~= nil) and sender.slots and sender.slots[fs] or nil
+            if fs ~= nil and type(fe) == "table" and type(fe.item) == "string"
+                and fe.item ~= "" then
+                fatalSlot, fatalItem = fs, fe.item
+            end
+        end
+        local victimGen = math.floor(tonumber(target.actionGeneration) or 0)
         if math.floor(attacker / 10000) == client then
 -- 载荷带上致命一击的序号、伤害与来源：接收端若没应用过这一击，
--- 先按同一来源补算而不是直接置死（来源影响免护甲 / 抗性那套判定）
+-- 先按同一来源补算而不是直接置死（来源影响免护甲 / 抗性那套判定）。
+-- ★ 第 7~9 段（本版新增）= 致命一击时的**手持格 / 受击者生命代数 / 武器物品名**。
+--   为什么必须带上：漏包端补算时要扣武器耐久，而"补算那一刻"攻击者手里
+--   早就可能换成别的东西了 —— 旧实现在接收端读 P.HeldSlotOf(attacker)，
+--   扣的是当时的手持格，要么扣错物品、要么压根没扣。
+--   生命代数用来拒绝"上一轮的死亡确认"把刚复活的人再判死一次。
             N.killNotes[#N.killNotes + 1] = table.concat({
                 tostring(attacker), tostring(pid),
                 tostring(math.floor(tonumber(data.mcfFrame) or frame or 0)),
-                tostring(sequence), tostring(damage), tostring(source) }, "|")
+                tostring(sequence), tostring(damage), tostring(source),
+                tostring(fatalSlot), tostring(victimGen), tostring(fatalItem) }, "|")
         end
 -- 死因提示：只给本机操控玩家弹；玩家击杀显示武器名，环境致死显示来源
         local localActor = A.GetControlled()
@@ -720,22 +738,37 @@ end
 -- 只有补算后确实死亡（或本地已死）才置死，避免把还活着的人直接判死。
 function V.OnKilled(params, frame)  -- 死亡确认广播接收端 按死亡帧幂等强制死亡
     if type(params) ~= "string" then return false end
--- 第 6 段 = 致命一击的来源（死亡播报与补算免护甲判定用；旧载荷没有）
-    local as, ps, fs, ss, ds, srcS = params:match("^(%d+)|(%d+)|(%d+)|(%d+)|(%d+)|([%w_]*)$")
-    if as == nil then
-        as, ps, fs, ss, ds = params:match("^(%d+)|(%d+)|(%d+)|(%d+)|(%d+)$")
-    end
-    if as == nil then
-        as, ps, fs = params:match("^(%d+)|(%d+)|(%d+)$")  -- 兼容旧 3 段载荷
-    end
+-- 按段解析（不是一条大 pattern）：本版第 7~9 段是可选的"致命槽位 / 生命代数 /
+-- 武器名"，旧载荷没有这三段，分段解析才不会因为段数变化整条解析失败。
+    local seg = {}
+    for part in (params .. "|"):gmatch("(.-)|") do seg[#seg + 1] = part end
+    local as, ps, fs, ss, ds, srcS = seg[1], seg[2], seg[3], seg[4], seg[5], seg[6]
+    local slotS, genS, itemS = seg[7], seg[8], seg[9]
+    if as == nil then return false end
     local attacker, pid = N.Int(as, 1, 159999), N.Int(ps, 1, 159999)  -- 攻击者与受击者编号
     local noteFrame = N.Int(fs, 0, 16000000)  -- 击杀者结算死亡时的共同帧
     local fatalSeq = N.Int(ss, 0, 16000000)  -- 致命一击的请求序号（旧载荷为 nil）
     local fatalDamage = N.Int(ds, 0, 1000)  -- 致命一击的请求伤害（旧载荷为 nil）
-    local fatalSource = (type(srcS) == "string" and srcS ~= "") and srcS or "melee"
+    local fatalSource = (type(srcS) == "string" and srcS ~= "" and srcS:match("^[%w_]+$")) and srcS or "melee"
+    local fatalSlot = N.Int(slotS, 0, P.SLOT_COUNT or 36)  -- 致命一击时的武器槽（0 / nil = 旧载荷）
+    local fatalGen = N.Int(genS, 0, 16000000)  -- 受击者生命代数（旧载荷为 nil）
+    local fatalItem = (type(itemS) == "string" and itemS:match("^[%w_]+$")) and itemS or ""
     if not attacker or not pid or not noteFrame then return false end
     local target = N.Canonical(pid)  -- 共同受击者记录（不要求攻击者在线：绝对死亡确认）
     if type(target) ~= "table" then return false end
+-- ★ 生命代数不符 = 这条确认属于"上一条命"，受击者已经复活：直接丢。
+--   不带代数（旧载荷）时放行，保持旧口径。
+    if fatalGen ~= nil and fatalGen > 0 then
+        local nowGen = math.floor(tonumber(target.actionGeneration) or 0)
+        if nowGen > 0 and nowGen ~= fatalGen then
+            if type(LogToFile) == "function" then
+                MCF_Invoke(LogToFile, string.format(
+                    "[MCF.Combat] kill-confirm dropped: generation %d ~= %d (pid=%s)",
+                    fatalGen, nowGen, tostring(pid)))
+            end
+            return false
+        end
+    end
     local noted = tonumber(target.deathDropFrame)  -- 本端已处理过的死亡所在共同帧
     if noted ~= nil and noted >= noteFrame then return false end
 -- 起床战争：死亡经验转移用的击中句柄。
@@ -759,16 +792,23 @@ function V.OnKilled(params, frame)  -- 死亡确认广播接收端 按死亡帧�
         local legacy = table.concat({ tostring(pid),
             tostring((tonumber(v.hitSeq) or 0) + 1), tostring(fatalDamage),
             fatalSource, "0" }, "|")
--- 补算这一击的武器耐久：漏包端没走过命中包装器的扣耐久分支，
--- 这里按攻击者当前手持格补扣一次（槽位可能与命中瞬间不同，极小概率、可接受）
-        if attacker ~= pid and type(P.HeldSlotOf) == "function" then
-            local killerRec = N.Canonical(attacker)  -- 攻击者共同记录（补算读手持）
-            local heldSlot = P.HeldSlotOf(attacker)
-            local heldEntry = (killerRec ~= nil and heldSlot ~= nil)
-                and killerRec.slots and killerRec.slots[heldSlot] or nil
-            if heldSlot ~= nil and type(heldEntry) == "table"
-                and heldEntry.item ~= nil and heldEntry.item ~= "" then
-                mcf_players_shared_damage_item(attacker, heldSlot, heldEntry.item, nil, 1)
+-- 补算这一击的武器耐久：漏包端没走过命中包装器的扣耐久分支，这里补扣一次。
+-- ★ 必须扣**致命一击当时**的那一格（载荷第 7 段），不能读攻击者"现在"的手持格：
+--   补算发生在几百毫秒之后，人早就换过手了 —— 旧写法会扣在错误的物品上，
+--   而"正确的那件武器"一点损耗都没有（同步规范 §7.4 的耐久分叉）。
+--   物品名也对一遍：格子里的东西已经不是那件武器就整段跳过（宁可少扣，
+--   也不能扣到无关物品上 —— 少扣是各端一致的"保守结论"）。
+        if attacker ~= pid and fatalSlot ~= nil and fatalSlot > 0 and fatalItem ~= "" then
+            local killerRec = N.Canonical(attacker)  -- 攻击者共同记录（读共同背包快照）
+            local heldEntry = (killerRec ~= nil)
+                and killerRec.slots and killerRec.slots[fatalSlot] or nil
+            if type(heldEntry) == "table" and heldEntry.item == fatalItem then
+                mcf_players_shared_damage_item(attacker, fatalSlot, fatalItem, nil, 1)
+            elseif type(LogToFile) == "function" then
+                MCF_Invoke(LogToFile, string.format(
+                    "[MCF.Combat] kill-confirm durability skipped: slot=%s item=%s (current=%s)",
+                    tostring(fatalSlot), tostring(fatalItem),
+                    tostring(type(heldEntry) == "table" and heldEntry.item or "nil")))
             end
         end
         -- ★ 补算绝不重问图腾（kill 确认语义 = 别端已判死，同 ForceDeath 的 skipTotem）：

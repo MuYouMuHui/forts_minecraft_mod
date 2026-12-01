@@ -203,15 +203,11 @@ function Load(gameStart, entryFrame)
     MCF.sprintHintShown = false
     MCF.lastFrame = nil
     if McfScriptDisabled() then return end
--- 共享随机池：开局阶段一次性从引擎随机流抽满存进 data——之后游戏进行中的
--- 共享随机一律按 data 游标取池，不再触碰共享流。
--- ★ 开局判据按同步规则：Update frame==1 为开局、>1 为游戏已开始（重进沿用主机
--- 帧号）。entryFrame<=1 才允许抽池建池；重进端 data 已恢复池直接跳过；
--- 若因旧存档缺失也绝不补抽（Ensure 内部降级），否则重进必分叉。
-    if type(MCFRandPool) == "table" and type(MCFRandPool.Ensure) == "function" then
-        MCF_Invoke(MCFRandPool.Ensure, "mcf rand pool init",
-            (tonumber(entryFrame) or 0) <= 1)
-    end
+-- 共享随机池：**挪到第一次物理 Update 初始化**（见下面的 Update 分支）。
+-- ★ 为什么不能在 Load 里做：data 这时还没被引擎赋值，池子写进去不算数；
+--   而"允不允许抽池"又只能看 data 里的本局标记 —— 两件事都只能在 Update 里成立。
+--   Load 只登记待办，一个字都不碰 data。
+    MCF.randPoolPending = true
     Grid.Api.OnLoad(gameStart, entryFrame)
 -- 音效系统：每局清空脚步节拍 / 冷却，并（重新）注册到 _MCF_actors 的事件广播
     if Grid.Sound ~= nil then
@@ -266,6 +262,22 @@ function Update(frame)
             end
             MCF_Invoke(Log, "[MCF] build actors-integrated-20261028d callpath self=" .. tostring(__MCF_SCOPE.SID.Folder)
                 .. " " .. table.concat(links, " "))
+        end
+    end
+-- 共享随机池：本局初始化（**必须在任何生成步骤之前**，所以放在 OnUpdate 之前）。
+-- ★ 只允许"本局是新确立的新局"时抽池：重进 / 中途加入 / 无标记旧档一律不抽，
+--   池子从 data 恢复；旧存档没有池就按 Ensure 的降级口径跑，绝不补抽共享流
+--   （补抽会让各端随机流位置错开，之后所有共享随机值全部对不上）。
+    if MCF.randPoolPending == true and type(data) == "table"
+        and type(frame) == "number" and type(MCFRandPool) == "table"
+        and type(MCFRandPool.Ensure) == "function" then
+        MCF.randPoolPending = false
+        MCF_Invoke(Grid.Api.EnsureBattle, frame)
+        local poolFresh = (Grid.Api.IsNewBattle() == true)
+        MCF_Invoke(MCFRandPool.Ensure, "mcf rand pool init", poolFresh)
+        if type(Log) == "function" then
+            MCF_Invoke(Log, "[MCF] rand pool init fresh=" .. tostring(poolFresh)
+                .. " frame=" .. tostring(frame))
         end
     end
     Grid.Api.OnUpdate(frame)
@@ -528,6 +540,26 @@ function mcf_sound_bow_debug(args)
         tostring(args.kind or "fire"), args.stage, args.pid)
     if not ok then return nil end
     return info
+end
+-- 本局身份（给 _MCF_world 的群系 / 地形等子模组用，CallFramework("mcf_battle_state")）。
+-- 返回 { fresh = true/false, settled = true, serial = n }：
+--   fresh = 本局是"刚确立的全新一局"（可以铺自然结构 / 重跑生成）
+--   settled = 框架已经给出结论（false / nil 时子模组应当下一帧再来问，别猜）
+-- ★ 子模组各自有独立 data，读不到框架的 data.mcfBattle，只能走这条查询；
+--   也绝不能让子模组自己按帧号判断 —— 那是本机发散值。
+function mcf_battle_state()
+    if type(Grid.Api) ~= "table" then return { settled = false } end
+    local mark = Grid.Api.BattleMark()
+    if type(mark) ~= "table" and Grid.Api.battleReady ~= true then
+-- 框架自己还没跑到第一次物理 Update：不给结论，让子模组下一帧再问
+        return { settled = false }
+    end
+    return {
+        settled = true,
+        fresh = Grid.Api.IsNewBattle() == true,
+        startedFrame = mark ~= nil and tonumber(mark.startedFrame) or nil,
+        serial = Grid.Api.WorldSerial(),
+    }
 end
 -- 方块模块入口（_mcf_blocks 通过 MCF_CallScript 拉数据）
 -- 布局：{ columns, rows, cellSize, originX, originY, blocks, dim, batches, batchColumns }

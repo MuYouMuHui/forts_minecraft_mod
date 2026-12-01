@@ -5,7 +5,7 @@
 --   （onStep 每帧共享扫描，零新增同步），右键收杆把目标拉向自己 —— 走共同
 --   事件 MCF_RodPull（与爆炸破坏同机制），全端同帧 PJ.SetVelocity。
 -- ★ 状态全部从共享射弹记录推导，零新增同步协议：
---   抛竿 = PJ.CreateProjectile + R.Sync.BroadcastShot（既有 MCF_ArrowShot 通道）
+--   抛竿 = PJ.CreateProjectile + R.Sync.SubmitShot（MCF_ArrowShot 共同发射事件）
 --   勾中 = onHitPlayer 写 rec.hookedPid + rec.resting（全端确定性物理，同一帧同一结论）
 --   收回 / 拉拽 = PJ.Destroy（走既有 MCF_ArrowGone 通道）
 --   拉拽 = V.SendHit(pid, 0, "rod", frame, "x:y" 方向向量)——02_survival 的
@@ -521,20 +521,30 @@ function T.Draw(timeDelta)
     end
 end
 -- 右键状态机 -------------------------------------------------------------
--- 抛竿：不消耗物品（鱼竿是工具），创建射弹 + 广播（与 throwables.Throw 同链路）
+-- 抛竿：不消耗物品（鱼竿是工具），**由共同发射事件在所有端建鱼饵**
+-- （见 ranged/07_sync.lua：本地先建再广播会让各端的鱼饵出生帧/位置各不相同）。
 local function CastRod(actor, pid, ctx, cfg)
     if PJ == nil or type(PJ.CreateProjectile) ~= "function" then return false end
+    if R == nil or type(R.Sync) ~= "table" or type(R.Sync.SubmitShot) ~= "function" then
+        return false
+    end
+-- 上限预检：建不出鱼饵就当这次右键没发生（不吞输入）
+    if type(PJ.CanCreate) == "function" and PJ.CanCreate() ~= true then return false end
     local speed = Num(cfg.ThrowSpeed, 22, 1, 200)
     local muzzleX, muzzleY, dirX, dirY, cell = MuzzleAndDir(actor)
     local vx, vy = dirX * speed * cell, dirY * speed * cell
     local team = tonumber(actor.teamId) or 0
     local frame = FrameNow()
-    local rec = PJ.CreateProjectile("fishing_bobber", muzzleX, muzzleY, vx, vy, pid, team, frame)
-    if rec == nil then return false end
-    if R ~= nil and type(R.Sync) == "table"
-        and type(R.Sync.BroadcastShot) == "function" then
-        MCF_Invoke(R.Sync.BroadcastShot, rec, 0, frame)
+    local dim = 0
+    if type(Blocks) == "table" and tonumber(Blocks.viewDim) ~= nil then
+        dim = math.floor(tonumber(Blocks.viewDim))
     end
+    local okShot = MCF_Invoke(R.Sync.SubmitShot, {
+        arrow = "fishing_bobber",
+        x = muzzleX, y = muzzleY, vx = vx, vy = vy,
+        owner = pid, team = team, dim = dim, charge = 0,
+    })
+    if okShot ~= true then return false end
     Sfx("throw", muzzleX, muzzleY)
     if ctx ~= nil then ctx.handled = true end
     return true

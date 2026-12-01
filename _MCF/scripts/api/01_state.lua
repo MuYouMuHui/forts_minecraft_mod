@@ -24,29 +24,97 @@ end
 function __MCF_SCOPE.Fail(msg)
     return { ok = false, data = nil, err_msg = __MCF_SCOPE.Util.Ascii(msg) }
 end
--- 进入对局时看到的第一帧 + 由它判定的"是否全新一局"。
--- ★ Load(gameStart) 的 gameStart 形参在引擎侧已弃用、**恒为 true**（开发者确认），
--- 绝不能用来区分"新局 / 重进 / 中途加入"。唯一可靠的判据是 Update 的 frame：
--- 全新一局从 0/1 开始计数，重进 / 中途加入沿用主机的帧号（实测重进时 frame 已到 2759）。
--- 这两个都是**本机**状态，不进 data（各端进入帧号不同，属于"本机唯一值"，见 INV-3）。
-Grid.Api.entryFrame = nil  -- 进入对局时看到的第一个 frame
+-- 进入对局时看到的第一帧（**只作诊断**，不再用于任何判定）。
+-- ★ Load(gameStart) 的 gameStart 形参在引擎侧已弃用、**恒为 true**（开发者确认）；
+-- 进入帧号同样不可靠：它是**本机**发散值 —— 中途加入的客户端首个物理帧可能是
+-- 0/1（主机刚重开、追帧还没上来），全新一局的客户端也可能是 2（引擎预热）。
+-- 用它判定"是否新局"会让某一端单独清掉共同方块改动 / 补抽共享随机池 /
+-- 跳过地形生成 —— 三种结果都只在那一端发生，世界立刻分叉。
+-- 本局身份现在只认 data.mcfBattle 标记 + 明确的新局事件（OnRestart），见下面。
+Grid.Api.entryFrame = nil  -- 进入对局时看到的第一个 frame（诊断用）
 function Grid.Api.SetEntryFrame(frame)  -- 记录进入帧（由 Grid.Api.OnLoad 调用）
     local f = tonumber(frame)
     if f ~= nil and f == f then Grid.Api.entryFrame = math.floor(f) end
     return Grid.Api.entryFrame
 end
-function Grid.Api.IsNewBattle()  -- true = 全新一局（允许清空共同 data）
--- 显式帧号优先：它是唯一权威判据。全新一局从 0/1 开始计数；重进 / 中途加入
--- 沿用主机帧号（实测重进时首个 Update 已是 2759）。重开战局由
--- Grid.Api.OnRestart 显式传 1，所以那条路径不受这里的任何兜底影响。
-    local f = tonumber(Grid.Api.entryFrame)
-    if f ~= nil then return f <= 1 end
--- 拿不到帧号（只可能是回调签名被改坏）：用 data 里的结算痕迹做保守判断。
--- 有痕迹 -> 当作重进，一个字都不清；没痕迹 -> 全新一局，照常清。
--- 这里**不能**反过来用"有痕迹"去否决显式帧号：data 在同一会话里会跨
--- 重开战局保留（见 integration.lua 的 OnRestart 手动清 mcfPlayers），
--- 拿它否决帧号会让新一局继承上一局的投票结果、再也不重新投票。
-    return not Grid.Api.HasBattleResults()
+-- ── 本局身份标记（同步规范 §5.2 / §7.7）────────────────────────────────
+-- 标记是**共同状态**：写在 data 里，各端读到的是同一份结论。
+-- 它只在两种时机建立 / 作废：
+--   · 第一次物理 Update（data 已经由引擎恢复完，写进去才算数）
+--   · OnRestart（唯一公认的"明确新局事件"，只置空 + 打旗标，不建表）
+Grid.Api.BATTLE_VERSION = 1
+-- 读本局标记（只读；没有就返回 nil，不补建）
+function Grid.Api.BattleMark()
+    if type(data) ~= "table" then return nil end
+    local mark = data.mcfBattle
+    if type(mark) ~= "table" then return nil end
+    return mark
+end
+-- data 里有没有"上一版本留下的对局痕迹"：没有标记时靠它区分
+-- "全新一局"和"没有标记的旧档"。宁可把旧档当已有对局（不清、不抽、不生成），
+-- 也不能把旧档当新局 —— 那会把玩家的世界擦掉一截，且无法回滚。
+-- ★ 不含 mcfWorld：那是 Load 阶段就会补建的序号表，代表不了"世界跑过"。
+function Grid.Api.HasBattleTraces()
+    if type(data) ~= "table" then return false end
+    if Grid.Api.HasBattleResults() then return true end
+    if type(data.mcfGeneration) == "table" then return true end
+    if type(data.mcfBiomes) == "table" then return true end
+    local edits = data.mcfBlockEdits
+    if type(edits) == "table" and next(edits) ~= nil then return true end
+    local acts = data.mcfBlockActions
+    if type(acts) == "table" and next(acts) ~= nil then return true end
+    return false
+end
+-- 确立 / 读取本局标记。返回 true = 本帧刚确立**全新一局**。
+-- ★ 只在物理 Update 里调用：data 的读写只允许出现在物理帧。
+-- 三种输入分别落成三种结论：
+--   · data.mcfBattleNew == true  → OnRestart 打过旗标：明确的新局，fresh = true
+--   · data 有痕迹但没标记         → 无标记旧档：已有对局，fresh = false
+--   · data 什么都没有             → 全新一局，fresh = true
+function Grid.Api.EnsureBattle(frame)
+    if type(data) ~= "table" then return false end
+    local mark = data.mcfBattle
+    if type(mark) == "table" then
+        if tonumber(mark.version) ~= Grid.Api.BATTLE_VERSION then
+-- 旧版本标记：就地升级结构，仍然算"已有对局"（绝不因为版本号变成新局）
+            mark.version = Grid.Api.BATTLE_VERSION
+            if mark.startedFrame == nil then
+                mark.startedFrame = math.floor(tonumber(frame) or 0)
+            end
+        end
+-- 第一次问到时把标记里的 fresh 记成**粘性结论**（本局之内不再改变）；
+-- 之后每次问都读这一份，避免"标记里的 fresh 已经抹掉"导致结论翻转。
+        if Grid.Api.battleFresh == nil then
+            Grid.Api.battleFresh = (mark.fresh == true)
+        end
+-- fresh 只在确立的那一帧有意义：读过就抹掉，避免"迟到的一帧"再触发清理
+        mark.fresh = nil
+        Grid.Api.battleReady = true
+        return false
+    end
+    local fresh
+    if data.mcfBattleNew == true then
+        fresh = true
+    else
+        fresh = not Grid.Api.HasBattleTraces()
+    end
+    data.mcfBattle = {
+        version = Grid.Api.BATTLE_VERSION,
+        fresh = fresh or nil,
+        startedFrame = math.floor(tonumber(frame) or 0),
+    }
+    data.mcfBattleNew = nil
+    Grid.Api.battleFresh = fresh
+    Grid.Api.battleReady = true
+    return fresh
+end
+-- 本局是否"刚确立的新局"（同一次 Update 里后续步骤读它）。
+-- 还没确立时给保守答案：没有痕迹才算新局。
+function Grid.Api.IsNewBattle()
+    if Grid.Api.battleFresh ~= nil then return Grid.Api.battleFresh == true end
+    local mark = Grid.Api.BattleMark()
+    if mark ~= nil then return mark.fresh == true end
+    return not Grid.Api.HasBattleTraces()
 end
 function Grid.Api.HasBattleResults()  -- data 里是否已有本局投票结算的痕迹
     if type(data) ~= "table" then return false end
@@ -184,7 +252,13 @@ function Grid.Api.ResyncStep(frame)
     end
     if not __MCF_SCOPE.GridGrid.IsReady() or not Terrain.Sample.done then return end
     local recv = Grid.BlockSync.resyncRecv -- 在途轮次有进展时不耗请求预算
-    if recv and recv.last and frame - recv.last <= resyncRetryFrames then return end
+    if recv and recv.last then
+-- 一页收齐 = 后面可能还有页（分页补发）：短等 25 帧就续请求；
+-- 页内还不齐就按老口径退避，别把请求预算打光
+        local settled = (recv.seenCount == recv.total)
+        local wait = settled and 25 or resyncRetryFrames
+        if frame - recv.last <= wait then return end
+    end
     if frame < (Grid.Api.resyncNextFrame or 0) then return end
     if Grid.Api.resyncTries >= resyncTriesMax then
         Grid.Api.resyncDone = true
@@ -204,16 +278,43 @@ function Grid.Api.ResyncRespond(params)
     local client, serial, frame = tonumber(c), tonumber(w), tonumber(data.mcfFrame) or 0
     if not client or client < 1 or client > 15 or serial ~= Grid.Api.WorldSerial()
         or frame < (Grid.Api.resyncHostNext or 0) or #Grid.Api.BulkOutbox > 0 or not Terrain.Sample.done then return false end
-    local cells, packets, round = Grid.BlockSync.BroadcastAll()
+-- ★ 分页补发：整张改动表可能远超一页的容量（resyncMax 包）。旧实现只发一轮、
+--   装不下的格直接丢，却照样报"完成" —— 长局重进必然少一截方块。
+--   现在游标存在 Grid.Api.resyncJob 里，跨请求继续翻页；只有翻完才发完成消息。
+--   游标是本机状态，**绝不写 data**（这条路径只有房主走）。
+    local job = Grid.Api.resyncJob
+    if type(job) == "table" and job.client ~= client then job = nil end
+    local cells, packets, round, newJob = Grid.BlockSync.BroadcastAll(job)
     if not round then return false end
-    local ok, chunks = MCF_Invoke(MCF_CallScript, MCF_Target("_mcf_functions"), -1,
-        "mcf_container_resync_packets", { serial, frame }, nil)
-    local containers = ok and type(chunks) == "table" and #chunks or 0 -- 共用出站确认
-    if containers > 1024 or not Grid.Api.CanQueueBulk(containers + 1) then containers = 0 end
-    for i = 1, containers do Grid.Api.SendBulkEvent("MCF_ContainerRepair", chunks[i]) end
-    MCF_Invoke(mcf_items_resync_broadcast)
-    Grid.Api.resyncHostNext = frame + math.ceil((packets + containers + 1) / Grid.Api.SyncConfig.bulkPerFrame) + resyncRetryFrames
-    return Grid.Api.SendBulkEvent("MCF_WorldResyncDone", table.concat({ serial, round, cells, packets, containers }, "|"))
+    newJob.client = client
+    Grid.Api.resyncJob = newJob
+    local last = newJob.done == true
+    local containers = 0
+-- 容器数据只在最后一页补：分页补发中途不需要反复搬同一份容器内容
+    if last then
+        local ok, chunks = MCF_Invoke(MCF_CallScript, MCF_Target("_mcf_functions"), -1,
+            "mcf_container_resync_packets", { serial, frame }, nil)
+        containers = ok and type(chunks) == "table" and #chunks or 0 -- 共用出站确认
+        if containers > 1024 or not Grid.Api.CanQueueBulk(containers + 1) then containers = 0 end
+        for i = 1, containers do Grid.Api.SendBulkEvent("MCF_ContainerRepair", chunks[i]) end
+        MCF_Invoke(mcf_items_resync_broadcast)
+    end
+-- 还有下一批：给客户端留出"继续请求"的窗口（比整轮重试短得多）
+    local waitFrames = last and resyncRetryFrames or 50
+    Grid.Api.resyncHostNext = frame + math.ceil((packets + containers + 1) / Grid.Api.SyncConfig.bulkPerFrame) + waitFrames
+    if not last then
+        if type(LogToFile) == "function" then
+            MCF_Invoke(LogToFile, string.format(
+                "[MCF.BlockSync] resync page client=%d round=%d cells=%d packets=%d cursor=%d",
+                client, newJob.rounds, cells, packets, newJob.cursor or 0))
+        end
+        return true
+    end
+    Grid.Api.resyncJob = nil
+-- 完成消息带整次作业的摘要：轮数 / 格数 / 包数（第 6~8 段，旧客户端不认就退回 5 段校验）
+    return Grid.Api.SendBulkEvent("MCF_WorldResyncDone", table.concat({
+        serial, round, newJob.cells or cells, newJob.packets or packets, containers,
+        newJob.jobId or round, newJob.rounds or 1 }, "|"))
 end
 -- 收发走主包事件，容器数据仍由其所属脚本校验并提交。
 function MCF_ContainerRepair(packet)
@@ -223,24 +324,43 @@ function MCF_ContainerRepair(packet)
     return MCF_CallScript(MCF_Target("_mcf_functions"), -1, "MCF_ContainerSync", { packet, tonumber(data.mcfFrame) or 0 }, false)
 end
 -- 完成通知可以先到；方块与容器分片都按相同轮次确认。
+-- ★ 分页补发的完成消息多带三段：作业号 / 轮数 / 整次作业的格数·包数，
+--   收端拿 Sync.resyncJob 的累计值对摘要 —— 少一页就对不上，会重新请求，
+--   不会再出现"只到了一半却报成功"（同步规范 §7.7）。
 function Grid.Api.ResyncMarkDone(params)
     if Grid.Api.IsSyncHost() or Grid.Api.terrainFromData ~= true or not Grid.Api.IsSyncPacket(params) then return false end
-    local w, t, c, p, n = params:match("^(%d+)|(%d+)|(%d+)|(%d+)|(%d+)$")
+    local w, t, c, p, n, j, rounds = params:match("^(%d+)|(%d+)|(%d+)|(%d+)|(%d+)|(%d+)|(%d+)$")
+    if w == nil then
+        w, t, c, p, n = params:match("^(%d+)|(%d+)|(%d+)|(%d+)|(%d+)$")  -- 旧 5 段
+    end
     local stamp, cells, packets, containers = tonumber(t), tonumber(c), tonumber(p), tonumber(n)
+    local jobId, roundCount = tonumber(j), tonumber(rounds)
     local frame = tonumber(data.mcfFrame) or 0
     if tonumber(w) ~= Grid.Api.WorldSerial() or not stamp or stamp <= (Grid.Api.resyncRound or -1)
         or not cells or not packets or not containers or stamp > frame + 1 or frame - stamp > 3000
-        or packets > Grid.BlockSync.CFG.resyncMax or containers > 1024 then return false end
+        or packets > Grid.BlockSync.CFG.resyncMax * 256 or containers > 1024 then return false end
     Grid.Api.resyncRound = stamp
-    Grid.Api.resyncNotice = { round = stamp, cells = cells, packets = packets, containers = containers, deadline = frame + 75 }
+    Grid.Api.resyncNotice = { round = stamp, cells = cells, packets = packets, containers = containers,
+        jobId = jobId, rounds = roundCount, deadline = frame + 150 }
     return Grid.Api.CheckResyncNotice(frame)
 end
 -- 到货不全时保留引擎状态，等待下一轮补发。
 function Grid.Api.CheckResyncNotice(frame)
     local want, recv = Grid.Api.resyncNotice, Grid.BlockSync.resyncRecv
     if not want then return false end
-    local blocks = want.packets == 0 or (recv and recv.round == want.round and recv.seenCount == want.packets
-        and recv.total == want.packets and recv.cells == want.cells and recv.failed == 0 and next(recv.waiting) == nil)
+-- 摘要核对：最后一页必须齐（part 1..total 全到、无失败、无等待），
+-- 且整次作业的轮数 / 格数 / 包数与房主报的一致。
+    local job = Grid.BlockSync.resyncJob
+    local jobOk = true
+    if want.rounds ~= nil and want.rounds > 0 then
+        jobOk = (type(job) == "table"
+            and tonumber(job.rounds) == want.rounds
+            and tonumber(job.cells) == want.cells
+            and tonumber(job.packets) == want.packets)
+    end
+    local blocks = want.packets == 0 or (recv and recv.round == want.round
+        and recv.seenCount == recv.total
+        and recv.failed == 0 and next(recv.waiting) == nil and jobOk)
     local containers = want.containers == 0 -- 空轮没有容器正文
     if blocks and not containers then
         local script, serial = MCF_Target("_mcf_functions"), Grid.Api.WorldSerial()

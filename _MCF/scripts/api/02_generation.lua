@@ -19,16 +19,15 @@ function Grid.Api.OnLoad(gameStart, entryFrame)
     Grid.Api.resyncTries, Grid.Api.resyncNextFrame, Grid.Api.resyncDone = 0, nil, false
 -- 群系种子回推状态每局重置（见 OnUpdate 的推回逻辑）
     Grid.Api.biomeSeedPushed = false
--- 是否"全新一局"：只有进入帧 <= 1 且不是回放恢复，才允许清空共享 data。
--- ★ 这里**不能**用 gameStart：它在引擎侧已弃用、恒为 true，于是每次退出重进都会
--- 被当成新局，把本局投票结算的 data.mcfMode / mcfDetail / mcfRespawnSeconds /
--- mcfDeathDropMode / mcfProtect / mcfZone / mcfFactions / mcfNoRespawn 全部抹掉 ——
--- 现象就是"投了死亡不掉落 + 复活 30 秒，重进后又变成掉落 + 1 分钟"。
--- 新局从 frame 0/1 开始，重进沿用主机帧号（实测已到 2759），一眼可分。
-    local isNewBattle = Grid.Api.IsNewBattle() and not replay
+-- 是否"全新一局"：**不再看进入帧号**（帧号是本机发散值，见 01_state.lua
+-- 的 Grid.Api.EnsureBattle 注释）。Load 阶段 data 还没被引擎恢复，任何
+-- "清共同 data"的决定都会在下一次 Update 被覆盖 —— 所以这里只挂一个待办，
+-- 真正的判定与执行都放到第一次物理 Update（Grid.Api.ApplyBattleInit）。
+    Grid.Api.battleInitPending = true
+    Grid.Api.battleInitReplay = replay
+    Grid.Api.battleFresh = nil
 -- 世界序号：这里只补建，**不递增**。
     Grid.Api.EnsureWorldSerial(false)
-    if isNewBattle then data.mcfBlockEdits, data.mcfBlockActions = {}, {} end
     __MCF_SCOPE.Util.frame = 0
     __MCF_SCOPE.Util.ClearRate()
     Grid.Api.lastFrame = nil
@@ -76,43 +75,10 @@ function Grid.Api.OnLoad(gameStart, entryFrame)
     Grid.Api.worldTrusted = false
 -- 原版地面段缓存 / 随机波形地形：本局状态复位
     if Terrain.Source ~= nil then Terrain.Source.Reset() end
--- 开局投票：新一局必须从「没投过」开始，否则上一局的结算结果会被直接复用。
-    if isNewBattle then
-        if Vote ~= nil and type(Vote.Reset) == "function" then MCF_Invoke(Vote.Reset) end
-        -- 详情投票：同样新一局清空（重进 / 中途加入靠 data 还原结果）
-        if Grid.DetailVote ~= nil and type(Grid.DetailVote.Reset) == "function" then
-            MCF_Invoke(Grid.DetailVote.Reset)
-        end
-        -- 模式层：清模式 / 地形风格 / 快速发育 / 阵营 / 收缩区 / 床
-        if Grid.Mode ~= nil and type(Grid.Mode.Reset) == "function" then
-            MCF_Invoke(Grid.Mode.Reset)
-        end
-    end
--- 发育保护时间投票：新一局连投票/保护状态一起清空；
--- 重进 / 中途加入不清（靠 data 还原，保护期继续生效）
-    if isNewBattle and Grid.ProtectVote ~= nil and type(Grid.ProtectVote.Reset) == "function" then
-        MCF_Invoke(Grid.ProtectVote.Reset)
-    end
--- 复活时间投票：同样新一局无条件清（重进 / 中途加入靠 data 还原结果）
-    if isNewBattle and Grid.RespawnVote ~= nil and type(Grid.RespawnVote.Reset) == "function" then
-        MCF_Invoke(Grid.RespawnVote.Reset)
-    end
--- 死亡掉落投票：同样新一局无条件清（重进 / 中途加入靠 data 还原结果）
-    if isNewBattle and Grid.DeathDropVote ~= nil and type(Grid.DeathDropVote.Reset) == "function" then
-        MCF_Invoke(Grid.DeathDropVote.Reset)
-    end
--- 空间遮罩投票：新一局回到配置默认值（否则上一局的"关闭"会留到这一局）
-    if isNewBattle and Grid.MaskVote ~= nil and type(Grid.MaskVote.Reset) == "function" then
-        MCF_Invoke(Grid.MaskVote.Reset)
-    end
--- 方块上限：重进 / 中途加入时 data.mcfMode 已经还原，这里补一次上限；
--- 新一局模式还没结算（Mode.Reset 已把上限清成 0），等 Activate 时再下发。
-    if not isNewBattle and type(Blocks) == "table"
-        and type(Blocks.SetBlockLimit) == "function"
-        and type(Grid.Mode) == "table" and type(Grid.Mode.MapBlockLimit) == "function" then
-        local okLimit, got = MCF_Invoke(Grid.Mode.MapBlockLimit)
-        if okLimit then Blocks.SetBlockLimit(tonumber(got) or 0) end
-    end
+-- 开局投票 / 模式 / 保护期 / 复活 / 掉落 / 遮罩：**新局才清**，且必须等
+-- data 被引擎恢复之后再做（见 Grid.Api.ApplyBattleInit 的说明）。
+-- 这里只登记"待办"，一个字都不碰 data。
+    Grid.Api.battleInitPending = true
     Grid.Api.voteWaitFrames = 0
     Grid.Api.voteModuleLogged = false
     Grid.Api.detailVoteLogged = false
@@ -233,10 +199,10 @@ function Grid.Api.OnLoad(gameStart, entryFrame)
         end
     end
     __MCF_SCOPE.Util.LogBoth("grid module loaded: frame=" .. tostring(entryFrame)
-        .. " newBattle=" .. tostring(isNewBattle)
+        .. " newBattle=pending"
         .. " lateJoin=" .. tostring(Grid.Api.lateJoin)
         .. " replay=" .. tostring(replay), L"[MCF] 网格模块已载入 (进入帧 ", tostring(entryFrame),
-        L" 新局=", tostring(isNewBattle), L" lateJoin=", tostring(Grid.Api.lateJoin), L")")
+        L" 新局=", "待定", L" lateJoin=", tostring(Grid.Api.lateJoin), L")")
 -- 原因（实锤 bug）：这一段原来写在这里读 data.mcfBlockEdits，但引擎在
 -- Load 阶段**还没有给 data 赋值**，所以 `type(data) == "table"` 恒为 false，
 -- `hasEdits` 永远是 false → `Grid.BlockSync.pendingReplay` 永远不置位
@@ -530,5 +496,59 @@ function Grid.Api.StepModePost(frame)
         __MCF_SCOPE.Util.LogBoth("mode post-generation done: " .. tostring(Grid.Mode.Current()),
             L"[MCF] 模式布点完成: ", tostring(Grid.Mode.Current()))
     end
+end
+-- 本局初始化：**只跑一次**，位置在第一次物理 Update（data 已被引擎恢复）。
+-- 返回值 = 本局是不是全新一局（其余步骤据此决定要不要抽随机池 / 跑生成）。
+-- ★ 为什么必须挪到这里：Load 阶段 data 还没赋值，任何"清共同表 / 抽共享随机池"
+--   的写操作要么落空、要么在下一次 Update 被引擎恢复覆盖 —— 而"是不是新局"
+--   又只能看 data 里的标记。两件事必须同时成立，只能在 Update 里做。
+function Grid.Api.ApplyBattleInit(frame)
+    local fresh = Grid.Api.EnsureBattle(frame) == true
+-- 读一次就落定：本帧之内所有步骤看到的是同一个结论
+    if Grid.Api.battleFresh ~= nil then fresh = (Grid.Api.battleFresh == true) end
+    local replay = (Grid.Api.battleInitReplay == true)
+    Grid.Api.battleInitReplay = nil
+    if Grid.Api.battleInitPending ~= true then return fresh end
+    Grid.Api.battleInitPending = false
+    if fresh and not replay then
+-- 新局：共同方块历史作废（上一局的改动不能带进这一局）
+        data.mcfBlockEdits, data.mcfBlockActions = {}, {}
+-- 开局投票：必须从「没投过」开始，否则上一局的结算结果会被直接复用
+        if Vote ~= nil and type(Vote.Reset) == "function" then MCF_Invoke(Vote.Reset) end
+        if Grid.DetailVote ~= nil and type(Grid.DetailVote.Reset) == "function" then
+            MCF_Invoke(Grid.DetailVote.Reset)
+        end
+-- 模式层：清模式 / 地形风格 / 快速发育 / 阵营 / 收缩区 / 床
+        if Grid.Mode ~= nil and type(Grid.Mode.Reset) == "function" then
+            MCF_Invoke(Grid.Mode.Reset)
+        end
+-- 发育保护 / 复活时间 / 死亡掉落 / 空间遮罩：新局一律回到"没投过 / 配置默认"
+        if Grid.ProtectVote ~= nil and type(Grid.ProtectVote.Reset) == "function" then
+            MCF_Invoke(Grid.ProtectVote.Reset)
+        end
+        if Grid.RespawnVote ~= nil and type(Grid.RespawnVote.Reset) == "function" then
+            MCF_Invoke(Grid.RespawnVote.Reset)
+        end
+        if Grid.DeathDropVote ~= nil and type(Grid.DeathDropVote.Reset) == "function" then
+            MCF_Invoke(Grid.DeathDropVote.Reset)
+        end
+        if Grid.MaskVote ~= nil and type(Grid.MaskVote.Reset) == "function" then
+            MCF_Invoke(Grid.MaskVote.Reset)
+        end
+    else
+-- 重进 / 中途加入 / 无标记旧档：模式与投票结果都由 data 还原，
+-- 这里只补一次方块上限（新局模式还没结算，等 Activate 时再下发）
+        if type(Blocks) == "table"
+            and type(Blocks.SetBlockLimit) == "function"
+            and type(Grid.Mode) == "table" and type(Grid.Mode.MapBlockLimit) == "function" then
+            local okLimit, got = MCF_Invoke(Grid.Mode.MapBlockLimit)
+            if okLimit then Blocks.SetBlockLimit(tonumber(got) or 0) end
+        end
+    end
+    __MCF_SCOPE.Util.LogBoth("battle init: fresh=" .. tostring(fresh)
+        .. " replay=" .. tostring(replay)
+        .. " startedFrame=" .. tostring((Grid.Api.BattleMark() or {}).startedFrame),
+        L"[MCF] 本局初始化: 新局=", tostring(fresh))
+    return fresh
 end
 -- 物理帧：唯一能推进共享状态的地方

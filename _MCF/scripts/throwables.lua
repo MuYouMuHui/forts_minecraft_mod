@@ -4,7 +4,7 @@
 -- TNT（tnt）：饥饿游戏右键扔出点燃的 TNT，落地停留，引信到点爆炸。
 -- ★ 触发链：input.lua 右键 → MCFRegistry.EmitItem("item.use", 手持物品名)
 -- → mcf_effect_bind 绑在这里的回调（ctx.cancelled = true 表示消耗了这次右键）。
--- ★ 飞行与命中：scripts/ranged 射弹系统（RegisterArrow 注册 + BroadcastShot 跨端重演），
+-- ★ 飞行与命中：scripts/ranged 射弹系统（RegisterArrow 注册 + R.Sync.SubmitShot 共同发射事件），
 -- 命中钩子（onHitTerrain / onHitPlayer / onExpire）挂在箭矢定义上。
 -- ★ 手持不镜像：这几个物品都不带 tool/weapon 字段 → HoldKindOf 兜底 kind="block"，
 -- 天然不走 _flip 贴图（满足"手持末影珍珠/TNT 不需要相反的手持贴图"）。
@@ -167,14 +167,20 @@ local function CooldownOk(pid, item, seconds)
 end
 -- 投掷主流程
 -- 成功返回 true 并把 ctx 标记为 handled；没带够 / 冷却中返回 false（右键继续往下走）
+-- ★ 射弹实体由共同发射事件在所有端同时创建（见 ranged/07_sync.lua）：
+--   本机只做"能不能扔"的预检与提交，不再自己建一支、再让远端建一支。
 local function Throw(actor, ctx, arrowId, speed, gravity, life, cooldownSeconds)
     if PJ == nil or type(PJ.CreateProjectile) ~= "function" then return false end
+    if type(R) ~= "table" or type(R.Sync) ~= "table"
+        or type(R.Sync.SubmitShot) ~= "function" then return false end
     local pid = tonumber(actor.playerId or actor.id)
     if pid == nil then return false end
     if CooldownOk(pid, arrowId, cooldownSeconds) ~= true then
         if ctx ~= nil then ctx.handled = true end  -- 冷却中吞掉这次右键（不往下放方块）
         return true
     end
+-- 上限预检：建不出箭就干脆别扣东西
+    if type(PJ.CanCreate) == "function" and PJ.CanCreate() ~= true then return false end
 -- 先扣再飞（弓的口径）：扣失败就当没这个动作
     if ConsumeOne(actor, ctx.item) ~= true then return false end
     local muzzleX, muzzleY, dirX, dirY, cell = MuzzleAndDir(actor)
@@ -182,17 +188,21 @@ local function Throw(actor, ctx, arrowId, speed, gravity, life, cooldownSeconds)
     local team = tonumber(actor.teamId) or 0
     local frame = 0
     if type(data) == "table" then frame = math.floor(tonumber(data.mcfFrame) or 0) end
-    local rec = PJ.CreateProjectile(arrowId, muzzleX, muzzleY, vx, vy, pid, team, frame)
-    if rec == nil then
--- 射弹没建出来（超上限 / 系统关闭）：把扣掉的还回去
+    local dim = 0
+    if type(Blocks) == "table" and tonumber(Blocks.viewDim) ~= nil then
+        dim = math.floor(tonumber(Blocks.viewDim))
+    end
+    local okShot = MCF_Invoke(R.Sync.SubmitShot, {
+        arrow = arrowId,
+        x = muzzleX, y = muzzleY, vx = vx, vy = vy,
+        owner = pid, team = team, dim = dim, charge = 0,
+    })
+    if okShot ~= true then
+-- 提交被拒（参数非法 / 系统关闭）：把扣掉的还回去
         if type(MCFPlayers) == "table" and type(MCFPlayers.AddItem) == "function" then
             MCF_Invoke(MCFPlayers.AddItem, actor, ctx.item, 1)
         end
         return false
-    end
-    if R ~= nil and type(R.Sync) == "table"
-        and type(R.Sync.BroadcastShot) == "function" then
-        MCF_Invoke(R.Sync.BroadcastShot, rec, 0, frame)
     end
 -- 出手音效（接口预留：config/sound.lua 的 C.Throwable[物品].throw，空表 = 静默）
     if type(Grid) == "table" and type(Grid.Sound) == "table"
@@ -562,23 +572,35 @@ local function TridentThrow(actor, ctx)
     local entry = slot and MCFPlayers.Slot(actor, slot)
     if not entry or entry.item ~= "trident" then return false end
     local dur, ench = tonumber(entry.dur), MCF_ENCH.Clone(entry.ench)
+    if type(R) ~= "table" or type(R.Sync) ~= "table"
+        or type(R.Sync.SubmitShot) ~= "function" then return false end
+    if type(PJ.CanCreate) == "function" and PJ.CanCreate() ~= true then return false end
     if ConsumeOne(actor, "trident", slot) ~= true then return false end
     local muzzleX, muzzleY, dirX, dirY, cell = MuzzleAndDir(actor)
     local speed = Num(cfg.ThrowSpeed, 18, 1, 200)
     local frame = 0
     if type(data) == "table" then frame = math.floor(tonumber(data.mcfFrame) or 0) end
-    local rec = PJ.CreateProjectile("trident", muzzleX, muzzleY,
-        dirX * speed * cell, dirY * speed * cell, pid, tonumber(actor.teamId) or 0, frame)
-    if rec == nil then
+    local dim = 0
+    if type(Blocks) == "table" and tonumber(Blocks.viewDim) ~= nil then
+        dim = math.floor(tonumber(Blocks.viewDim))
+    end
+    local loyalty = ench and (ench.loyalty or 0) or 0
+    local impaling = ench and (ench.impaling or 0) or 0
+-- ★ 实体由共同发射事件创建（所有端同一帧、同一轨迹）。
+--   耐久 / 附魔只有发射端知道：走 spec.extra 只贴在本机那一条记录上（不进载荷）。
+    local okShot = MCF_Invoke(R.Sync.SubmitShot, {
+        arrow = "trident",
+        x = muzzleX, y = muzzleY,
+        vx = dirX * speed * cell, vy = dirY * speed * cell,
+        owner = pid, team = tonumber(actor.teamId) or 0, dim = dim, charge = 0,
+        loyalty = loyalty, impaling = impaling,
+        extra = { itemDur = dur, ench = ench },
+    })
+    if okShot ~= true then
         if type(MCFPlayers) == "table" and type(MCFPlayers.AddItem) == "function" then
             MCF_Invoke(MCFPlayers.AddItem, actor, "trident", 1, dur, ench)
         end
         return false
-    end
-    rec.itemDur, rec.ench = dur, ench
-    if ench then rec.loyalty, rec.impaling = ench.loyalty or 0, ench.impaling or 0 end
-    if R ~= nil and type(R.Sync) == "table" and type(R.Sync.BroadcastShot) == "function" then
-        MCF_Invoke(R.Sync.BroadcastShot, rec, 0, frame)
     end
     if type(Grid) == "table" and type(Grid.Sound) == "table"
         and type(Grid.Sound.Throwable) == "function" then

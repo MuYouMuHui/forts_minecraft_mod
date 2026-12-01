@@ -182,32 +182,29 @@ local function CollectTargets(rec)
         seen[pid] = true
         out[#out + 1] = { pid = pid, x = x, y = y }
     end
--- ① 本机 actor 表（有实时位置）。★ 仅当"箭的维度 = 本机视图维度"时参与：
--- 本机 actor 实体就活在视图维度里，别的维度的箭扫他们只会做出跨维度命中
--- （钩子会在错误的维度生效，比如别人的末影珍珠把本机人物拽走）。旧记录
--- 没有 dim 字段时按旧行为放行（与本函数 SameDim 的兜底口径一致）。
-    local viewDim = math.floor((Blocks ~= nil and Blocks.viewDim) or 0)
-    local recDim = math.floor(tonumber(rec.dim) or -1)
-    if (recDim < 0 or recDim == viewDim)
-        and type(MCFActors) == "table" and type(MCFActors.List) == "function" then
-        local ok, list = MCF_Invoke(MCFActors.List)
-        if ok and type(list) == "table" then
-            for i = 1, #list do
-                local a = list[i]
-                if type(a) == "table" and not a.dead then
-                    Add(a.playerId, a.x, a.y, a.teamId)
-                end
-            end
-        end
-    end
--- ② 共同记录（覆盖停放中的离线身体；只收录与本机同维度的记录）
+--  ★ 候选只取**共同记录**（data.mcfPlayers.byId），不再读本机 actor 快照。
+--  为什么：本机 actor 位置是本机实时值，各端不同；同一支箭在发射端和远端
+--  会得到不同的命中结论，命中表 rec.hitPlayers 与销毁时点随之分叉 ——
+--  这是"箭在别人屏幕上穿身而过 / 在本机却掉血"的根因（同步规范 §7.6）。
+--  共同记录是被姿态包广播过、各端逐字一致的坐标，命中结论必然一致。
+--  代价是判定最多滞后一次姿态广播（约 2 帧）：宁可人人都慢一点，也不能各算各的。
+--  ② 只收录与本机同维度的记录：按 pid 升序走，保证"同一交点取谁"在各端一致。
     if type(data) == "table" and type(data.mcfPlayers) == "table"
         and type(data.mcfPlayers.byId) == "table" then
-        for pid, r in pairs(data.mcfPlayers.byId) do
+        local ids = {}
+        local pid
+        for pid in pairs(data.mcfPlayers.byId) do
+            local n = tonumber(pid)
+            if n ~= nil then ids[#ids + 1] = n end
+        end
+-- 显式排序而不是 pairs：pairs 的顺序两端不同，同距目标会各挑各的
+        table.sort(ids)
+        for i = 1, #ids do
+            local r = data.mcfPlayers.byId[tostring(ids[i])]
             if type(r) == "table" and SameDim(r)
                 and type(r.vitals) == "table"
                 and r.vitals.dead ~= true and (tonumber(r.vitals.hp) or 0) > 0 then
-                Add(pid, r.x, r.y, r.teamId)
+                Add(ids[i], r.x, r.y, r.teamId)
             end
         end
     end
@@ -236,7 +233,9 @@ function CO.HitPlayer(rec, x0, y0, x1, y1, frame)
             local tt = CO.SweepAABB(x0, y0, x1, y1,
                 box.minX - pad, box.minY - pad, box.maxX + pad, box.maxY + pad)
             if tt ~= nil then
-                if best == nil or tt < best.t then
+-- ★ 同一交点按 pid 定序：两端的目标顺序若有差池，也必须挑到同一个人，
+--   否则 hitPlayers 会写入不同的 pid（共同状态分叉）。
+                if best == nil or tt < best.t or (tt == best.t and t.pid < best.pid) then
                     best = {
                         pid = t.pid,
                         t = tt,

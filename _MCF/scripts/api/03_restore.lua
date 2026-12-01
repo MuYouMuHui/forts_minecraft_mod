@@ -1,6 +1,15 @@
 -- restore：与同组脚本共用显式局部依赖。
 local __MCF_SCOPE = MCFModules.world_runtime -- 本机模块上下文
 function Grid.Api.OnUpdate(frame)
+-- ★ 本局身份 + 新局初始化：必须排在一切读 data 的步骤之前（同步规范 §5.2）。
+--   data.mcfFrame 也要先写：下面每个模块都按它取"当前帧"。
+--   ApplyBattleInit 内部先 EnsureBattle 再决定要不要清共同表 / 复位投票，
+--   两者都只在第一次物理 Update 生效 —— Load 阶段 data 还没被引擎恢复，
+--   在那里做的判断和写入都不算数。
+    if type(data) == "table" and type(frame) == "number" then
+        data.mcfFrame = frame
+        MCF_Invoke(Grid.Api.ApplyBattleInit, frame)
+    end
     MCF_Invoke(Grid.Api.FlushOutbox)
 -- 快捷键绑定从存档恢复：以前没有任何地方调用 KB.EnsureLoaded，
 -- 玩家在面板里改过的键每局都被默认值盖回去（KB.bindings 恒空）。
@@ -26,6 +35,11 @@ function Grid.Api.OnUpdate(frame)
 -- 帧号幂等门：同一帧不重复算
     if Grid.Api.lastFrame ~= nil and frame <= Grid.Api.lastFrame then return end
     Grid.Api.lastFrame = frame
+-- TNT 延迟点火 / 兜底引信：共同表里的到期条目在这里复核并点火
+-- （按"维度 + 格子放置版本 + 到期帧"三项比对，点错目标的旧路径已删除）
+    if type(Grid.Explosion) == "table" and type(Grid.Explosion.Step) == "function" then
+        MCF_Invoke(Grid.Explosion.Step, frame)
+    end
 -- 重进广播的重删请求：已随原版地形删除逻辑整体移除。
     __MCF_SCOPE.GridGrid.TryBuild()
 -- 维度注册：把本端新登记的声明在本帧写进 data，索引在此刻冻结。
@@ -334,6 +348,15 @@ end
 -- 重开战局：引擎会清控件，本地表也要清
 function Grid.Api.OnRestart()
     Grid.Api.Reset()
+-- ★ 明确的新局事件：只置空 + 打旗标，**不建表**（同步规范 §5.2 的 OnRestart 口径）。
+--   标记留给第一次物理 Update 的 EnsureBattle 去补建，那时 data 已经清过一遍；
+--   这里补建只会留下一张"没经过引擎清洗"的旧形状。
+    if type(data) == "table" then
+        data.mcfBattle = nil
+        data.mcfBattleNew = true
+    end
+    Grid.Api.battleFresh = nil
+    Grid.Api.battleReady = false
 -- 旁观者维度面板：换局连控件带状态一起拆（引擎也会清控件，这里先拆一次更干净）
     if Dim ~= nil and type(Dim.Observer) == "table"
         and type(Dim.Observer.Reset) == "function" then
