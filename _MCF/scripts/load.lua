@@ -645,3 +645,10 @@ do
             .. " NAME_ROOT=" .. tostring(Load.NAME_ROOT))
     end
 end
+
+-- 各脚本在打开容器时读取同一个 HUD 尺寸和背包缩放。
+function mcf_container_ui_metrics()
+    local w, h = MCF_ScreenSize()
+    local inv = MCFActors and MCFActors.Settings and MCFActors.Settings.Inventory
+    return { w = w, h = h, unit = math.max(1, math.min(4, tonumber(inv and inv.scale) or 2)) }
+end

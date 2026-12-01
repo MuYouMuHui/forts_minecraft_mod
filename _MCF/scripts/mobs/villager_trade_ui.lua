@@ -27,7 +27,6 @@ local ANCHOR_TL = (type(ANCHOR_TOP_LEFT) == "number") and ANCHOR_TOP_LEFT or 0
 local ANCHOR_BR = (type(ANCHOR_BOTTOM_RIGHT) == "number") and ANCHOR_BOTTOM_RIGHT or 6
 local RETRY_GAP = 30     -- 建控件失败后的重试间隔（显示帧）
 local CLOSE_WAIT = 90    -- 关闭请求发出后等待共同 data 清位的上限（显示帧）
-local CLOSE_ZONE = 22    -- 标题条右上关闭区的边长（命中靠坐标，不建按钮）
 local METRICS_TTL = 30   -- 面板几何缓存帧数（换分辨率最迟半秒内跟上）
 -- 本机界面状态：一律不进 data
 V.ui = V.ui or {}
@@ -373,6 +372,11 @@ local function Metrics()
     local pageSize = math.max(1, math.floor(Num(src.pageSize, 6)))
     local titleH = math.max(0, math.floor(Num(src.titleHeight, 34)))
     local footerH = math.max(0, math.floor(Num(src.footerHeight, 44)))
+    local sw, sh = ScreenSize()
+    local edge = math.max(0, math.floor(Num(src.margin, 16)))
+    pageSize = math.max(1, math.min(pageSize,
+        math.floor((sh - 2 * (edge + pad) - titleH - footerH + cardGap) / (cell + cardGap))))
+    textW = math.max(36, math.min(textW, sw - 2 * (edge + pad + cell + arrowGap) - arrowW - textGap))
     local m = {
         pad = pad, cell = cell, icon = icon,
         arrowW = arrowW, arrowH = arrowH, arrowGap = arrowGap,
@@ -400,8 +404,6 @@ local function Metrics()
     m.width = pad * 2 + m.cardW
     m.rows = pageSize
     m.height = pad * 2 + titleH + m.rows * cell + (m.rows - 1) * cardGap + footerH
-    local sw, sh = ScreenSize()
-    local edge = math.max(0, math.floor(Num(src.margin, 16)))
     local side = tostring(src.side or "left")
     -- 贴屏幕边缘：默认左侧（背包在右边时不打架），side = "right" 可切到右侧
     local leftX = edge
@@ -456,7 +458,8 @@ local function HitClose(mx, my, m)
     m = m or Metrics()
     if mx == nil or my == nil then return false end
     local lx, ly = mx - m.x, my - m.y
-    return lx >= m.width - CLOSE_ZONE and lx < m.width and ly >= 0 and ly < CLOSE_ZONE
+    local x, y, side = MCF_PanelCloseRect(m.width, math.min(2, m.titleH / 14))
+    return lx >= x and lx < x + side and ly >= y and ly < y + side
 end
 local function HitPanel(mx, my, m)
     m = m or Metrics()
@@ -730,10 +733,9 @@ local function Build(rec)
             return false
         end
         SetColor(ROOT, TITLE, m.textColour)
-        if not AddText(ROOT, CLOSE, "X", m.width - m.pad - 12, titleY, z + 3, "Normal") then
+        if not MCF_AddPanelClose(ROOT, CLOSE, 0, 0, m.width, math.min(2, m.titleH / 14), z + 4) then
             return false
         end
-        SetColor(ROOT, CLOSE, m.dimColour)
         -- 页脚两行：第一行状态行（左）+ 页码（右），第二行操作提示
         local footerY = m.height - m.pad - m.footerH + 2
         if not AddText(ROOT, STATUS, "", m.pad, footerY, z + 3, "Normal") then
@@ -1075,10 +1077,18 @@ function V.CloseInventory()
 end
 -- 请求关闭：面板立刻隐藏，跨端事件清掉共同 data 里的打开记录
 function V.RequestClosePanel(pid)
+    if ui.closeSent then return end
     if pid == nil then return false end
     ui.closeSent = true
     ui.closeFrame = drawFrame
     V.RequestClose(pid)
+    return true
+end
+function V.ActivatePanelClose(name)
+    if name ~= CLOSE or not ui.visible then return false end
+    local rec, pid = V.PanelTarget()
+    if not rec or not pid then return false end
+    V.RequestClosePanel(pid)
     return true
 end
 -- 翻页：卡片数固定，只重铺当前页内容

@@ -585,6 +585,8 @@ function V.OnHit(params, frame)  -- 在共同结算前阻止死亡攻击和不�
         if thp ~= nil and thp <= 0 then return false end
     end
     if generation ~= (sender.actionGeneration or 0) then return false end
+    local melee = source == "melee" or source == "sweep" or source == "knockback"
+    if melee and (tonumber(sender.worldIndex) or 0) ~= (tonumber(target.worldIndex) or 0) then return false end
     target.hitRequests = target.hitRequests or {}
     local key = tostring(attacker)  -- 当前攻击者的独立去重键
     if sequence <= (target.hitRequests[key] or 0) then return false end
@@ -607,7 +609,7 @@ function V.OnHit(params, frame)  -- 在共同结算前阻止死亡攻击和不�
 -- 近战命中扣攻击者武器耐久（原版口径）：每次命中目标扣一次 —— 剑 / 锄 / 矛 /
 -- 重锤 / 击退棒扣 1，其它工具扣 2。槽位取发包时攻击者的手持格（第 8 段），
 -- 被盾牌挡下也照扣（命中实体即消耗）；空手 / 无耐久物品不扣。
-    if slotText ~= nil and (source == "melee" or source == "sweep" or source == "knockback") then
+    if slotText ~= nil and melee then
         local heldSlot = N.Int(slotText, 1, P.SLOT_COUNT or 36)
         local heldEntry = (heldSlot ~= nil) and sender.slots and sender.slots[heldSlot] or nil
         if heldSlot ~= nil and type(heldEntry) == "table" and heldEntry.item ~= nil

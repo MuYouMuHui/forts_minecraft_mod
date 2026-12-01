@@ -57,9 +57,12 @@ function OnRestart() -- 重开只清除旧局共同结构；初始化留给下�
     orbs.Detach()
     orbs.View.Reset()
     data.mcfExperienceOrbs = nil
+    data.mcfExplosionLedger = nil
     data.mcfPlayers = nil
     data.mcfRules = nil
     data.mcfInventoryTransactions = nil
+    data.mcfInvFragments = nil
+    data.mcfDropFragments = nil
     data.mcfPlayerStateSync = nil
 -- 回城火药：换局丢掉所有读条条目，别把上一局的倒计时带进新局
     data.mcfBWReturn = nil
@@ -89,7 +92,9 @@ function Update(frame) -- 世界先推进，人物后推进；判胜读取同帧
             Call(actors.Load, gameStartPending)
         end
         orbs.View.Load()
-        orbs.Bind()
+        Grid.Explosion.Bind()
+        MCFItems.BindSpawnFragments()
+        orbs.Bind(frame)
         MCFNet.ready = false
     end
     Call(core.Update, frame)

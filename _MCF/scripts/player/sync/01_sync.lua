@@ -12,7 +12,7 @@ N.shared = false  -- 当前是否处于共同事件内
 N.localData = nil  -- 本地预测副本 不参与引擎 data 序列化
 N.baselines = {}  -- 本地预测对应的已确认背包基线
 N.pending = {}  -- 每个玩家最多一个在途事务
-N.txRx = {} -- 本机事务重组缓冲
+N.txRx = {} -- 首个物理帧绑定到共同分片缓冲
 N.drops = {}  -- 与背包扣除一起提交的本地掉落请求
 N.killNotes = {}  -- 待广播的击杀死亡确认（事件帧里不直接发 攒到 N.Pump 统一发）
 N.sequences = {}  -- 本地事务发送序号
@@ -485,6 +485,20 @@ function N.ValidStack(item, count)  -- 检查物品名 数量和堆叠上限
     if count < 1 or count > P.MaxStackOf(item) then return false end
     return true
 end
+-- 旧档错位词条可以原样搬运；同一事务各处的新增量不能超过经旧值校验的移出量。
+local function accountLegacy(balance, item, pack, delta)
+    if not pack or pack == "" then return end
+    local ench = MCF_ENCH.Unpack(pack)
+    if not ench then return end
+    for id in pairs(ench) do
+        local def = MCF_ENCH.Defs[id]
+        if def and def.slot and not MCF_ENCH.SlotAllows(def, item) then
+            local key = item .. "|" .. MCF_ENCH.Pack(ench)
+            balance[key] = (balance[key] or 0) + delta
+            return
+        end
+    end
+end
 function N.Apply(pid, body, seq)  -- 在共同事件内先验证全部操作 再一次性提交
     local rec = N.Canonical(pid)  -- 共同玩家记录
     if not rec or not N.Alive(pid) then TxReject("tx_no_record_or_dead"); return false end
@@ -495,7 +509,7 @@ function N.Apply(pid, body, seq)  -- 在共同事件内先验证全部操作 再
     local writes = {}  -- 已验证的玩家槽位修改
     local containers = {}  -- 等待共同容器验证的修改
     local drops = {}  -- 等待一起生成的掉落物
-    local seen = {}  -- 禁止一个事务重复改写同一槽位
+    local seen, legacy = {}, {}  -- 重复槽位与旧物品搬运差额
     for lineIndex = 2, #lines do  -- 按载荷顺序验证操作
         local values = Split(lines[lineIndex], ",")  -- 当前操作字段
         local kind = values[1]  -- 操作类别
@@ -518,6 +532,7 @@ function N.Apply(pid, body, seq)  -- 在共同事件内先验证全部操作 再
                 if type(MCF_ENCH) ~= "table" or type(MCF_ENCH.ValidPack) ~= "function"
                     or not MCF_ENCH.ValidPack(values[2], values[11]) then return false end
             end
+            accountLegacy(legacy, values[2], values[11], count)
             drops[#drops + 1] = values
         else
             local field, index = PlayerField(kind, values[2])  -- 目标玩家槽位
@@ -565,7 +580,12 @@ function N.Apply(pid, body, seq)  -- 在共同事件内先验证全部操作 再
                 TxReject("tx_slot_ench")
                 return false
             end
-            if kind == "A" and newCount > 1 then TxReject("tx_armor_count"); return false end
+            if kind == "A" and (newCount > 1 or not P.CanWearInSlot(values[5], index)) then
+                TxReject("tx_armor_slot")
+                return false
+            end
+            accountLegacy(legacy, values[3], oldEnch, -oldCount)
+            accountLegacy(legacy, values[5], newEnch, newCount)
             writes[#writes + 1] = { field = field, index = index, item = values[5], count = newCount, newDur = newDur, newEnch = newEnch }
         end
     end
@@ -601,12 +621,17 @@ function N.Apply(pid, body, seq)  -- 在共同事件内先验证全部操作 再
 -- 附魔段合法性：新词条必须过词条注册表（等级上限 / 分组 / 互斥），字符集与长度先筛
             if #op == 12 then
                 local oe, ne = op[11] or "", op[12] or ""
+                accountLegacy(legacy, op[5], oe, -tonumber(op[6]))
+                accountLegacy(legacy, op[7], ne, tonumber(op[8]))
                 if (oe ~= "" and (#oe > 240 or oe:find("[^%w_%+:%%]")))
                     or (ne ~= "" and (#ne > 240 or ne:find("[^%w_%+:%%]"))) then return false end
                 if ne ~= "" and (type(MCF_ENCH) ~= "table" or type(MCF_ENCH.ValidPack) ~= "function"
                     or not MCF_ENCH.ValidPack(op[7], ne)) then return false end
             end
         end
+    end
+    for _, delta in pairs(legacy) do
+        if delta > 0 then TxReject("tx_ench_slot"); return false end
     end
     local prefix = "tx:" .. pid .. ":" .. seq .. ":" -- 此世界内稳定的掉落身份
     if #drops > 0 then
@@ -683,9 +708,9 @@ function N.Acknowledge(pid, seq, accepted)  -- 本地确认只更新预测界面
     N.shared = previous
     return ok
 end
--- 事务收片只保留每名玩家最新的一笔，不进入引擎存档。
+-- 每名角色只保留一笔尚未收齐的事务，重连从同一片段继续。
 function MCF_InventoryTransaction(packet)
-    if not Grid.Api.IsSyncPacket(packet) then return false end
+    if not data or N.txRx ~= data.mcfInvFragments or not Grid.Api.IsSyncPacket(packet) then return false end
     local w, g, p, s, i, n, h, text = packet:match("^(%d+)|(%d+)|(%d+)|(%d+)|(%d+)|(%d+)|(%d+)|(.*)$") -- 事务头
     local pid, seq, gen = N.Int(p, 1, 159999), N.Int(s, 1, 16000000), N.Int(g, 0, 16000000) -- 人物与事务身份
     local part, total, hash = N.Int(i, 1, txParts), N.Int(n, 1, txParts), N.Int(h, 0, 2147483646) -- 分片边界
@@ -697,7 +722,7 @@ function MCF_InventoryTransaction(packet)
         if seq == rec.inventorySequence then N.Acknowledge(pid, seq, rec.inventoryAccepted == true) end
         return false
     end
-    local b = N.txRx[pid] -- 本机重组状态
+    local b = N.txRx[pid] -- 此人物唯一在途的共同事务
     if b and b.world == w and b.generation == gen and b.seq > seq then return false end
     if not b or b.world ~= w or b.generation ~= gen or b.seq ~= seq then
         b = { world = w, generation = gen, seq = seq, total = total, hash = hash, parts = {}, got = 0, frame = N.frame }

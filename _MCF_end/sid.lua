@@ -322,6 +322,29 @@ function MCF_DirectReport(tag, name)
     MCF_DIRECT_LOGGED[key] = true
     MCF_TargetLog("[MCF] call path " .. key)
 end
+-- 容器控件和鼠标命中使用同一组屏幕坐标。列表需要额外的横向空间。
+function MCF_FitContainer(atlasW, atlasH, unit, x, y, sw, sh, listWidth)
+    local margin, gutter = 8, listWidth and 8 or 0
+    local sidebar = listWidth and math.max(112, math.min(listWidth, math.floor((sw - 2 * margin) * 0.46))) or 0
+    unit = math.max(0.5, math.min(unit, (sw - 2 * margin - sidebar - gutter) / atlasW,
+        (sh - 2 * margin) / atlasH))
+    local w, h = math.floor(atlasW * unit), math.floor(atlasH * unit)
+    x = math.floor(math.max(margin, math.min(x, sw - margin - w - sidebar - gutter)))
+    y = math.floor(math.max(margin, math.min(y, sh - margin - h)))
+    return { X = x, Y = y, W = w, H = h, Unit = unit, ICON = 16 * unit,
+        LX = x + w + gutter, LY = y, LW = sidebar, LH = h }
+end
+-- 原版像素单位的顶边留白，命中矩形和三态精灵共用。
+function MCF_PanelCloseRect(width, unit)
+    local side = math.max(12, math.min(32, math.floor(12 * unit)))
+    return width - side - math.ceil(3 * unit), math.ceil(unit), side
+end
+function MCF_AddPanelClose(parent, name, left, top, width, unit, z)
+    local x, y, side = MCF_PanelCloseRect(width, unit)
+    local ok, result = MCF_Invoke(AddButtonControl, parent, name, "MCF_PANEL_CLOSE", ANCHOR_TOP_LEFT or 0,
+        { x = side, y = side, z = 0 }, { x = left + x, y = top + y, z = z }, "Normal")
+    return ok and result ~= false
+end
 -- 附魔词条公共 API：定义与工具函数随本文件在全家族保持一致，等级一律数字存储。
 -- 附魔数据挂在槽位条目 entry.ench = { [词条 id] = 等级 } 上，
 -- 事务/事件载荷用 Pack/Unpack 往返（结果不含 , ; | " 与空格，天然载荷安全）。
@@ -433,6 +456,9 @@ function MCF_ENCH.Set(entry, id, level)
         if type(entry.ench) == "table" then entry.ench[id] = nil end
     else
         local def = MCF_ENCH.Defs[id]
+        local item = entry.item
+        if def and def.slot and type(item) == "string" and item ~= "book"
+            and not item:match("^ench_book_") and not MCF_ENCH.SlotAllows(def, item) then return entry end
         if def ~= nil and n > def.max then n = def.max end
         entry.ench = entry.ench or {}
         entry.ench[id] = n

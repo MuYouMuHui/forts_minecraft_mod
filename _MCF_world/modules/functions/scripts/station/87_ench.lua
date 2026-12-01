@@ -6,8 +6,6 @@
 local E = MCF_STATION_ENV
 local ANCHOR_BR = E.ANCHOR_BR
 local ANCHOR_TL = E.ANCHOR_TL
--- 右上锚点 E 没导出，直接取引擎全局；引擎没起来时退回 forts.lua 里的固定值 7
-local ANCHOR_TR = (type(ANCHOR_TOP_RIGHT) == "number") and ANCHOR_TOP_RIGHT or 7
 local B = E.B
 local COL_BAD = E.COL_BAD
 local COL_BAD_DARK = E.COL_BAD_DARK
@@ -19,7 +17,6 @@ local COL_WHITE = E.COL_WHITE
 local DeleteOne = E.DeleteOne
 local EMPTY_SPRITE = E.EMPTY_SPRITE
 local HasControl = E.HasControl
-local ICON = E.ICON
 local LangPick = E.LangPick
 local MakeColour = E.MakeColour
 -- 附魔名的两档文字色，照原版附魔台的口径：
@@ -40,8 +37,6 @@ local SetUIStateOpen = E.SetUIStateOpen
 local SetText = E.SetText
 local Truncate = E.Truncate
 local WithScreen = E.WithScreen
-local X = E.X
-local Y = E.Y
 -- 晚绑定：80_clickdrop 比本文件晚加载，接口经 E 现取
 local function CursorExchange(...) return E.CursorExchange(...) end
 local function MoveContainerToBag(...) return E.MoveContainerToBag(...) end
@@ -82,7 +77,7 @@ local function GlintNow(timeDelta)
     glintClock = glintClock + dt
     return glintClock
 end
--- ===== 版面：原版容器图实测坐标（单位 = 原版像素，绘制时 ×2）=====
+-- ===== 版面：原版容器图实测坐标（单位 = 原版像素，按当前缩放绘制）=====
 -- 附魔台：物品格 / 青金石格在左侧，三档按钮在右侧，行首是等级符文凹槽
 -- 铁砧：左格 / 右格 / 结果格一字排开，上方是名称框
 local GEOM = {
@@ -99,12 +94,8 @@ local GEOM = {
         buttons = { { x = 58, y = 14, w = 112, h = 19, lx = 60, ly = 15 },
             { x = 58, y = 33, w = 112, h = 19, lx = 60, ly = 34 },
             { x = 58, y = 52, w = 112, h = 19, lx = 60, ly = 53 } },
-        -- 按钮内的文字起点（相对按钮左上角）
-        -- 只画一行名称，所以 y 直接从 1 挪到居中位置（1/9 是原来两行文字的排法）
-        nameX = 20, nameY = 5,
-        -- 需求 2026-12-01：附魔名再整体右移 3px、下移 2px。
-        -- 单位是面板的实际渲染像素（原版像素 ×2 之后再补），字不再贴着行顶和等级符文
-        nameDX = 3, nameDY = 2,
+        -- 名称给行首等级符文留出四像素空隙。
+        nameX = 22, nameY = 5,
     },
     anvil = {
         bg = "MCFE_UI_ANVIL",
@@ -113,8 +104,7 @@ local GEOM = {
             { key = "right", x = 76, y = 47 },
             { key = "result", x = 134, y = 47 },
         },
-        -- dy 走渲染像素：名称框在 ×2 之后再下移 5px（与 nameDX / nameDY 同一口径）
-        field = { x = 59, y = 20, w = 110, h = 16, dy = 5 },
+        field = { x = 59, y = 20, w = 110, h = 16 },
     },
 }
 -- 面板下方的玩家物品栏：与箱子 / 熔炉 / 酿造台同一份坐标
@@ -156,7 +146,7 @@ local function Geom()
 end
 -- 屏幕矩形 -> 原版像素矩形的换算（×2 在这里统一做一次）
 local function CellRect(gx, gy, w, h)
-    return X + gx * 2, Y + gy * 2, (w or 16) * 2, (h or 16) * 2
+    return E.X + gx * E.Unit, E.Y + gy * E.Unit, (w or 16) * E.Unit, (h or 16) * E.Unit
 end
 -- 图标在格子里居中：原版 16x16 凹槽 -> 32x32 图标，四周各留 0
 local function IconRect(gx, gy)
@@ -598,7 +588,7 @@ end
 local function EnchFits(item, ench)
     if type(ench) ~= "table" or next(ench) == nil then return true end
     if item == BOOK_ITEM or BookOf(item) ~= nil then return true end
-    if type(MCF_ENCH) ~= "table" or type(MCF_ENCH.Validate) ~= "function" then return true end
+    if type(MCF_ENCH) ~= "table" or type(MCF_ENCH.Validate) ~= "function" then return false end
     return MCF_ENCH.Validate(item, ench) == true
 end
 -- 铁砧结果：{ item, count, dur, ench, levels } 或 nil（两格必须都有东西）
@@ -659,7 +649,8 @@ function ST.EnchAnvilResult(rec)
     else
         return nil
     end
-    -- 空词条表归一成 nil：纯修理不该带着一张空表往下走
+    if not EnchFits(result.item, result.ench) then return { blocked = true, levels = 0 } end
+    -- 纯修理保留无词条状态。
     if type(result.ench) == "table" and next(result.ench) == nil then result.ench = nil end
     if levels > maxLevels then levels = maxLevels end
     if levels < 1 then levels = 1 end
@@ -744,8 +735,8 @@ function ST.EnchSlotAt(mx, my)
         local i
         for i = 1, #g.buttons do
             local b = g.buttons[i]
-            local bx, by = X + b.x * 2, Y + b.y * 2
-            local bw, bh = b.w * 2, b.h * 2
+            local bx, by = E.X + b.x * E.Unit, E.Y + b.y * E.Unit
+            local bw, bh = b.w * E.Unit, b.h * E.Unit
             if mx >= bx and mx < bx + bw and my >= by and my < by + bh then
                 return "ench:btn" .. tostring(i)
             end
@@ -755,8 +746,8 @@ function ST.EnchSlotAt(mx, my)
     local i
     for i = 1, #slots do
         local s = slots[i]
-        local sx, sy = X + s.x * 2, Y + s.y * 2
-        if mx >= sx and mx < sx + ICON and my >= sy and my < sy + ICON then
+        local sx, sy = E.X + s.x * E.Unit, E.Y + s.y * E.Unit
+        if mx >= sx and mx < sx + E.ICON and my >= sy and my < sy + E.ICON then
             return "ench:" .. s.key
         end
     end
@@ -769,13 +760,13 @@ function ST.EnchSlotRect(key)
     local btn = type(body) == "string" and tonumber(body:match("^btn(%d+)$")) or nil
     if btn ~= nil and type(g.buttons) == "table" and g.buttons[btn] ~= nil then
         local b = g.buttons[btn]
-        return X + b.x * 2, Y + b.y * 2, b.w * 2, b.h * 2
+        return E.X + b.x * E.Unit, E.Y + b.y * E.Unit, b.w * E.Unit, b.h * E.Unit
     end
     local slots = g.slots
     local i
     for i = 1, #slots do
         if slots[i].key == body then
-            return X + slots[i].x * 2, Y + slots[i].y * 2, ICON, ICON
+            return E.X + slots[i].x * E.Unit, E.Y + slots[i].y * E.Unit, E.ICON, E.ICON
         end
     end
     return nil
@@ -793,7 +784,7 @@ local function InvRect(slot)
         px = HOTBAR_ORIGIN.x + (slot - INV_COLS * INV_ROWS - 1) * SLOT_STEP
         py = HOTBAR_ORIGIN.y
     end
-    return X + px * 2, Y + py * 2, ICON, ICON
+    return E.X + px * E.Unit, E.Y + py * E.Unit, E.ICON, E.ICON
 end
 ST.EnchInvRect = InvRect
 -- ===== 应用端（本机先写 / 其它端收到事件后也走这里）=====
@@ -883,11 +874,11 @@ E.EnchGeom = Geom
 local function AddBackdrop(g, w, h)
     if type(g.bg) == "string" then
         MCF_Invoke(AddSpriteControl, "", BG_CTL, g.bg, ANCHOR_TL,
-            { x = w, y = h, z = 0 }, { x = X, y = Y, z = 0 }, false)
+            { x = w, y = h, z = 0 }, { x = E.X, y = E.Y, z = 0 }, false)
     end
     if HasControl("", BG_CTL) then return true end
     MCF_Invoke(AddSpriteControl, "", BG_CTL, "MCF_GRID_TEX", ANCHOR_TL,
-        { x = w, y = h, z = 0 }, { x = X, y = Y, z = 0 }, false)
+        { x = w, y = h, z = 0 }, { x = E.X, y = E.Y, z = 0 }, false)
     SetColour("", BG_CTL, MakeColour(198, 198, 198, 255))
     return HasControl("", BG_CTL)
 end
@@ -900,17 +891,17 @@ local function AddSlot(key)
     local i
     for i = 1, #g.slots do
         if g.slots[i].key == body then
-            x, y = X + g.slots[i].x * 2, Y + g.slots[i].y * 2
+            x, y = E.X + g.slots[i].x * E.Unit, E.Y + g.slots[i].y * E.Unit
             break
         end
     end
     if x == nil then return false end
     MCF_Invoke(AddSpriteControl, "", name, EMPTY_SPRITE, ANCHOR_TL,
-        { x = ICON, y = ICON, z = 2 }, { x = x, y = y, z = 2 }, false)
+        { x = E.ICON, y = E.ICON, z = 2 }, { x = x, y = y, z = 2 }, false)
     MCF_Invoke(AddTextControl, name, name .. COUNT_SUFFIX, "",
-        ANCHOR_BR, { x = ICON - 3, y = ICON - 3, z = 3 }, false, "Normal")
+        ANCHOR_BR, { x = E.ICON - 3, y = E.ICON - 3, z = 3 }, false, "Normal")
     if type(ST.DurBarBuild) == "function" then
-        ST.DurBarBuild(name, "ench_" .. body, ICON, ICON)
+        ST.DurBarBuild(name, "ench_" .. body, E.ICON, E.ICON)
     end
     return true
 end
@@ -919,22 +910,22 @@ local function AddButtons(g)
     local i
     for i = 1, #g.buttons do
         local b = g.buttons[i]
-        local bx, by = X + b.x * 2, Y + b.y * 2
-        local bw, bh = b.w * 2, b.h * 2
+        local bx, by = E.X + b.x * E.Unit, E.Y + b.y * E.Unit
+        local bw, bh = b.w * E.Unit, b.h * E.Unit
         MCF_Invoke(AddSpriteControl, "", BTN_PREFIX .. tostring(i),
             "MCFE_EBTN" .. tostring(i), ANCHOR_TL,
             { x = bw, y = bh, z = 1 }, { x = bx, y = by, z = 1 }, false)
         -- 等级符文：原版是 17x17 凹槽里的 16x16 图标
         MCF_Invoke(AddSpriteControl, "", LV_PREFIX .. tostring(i),
             "MCFE_LEVEL" .. tostring(i), ANCHOR_TL,
-            { x = 32, y = 32, z = 2 },
-            { x = X + b.lx * 2, y = Y + b.ly * 2, z = 2 }, false)
+            { x = E.ICON, y = E.ICON, z = 2 },
+            { x = E.X + b.lx * E.Unit, y = E.Y + b.ly * E.Unit, z = 2 }, false)
         -- 一行文字必须挂在行精灵下面（HUD 根节点的纯文本会被面板贴图盖住），
         -- 坐标相对行精灵左上角。只画名称，不再建"花费"那行文字控件。
         MCF_Invoke(AddTextControl, BTN_PREFIX .. tostring(i),
             BTN_PREFIX .. tostring(i) .. NAME_SUFFIX, "",
-            ANCHOR_TL, { x = (g.nameX or 20) * 2 + (g.nameDX or 0),
-                y = (g.nameY or 5) * 2 + (g.nameDY or 0), z = 3 },
+            ANCHOR_TL, { x = (g.nameX or 20) * E.Unit,
+                y = (g.nameY or 5) * E.Unit, z = 3 },
             false, "Normal")
     end
 end
@@ -942,8 +933,8 @@ end
 local function AddField(g)
     local f = g.field
     if type(f) ~= "table" then return end
-    local fx, fy = X + f.x * 2, Y + f.y * 2 + (tonumber(f.dy) or 0)
-    local fw, fh = f.w * 2, f.h * 2
+    local fx, fy = E.X + f.x * E.Unit, E.Y + f.y * E.Unit
+    local fw, fh = f.w * E.Unit, f.h * E.Unit
     MCF_Invoke(AddSpriteControl, "", FIELD_CTL, "MCFE_FIELD", ANCHOR_TL,
         { x = fw, y = fh, z = 1 }, { x = fx, y = fy, z = 1 }, false)
     MCF_Invoke(AddSpriteControl, "", FIELD_ERR, "MCFE_FIELD_ERR", ANCHOR_TL,
@@ -956,6 +947,7 @@ end
 -- 建整块面板：底图 + 格子 + （档位 | 名称框）+ 状态行 + 关闭按钮 + 物品栏
 function ST.EnchBuild()
     ST.EnchDestroy()
+    E.FitLayout(false)
     if type(AddSpriteControl) ~= "function" then return false end
     local g = Geom()
     local w, h = E.W, E.H
@@ -965,8 +957,8 @@ function ST.EnchBuild()
         -- 左上角装饰：书本插图（两种状态各一个控件，按格子里有没有物品切）
         if type(g.book) == "table" then
             local bk = g.book
-            local maxW = bk.maxW * 2
-            local maxH = (bk.bottom - bk.top) * 2
+            local maxW = bk.maxW * E.Unit
+            local maxH = (bk.bottom - bk.top) * E.Unit
             local i
             for i = 1, #BOOK_SPRITES do
                 local b = BOOK_SPRITES[i]
@@ -975,7 +967,7 @@ function ST.EnchBuild()
                 local bh = math.floor(b.h * s + 0.5)
                 MCF_Invoke(AddSpriteControl, "", b.ctl, b.sprite, ANCHOR_TL,
                     { x = bw, y = bh, z = 1 },
-                    { x = X + bk.cx * 2 - math.floor(bw / 2), y = Y + bk.bottom * 2 - bh, z = 1 },
+                    { x = E.X + bk.cx * E.Unit - math.floor(bw / 2), y = E.Y + bk.bottom * E.Unit - bh, z = 1 },
                     false)
                 if type(ShowControl) == "function" then
                     MCF_Invoke(ShowControl, "", b.ctl, i == 1)
@@ -988,16 +980,13 @@ function ST.EnchBuild()
         end
         if type(g.buttons) == "table" then AddButtons(g) end
         if type(g.field) == "table" then AddField(g) end
-        -- 状态行：只有铁砧要，挂在三格合成行下方（原版 y=66，行底 63），不压物品栏
+        -- 状态行：只有铁砧要，挂在三格合成行下方（行底 63，物品栏始于 84），不压物品栏
         if ST.enchKind == "anvil" then
             MCF_Invoke(AddTextControl, BG_CTL, HINT_CTL, "", ANCHOR_TL,
-                { x = 54, y = 132, z = 3 }, false, "Normal")
+                { x = 8 * E.Unit, y = 68 * E.Unit, z = 3 }, false, "Fine")
             SetColour(BG_CTL, HINT_CTL, COL_DARK)
         end
-        -- 挂面板右上角：x 是从右边缘往内缩的量（与 DUI 的 StartPos 口径一致）
-        MCF_Invoke(AddTextButtonControl, BG_CTL, CLOSE_CTL, LangPick("关闭", "Close"),
-            ANCHOR_TR, { x = 8, y = 4, z = 4 }, false, "Normal")
-        SetSize(BG_CTL, CLOSE_CTL, 60, 22)
+        MCF_AddPanelClose(BG_CTL, CLOSE_CTL, 0, 0, w, E.Unit, 4)
         if type(ST.BuildInventory) == "function" then ST.BuildInventory() end
         return true
     end)
@@ -1121,7 +1110,7 @@ function ST.EnchGlintUpdate(parent, stack)
         if type(AddSpriteControl) ~= "function" then return end
 -- 注意第 7 个参数是 worldRelative：容器图标是屏幕 UI，必须传 false。
         local ok = MCF_Invoke(AddSpriteControl, parent, facet, sprite, ANCHOR_TL,
-            { x = ICON, y = ICON, z = 1 }, { x = 0, y = 0, z = 1 }, false)
+            { x = E.ICON, y = E.ICON, z = 1 }, { x = 0, y = 0, z = 1 }, false)
         if not ok and not HasControl(parent, facet) then return end
         glintState[facet] = { parent = parent, series = series, sprite = sprite }
     elseif state == nil or state.series ~= series or state.sprite ~= sprite then
@@ -1172,7 +1161,7 @@ local function PaintSlot(key)
     SetSprite("", name, sprite)
     SetText(name, name .. COUNT_SUFFIX, (count > 1) and tostring(count) or "")
     if type(ST.DurBarUpdate) == "function" then
-        ST.DurBarUpdate(name, "ench_" .. body, ST.BarFracOf(stack), ICON, ICON)
+        ST.DurBarUpdate(name, "ench_" .. body, ST.BarFracOf(stack), E.ICON, E.ICON)
     end
     ST.EnchGlintUpdate(name, stack)
 end
@@ -1212,7 +1201,7 @@ local function PaintButtons(g, rec, level, lapis)
         if type(pick) == "table" then
             -- 只写词条名（高档可能并列两条）；"花费 N 青金石 + N 级"那一行已删，
             -- 买不买得起靠按钮底色深浅 + 文字色分辨，不再占一行字
-            SetText(rowCtl, name, Truncate(MCF_ENCH.Line(pick.id, pick.level) or pick.id, 78))
+            SetText(rowCtl, name, Truncate(MCF_ENCH.Line(pick.id, pick.level) or pick.id, math.floor(13 * E.Unit)))
             SetColour(rowCtl, name, colour)
         else
             SetText(rowCtl, name, "")

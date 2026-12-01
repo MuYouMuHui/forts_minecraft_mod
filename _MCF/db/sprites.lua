@@ -29,6 +29,13 @@ local function RegisterSprite(name, file)
     end
     return ok
 end
+-- DUI 图标按钮使用引擎自带的交互状态。
+local function panelFace(state)
+    return { Frames = { { texture = path .. "/ui/panel_close_" .. state .. ".png" } } }
+end
+table.insert(Sprites, { Name = "MCF_PANEL_CLOSE", States = {
+    Normal = panelFace("normal"), Rollover = panelFace("rollover"),
+    Pressed = panelFace("pressed"), Disabled = panelFace("normal") } })
 -- 经验球七帧循环，播放由引擎精灵状态驱动。
 local orbFrames = { duration = 0.10, blendColour = false, blendCoordinates = false, mipmap = false }
 for i = 1, 7 do

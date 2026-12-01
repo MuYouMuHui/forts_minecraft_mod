@@ -422,16 +422,15 @@ end
 -- 控件被点击（加载界面的隐藏按钮 / 投票卡片 / 翻页按钮都走这里）
 function OnControlActivated(name, code, doubleClick)
     if McfScriptDisabled() then return false end
+    if MCFVillagers and MCFVillagers.ActivatePanelClose and MCFVillagers.ActivatePanelClose(name) then
+        return true
+    end
 -- 起床战争村民商店：购买 / 关闭按钮先认领（按钮只发跨端事件）
     if type(Grid.BedWarsShop) == "table"
         and type(Grid.BedWarsShop.OnControlActivated) == "function" then
         local okShop, claimedShop = MCF_Invoke(Grid.BedWarsShop.OnControlActivated, name)
         if okShop and claimedShop == true then return true end
     end
--- 快捷键面板的按钮 / 关闭：先认领，认领不到再交给加载界面。
--- 注意：MCF_Invoke 返回 (ok, 结果)，这里必须取第二个返回值判断"是否认领"；
--- 之前写成 MCF_Invoke(...) == true 实际比较的是 ok，恒为 true，
--- 结果把加载界面的所有控件（含投票按钮）全部吞掉，表现为"点了没反应"。
     if Grid.Hotkeys ~= nil and type(Grid.Hotkeys.OnControlActivated) == "function" then
         local okHotkey, claimed = MCF_Invoke(Grid.Hotkeys.OnControlActivated, name, code, doubleClick)
         if okHotkey and claimed == true then return true end

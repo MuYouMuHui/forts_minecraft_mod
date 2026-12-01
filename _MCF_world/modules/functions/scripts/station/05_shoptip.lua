@@ -415,9 +415,6 @@ local ST_HOVER_SPRITES = { "MCFP_HOVER_2", "MCFP_HOVER_BORDER", "MCF_GRID_TEX" }
 local function HoverFurnaceSlots()
     return E.FURNACE_SLOTS or {}
 end
-local HOVER_ICON = E.ICON
-local HOVER_X = E.X
-local HOVER_Y = E.Y
 local function SlotHoverDelete()
     WithScreen(function()
         DeleteOne("", ST_HOVER)
@@ -438,14 +435,14 @@ local function SlotHoverRectAt(mx, my)
         if field ~= nil then
             local fpos = HoverFurnaceSlots()[field]
             if fpos == nil then return nil end
-            local x = HOVER_X + fpos.x * 2
-            local y = HOVER_Y + fpos.y * 2
+            local x = E.X + fpos.x * E.Unit
+            local y = E.Y + fpos.y * E.Unit
 -- 产物格的命中矩形带 +8/+8 偏移（30_inventory.FurnaceSlotAt 同款），框必须对齐它
             if field == "output" then
-                x = x + 8
-                y = y + 8
+                x = x + 4 * E.Unit
+                y = y + 4 * E.Unit
             end
-            return x, y, HOVER_ICON, HOVER_ICON
+            return x, y, E.ICON, E.ICON
         end
     end
     local slot = ST.InvSlotAt(mx, my)

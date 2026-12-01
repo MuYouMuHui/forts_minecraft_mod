@@ -10,7 +10,6 @@ local DeleteOne = E.DeleteOne
 local EMPTY_SPRITE = E.EMPTY_SPRITE
 local F = E.F
 local H = E.H
-local ICON = E.ICON
 local LangPick = E.LangPick
 local ResetSetterCache = E.ResetSetterCache
 local ST = E.ST
@@ -130,7 +129,7 @@ function CursorVisualUpdate()
     if mx == nil then return end
     if not CtlExists("", CURSOR_CTL) then
         local ok = MCF_Invoke(AddSpriteControl, "", CURSOR_CTL, EMPTY_SPRITE, ANCHOR_TL,
-            { x = ICON, y = ICON, z = 0 }, { x = mx + 6, y = my + 6, z = 60 }, false)
+            { x = E.ICON, y = E.ICON, z = 0 }, { x = mx + 6, y = my + 6, z = 60 }, false)
         if not ok or not CtlExists("", CURSOR_CTL) then return end
         cursorSpriteCache = nil
         cursorTextCache = nil
@@ -139,10 +138,10 @@ function CursorVisualUpdate()
     end
     if not CtlExists(CURSOR_CTL, CURSOR_CNT) then
         local textOk = MCF_Invoke(AddTextControl, CURSOR_CTL, CURSOR_CNT, "",
-            ANCHOR_BR, { x = ICON - 2, y = ICON - 2, z = 61 }, false, "Normal")
+            ANCHOR_BR, { x = E.ICON - 2, y = E.ICON - 2, z = 61 }, false, "Normal")
         if not textOk then
             MCF_Invoke(AddTextControl, CURSOR_CTL, CURSOR_CNT, "",
-                ANCHOR_BR, { x = ICON - 2, y = ICON - 2, z = 61 }, false, "Fine")
+                ANCHOR_BR, { x = E.ICON - 2, y = E.ICON - 2, z = 61 }, false, "Fine")
         end
         cursorTextCache = nil
         ResetSetterCache()

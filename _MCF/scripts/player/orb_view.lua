@@ -92,7 +92,7 @@ function V.Draw(delta) -- 显示帧只处理正在插值的本机控件
     world(function()
         for id, s in pairs(moving) do
             s.elapsed = s.elapsed + math.max(0, tonumber(delta) or 0)
-            local t = math.min(1, s.elapsed * 25 / math.max(1, cfg.StepFrames))
+            local t = math.min(1, s.elapsed * 25)
             place(s, s.startX + (s.endX - s.startX) * t, s.startY + (s.endY - s.startY) * t)
             if t == 1 then moving[id] = nil end
         end

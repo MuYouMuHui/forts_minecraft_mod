@@ -12,7 +12,24 @@ local function IsRetired(state, key)
     local expires = state.retiredKeys and state.retiredKeys[key]
     return expires ~= nil and (tonumber(data.mcfFrame) or 0) <= expires
 end
+local fragments
+function __MCF_SCOPE.Items.BindSpawnFragments()
+    local world = Grid.Api.WorldSerial()
+    if not data.mcfDropFragments or data.mcfDropFragments.world ~= world then
+        data.mcfDropFragments = { world = world, byKey = {}, count = 0 }
+    end
+    fragments = data.mcfDropFragments
+end
+local function pruneFragments(frame)
+    for key, record in pairs(fragments.byKey) do
+        if frame - record.stamp > spawnTTL then
+            fragments.byKey[key] = nil
+            fragments.count = fragments.count - 1
+        end
+    end
+end
 function __MCF_SCOPE.Items.PruneSpawnKeys(frame)
+    if fragments and fragments.count > 0 and frame % 25 == 0 then pruneFragments(frame) end
     local state = data and data.mcfItems
     if not state or not state.retiredKeys then return end
     for key, expires in pairs(state.retiredKeys) do
@@ -377,8 +394,6 @@ function __MCF_SCOPE.BuildSpawnPayload(item, count, x, y, key, vx, vy, delay, dr
 end
 -- 生成载荷保留维度、延迟、耐久与附魔；长载荷分片，短载荷沿用单包。
 local dropPartBytes, dropMaxParts = 56, 8 -- 掉落分片预算
-local dropRx, dropRxCount, dropRxWorld = {}, 0, nil -- 仅本机收片状态
-local dropRxFrame = 0 -- 回放定位检测
 -- 排队前预检全部载荷，避免只发送半条记录。
 function __MCF_SCOPE.QueueSpawnBroadcast(item, count, x, y, key, vx, vy, delay, drag, what, dim, dur, ench)
     local body = __MCF_SCOPE.BuildSpawnPayload(item, count, x, y, key, vx, vy, delay, drag, dim, dur, ench) -- 完整生成记录
@@ -527,19 +542,14 @@ function MCF_DropSpawnPart(packet)
     if world ~= Grid.Api.WorldSerial() or not stamp or frame - stamp > spawnTTL or stamp > frame + 1
         or not part or not total or part < 1 or part > total or total > dropMaxParts
         or #text == 0 or #text > dropPartBytes or (part < total and #text ~= dropPartBytes) then return false end
-    if dropRxWorld ~= world or frame < dropRxFrame then dropRx, dropRxCount, dropRxWorld = {}, 0, world end
-    if frame ~= dropRxFrame then
-        for k, b in pairs(dropRx) do
-            if frame - b.stamp > spawnTTL then dropRx[k] = nil; dropRxCount = dropRxCount - 1 end
-        end
-    end
-    dropRxFrame = frame
-    local key = table.concat({ f, c, s }, "|") -- 发送者局部序号与帧组成的缓存键
-    local b = dropRx[key] -- 这条消息的重组状态
+    if not fragments or fragments ~= data.mcfDropFragments or fragments.world ~= world then return false end
+    local key = table.concat({ f, c, s }, "|")
+    local b = fragments.byKey[key]
     if not b then
-        if dropRxCount >= 512 then return false end
+        if fragments.count >= 512 then pruneFragments(frame) end
+        if fragments.count >= 512 then return false end
         b = { stamp = stamp, total = total, hash = hash, parts = {}, got = 0 }
-        dropRx[key], dropRxCount = b, dropRxCount + 1
+        fragments.byKey[key], fragments.count = b, fragments.count + 1
     end
     if b.done or b.total ~= total or b.hash ~= hash then return false end
     if b.parts[part] then return b.parts[part] == text end

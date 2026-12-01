@@ -42,8 +42,19 @@ local function DimExists(index)
     if index == Dim.OVERWORLD then return true end
     return Dim.DefByIndex(index) ~= nil
 end
+function Switch.IsStale(pid, seq)
+    local seen = data and data.mcfDimSwitch
+    return seq <= (seen and tonumber(seen[tostring(pid)]) or 0)
+end
+function Switch.NextSequence(pid)
+    local seen = data and data.mcfDimSwitch
+    local seq = math.max(tonumber(Dim.switchSeq) or 0, seen and tonumber(seen[tostring(pid)]) or 0) + 1
+    if seq > 16000000 then return nil end
+    Dim.switchSeq = seq
+    return seq
+end
 -- 共享落地：所有端同帧执行，只写 data（不碰本机控件）
-function Switch.Apply(pid, seq, dim)
+function Switch.Apply(pid, seq, dim, landing)
     if type(data) ~= "table" then return false end
     local seen, key = SeenOf(pid)
     if seen == nil then return false end
@@ -64,7 +75,7 @@ function Switch.Apply(pid, seq, dim)
         return false
     end
     local from = math.floor(tonumber(rec.worldIndex) or 0)
-    if from == dim then return true end
+    if from == dim and not landing then return true end
 -- 位置按维度分开存：切回来时玩家还在原来那一维的位置上
     local byDim = rec.posByDim
     if type(byDim) ~= "table" then
@@ -74,6 +85,7 @@ function Switch.Apply(pid, seq, dim)
     if type(rec.x) == "number" and type(rec.y) == "number" then
         byDim[tostring(from)] = { x = rec.x, y = rec.y }
     end
+    if landing then byDim[tostring(dim)] = { x = landing.x, y = landing.y } end
     local target = byDim[tostring(dim)]
     if type(target) == "table" and type(target.x) == "number" and type(target.y) == "number" then
         rec.x = target.x
@@ -114,37 +126,18 @@ function Switch.Frame()
 -- 人物碰撞缓存按 col:row 存、不带维度键，只认 revision；不在这里变，
 -- 落地吸附会拿旧维度的地面高度，人被吸到门外的山坡/岩层里。
     Blocks.BumpRevision()
--- ★ 本机玩家的共同记录必须和视图同时切：动作闸门（actions_sync 的 dim_mismatch）
--- 比对的是 rec.worldIndex，而请求包的维度段取的是 Dim.LocalIndex()。
--- 正常情况下 Switch.Apply 已经在所有端写过 rec.worldIndex，这里再补一次，
--- 保证"视图维度和记录维度永远同源"，不会出现视图切了、记录没切
--- （表现就是切到下界后挖不动 / 放不下，日志 dim_mismatch）。
+-- 视图允许旁观或重建。只有共同切换事件可以更新人物的维度与落点。
     do
-        local selfPid = nil
-        if type(mcf_dim_self_pid) == "function" then selfPid = mcf_dim_self_pid() end
-        local landing = nil
-        local root = (type(data) == "table") and data.mcfPlayers or nil
-        if selfPid ~= nil and type(root) == "table" and type(root.byId) == "table" then
-            local rec = root.byId[tostring(selfPid)]
-            if type(rec) == "table" then
-                rec.worldIndex = dim
--- 落地位置以该维度的存档点为准：事件阶段的重锚跑在旧视图上，
--- 人物落盘可能把那次瞬时吸附的结果写回记录，覆盖掉传送落点。
-                local byDim = rec.posByDim
-                local slot = (type(byDim) == "table") and byDim[tostring(dim)] or nil
-                if type(slot) == "table"
-                    and type(slot.x) == "number" and type(slot.y) == "number" then
-                    rec.x, rec.y = slot.x, slot.y
-                    landing = slot
-                end
-            end
-        end
+        local selfPid = type(mcf_dim_self_pid) == "function" and mcf_dim_self_pid() or nil
+        local root = data and data.mcfPlayers
+        local rec = selfPid and root and root.byId and root.byId[tostring(selfPid)]
+        local landing = rec and rec.posByDim and rec.posByDim[tostring(dim)]
 -- 视图切到新维度后再重锚一次：事件里的 dim_apply 跑在旧视图上，
 -- 目标维度坐标会被旧维度的地形判定带偏（传送门落点尤其明显）。
 -- 有该维度存档点时把坐标显式传过去：人物模块的预测记录可能还是旧维度坐标。
-        if selfPid ~= nil and type(MCF_CallScript) == "function" then
+        if rec and (tonumber(rec.worldIndex) or 0) == dim and type(MCF_CallScript) == "function" then
             local args = { selfPid, dim }
-            if landing ~= nil then
+            if type(landing) == "table" and type(landing.x) == "number" and type(landing.y) == "number" then
                 args[3] = landing.x
                 args[4] = landing.y
             end

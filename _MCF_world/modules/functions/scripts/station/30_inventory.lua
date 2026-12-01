@@ -13,7 +13,6 @@ local EMPTY_SPRITE = E.EMPTY_SPRITE
 local Exists = E.Exists
 local FURNACE_SLOTS = E.FURNACE_SLOTS
 local HOTBAR_ORIGIN = E.HOTBAR_ORIGIN
-local ICON = E.ICON
 local INV_COLS = E.INV_COLS
 local INV_ORIGIN = E.INV_ORIGIN
 local INV_ROWS = E.INV_ROWS
@@ -25,8 +24,6 @@ local SetSize = E.SetSize
 local SetSprite = E.SetSprite
 local SetText = E.SetText
 local StackCount = E.StackCount
-local X = E.X
-local Y = E.Y
 -- 以下为原 station.lua 原文（未改动，除标注处）
 -- · 把每格的图标/数量画出来；
 -- · 点击时问玩家模块"这一格现在是什么"，再决定拿去熔炉还是放回背包。
@@ -57,15 +54,15 @@ local function InvSlotRect(slot)
         px = HOTBAR_ORIGIN.x + idx * SLOT_STEP
         py = HOTBAR_ORIGIN.y
     end
-    return X + px * 2, Y + py * 2, ICON, ICON
+    return E.X + px * E.Unit, E.Y + py * E.Unit, E.ICON, E.ICON
 end
 ST.InvSlotRect = InvSlotRect
 -- 鼠标落在哪个物品栏槽（1..36）
 function ST.InvSlotAt(mx, my)
     for slot = 1, INV_TOTAL do
         local x, y, w, h = InvSlotRect(slot)
-        local pad = (SLOT_STEP * 2 - ICON) / 2 -- [Codex 2026-11-20]
-        x, y, w, h = x - pad, y - pad, SLOT_STEP * 2, SLOT_STEP * 2
+        local pad = (SLOT_STEP * E.Unit - E.ICON) / 2
+        x, y, w, h = x - pad, y - pad, SLOT_STEP * E.Unit, SLOT_STEP * E.Unit
         if mx >= x and mx < x + w and my >= y and my < y + h then return slot end
     end
     return nil
@@ -76,12 +73,12 @@ function ST.FurnaceSlotAt(mx, my)
     for i = 1, #names do
         local name = names[i]
         local pos = FURNACE_SLOTS[name]
-        local ix, iy = X + pos.x * 2, Y + pos.y * 2
+        local ix, iy = E.X + pos.x * E.Unit, E.Y + pos.y * E.Unit
         if name == "output" then
-            ix = ix + 8
-            iy = iy + 8
+            ix = ix + 4 * E.Unit
+            iy = iy + 4 * E.Unit
         end
-        if mx >= ix and mx < ix + ICON and my >= iy and my < iy + ICON then
+        if mx >= ix and mx < ix + E.ICON and my >= iy and my < iy + E.ICON then
             return name
         end
     end
@@ -111,15 +108,15 @@ local function ChestRect(index)
     local row = math.floor(idx / CHEST_COLS)
     local px = CHEST_ORIGIN.x + col * SLOT_STEP
     local py = CHEST_ORIGIN.y + row * SLOT_STEP
-    return X + px * 2, Y + py * 2, ICON, ICON
+    return E.X + px * E.Unit, E.Y + py * E.Unit, E.ICON, E.ICON
 end
 ST.ChestSlotRect = ChestRect
 function ST.ChestSlotAt(mx, my)
     for index = 1, CHEST_SLOTS do
         local x, y, w, h = ChestRect(index)
         if x ~= nil then
-            local pad = (SLOT_STEP * 2 - w) / 2 -- [Codex 2026-11-20]
-            x, y, w, h = x - pad, y - pad, SLOT_STEP * 2, SLOT_STEP * 2
+            local pad = (SLOT_STEP * E.Unit - w) / 2
+            x, y, w, h = x - pad, y - pad, SLOT_STEP * E.Unit, SLOT_STEP * E.Unit
         end
         if x ~= nil and mx >= x and mx < x + w and my >= y and my < y + h then
             return index
@@ -391,7 +388,7 @@ function ST.RefreshInventory()
             SetSprite("", icon, sprite)
             SetText(icon, INV_COUNT .. tostring(slot), text)
             if type(ST.DurBarUpdate) == "function" then
-                ST.DurBarUpdate(icon, "inv" .. tostring(slot), ST.BarFracOf(entry), ICON, ICON)
+                ST.DurBarUpdate(icon, "inv" .. tostring(slot), ST.BarFracOf(entry), E.ICON, E.ICON)
             end
 -- 带词条的物品在容器面板里也叠一层闪光（87_ench 定义的，晚加载 -> 运行时取）
             if type(ST.EnchGlintUpdate) == "function" then
@@ -412,7 +409,7 @@ function ST.RefreshInventory()
         SetSprite("", icon, sprite)
         SetText(icon, INV_COUNT .. tostring(slot), text)
         if type(ST.DurBarUpdate) == "function" then
-            ST.DurBarUpdate(icon, "inv" .. tostring(slot), ST.BarFracOf(entry), ICON, ICON)
+            ST.DurBarUpdate(icon, "inv" .. tostring(slot), ST.BarFracOf(entry), E.ICON, E.ICON)
         end
 -- 带词条的物品在容器面板里也叠一层闪光（和附魔台格同一套帧名）
         if type(ST.EnchGlintUpdate) == "function" then

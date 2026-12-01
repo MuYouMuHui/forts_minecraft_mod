@@ -1,7 +1,4 @@
--- potions/08_brew_ui.lua —— 酿造台界面（建控件 / 刷新 / 鼠标交互）
--- 版面坐标与 AI_WORK/gen_brew_ui.py 逐字对应，改一边必须同步改另一边。
--- 数据全部来自世界侧（_MCF_world 的 station/85_brew.lua），本文件只负责画，
--- 本文件只负责把它画出来、把点击翻译成格子的增删。
+-- 酿造台按世界侧容器状态绘制，点击沿用背包事务。
 local __MCF_SCOPE = MCFModules.potions
 local PT = __MCF_SCOPE.Potions
 -- 面板根控件名：所有子控件的 parent 都是它
@@ -36,9 +33,6 @@ local SLOT_FUEL = { x = 17, y = 17 }
 local ARROW_POS = { x = 97, y = 16, w = 9, h = 28 }
 local BUBBLE_POS = { x = 63, y = 14, w = 12, h = 29 }
 local FLAME_POS = { x = 60, y = 44, w = 18, h = 4 }
--- 关闭按钮：位置与尺寸跟工作台完全一致（118,3 / 46x15），点击手感才统一
-local CLOSE_POS = { x = 118, y = 3 }
-local CLOSE_W, CLOSE_H = 46, 15
 local INV_ORIGIN = { x = 8, y = 84 }
 local HOTBAR_ORIGIN = { x = 8, y = 142 }
 local INV_COLS, INV_ROWS = 9, 3
@@ -194,10 +188,15 @@ function PT.ResetBrewOrigin()
     originTried = false
 end
 -- 版面几何：所有 *_Rect 都用它换算屏幕坐标
-local function Geometry()
-    local s = Scale()
+local panelGeometry
+local function Geometry(refresh)
+    if panelGeometry and not refresh then return panelGeometry end
     local px, py = StationOrigin()
-    return {
+    local screen = mcf_container_ui_metrics()
+    local fit = MCF_FitContainer(ATLAS_W, ATLAS_H, Scale(), px, py, screen.w, screen.h)
+    local s = fit.Unit
+    px, py = fit.X, fit.Y
+    panelGeometry = {
         scale = s,
         width = ATLAS_W * s,
         height = ATLAS_H * s,
@@ -206,6 +205,7 @@ local function Geometry()
         iconSize = 16 * s,
         slotStep = SLOT_STEP * s,
     }
+    return panelGeometry
 end
 PT.BrewGeometry = Geometry
 local function ToScreen(pos, g)
@@ -478,7 +478,7 @@ function PT.BrewBuild()
     if type(AddSpriteControl) ~= "function" then return false end
     -- 控件要新建：值缓存整体作废，否则新控件（初始为空）会被旧值挡住
     ResetSetterCache()
-    local g = Geometry()
+    local g = Geometry(true)
     local ok = WithScreen(function()
         -- 底板
         local addOk = MCF_Invoke(AddSpriteControl, "", ROOT, "MCFP_BREW_BG",
@@ -519,18 +519,7 @@ function PT.BrewBuild()
                 ANCHOR_BR, { x = w - 2, y = h - 2, z = 3 }, false, "Normal")
         end
         -- 关闭按钮
-        local cx, cy = ToScreen(CLOSE_POS, g)
-        local closeText = "X"
-        if MCFPlayers ~= nil and type(MCFPlayers.LangPick) == "function" then
-            local okL, txt = MCF_Invoke(MCFPlayers.LangPick, "关闭", "Close")
-            if okL and type(txt) == "string" then closeText = txt end
-        end
-        MCF_Invoke(AddTextButtonControl, "", CLOSE, closeText,
-            ANCHOR_TL, { x = cx, y = cy, z = 3 }, false, "Normal")
-        if type(SetControlSize) == "function" then
-            MCF_Invoke(SetControlSize, "", CLOSE,
-                { x = CLOSE_W * g.unit, y = CLOSE_H * g.unit, z = 0 })
-        end
+        MCF_AddPanelClose("", CLOSE, g.x, g.y, g.width, g.unit, 4)
         -- 鼠标手持图标（默认空）
         MCF_Invoke(AddSpriteControl, "", CURSOR, EMPTY_SPRITE, ANCHOR_TL,
             { x = 16, y = 16, z = 50 }, { x = -100, y = -100, z = 50 }, false)
@@ -1019,8 +1008,8 @@ local function RectAtPoint(mx, my)
 end
 local function HitClose(mx, my)
     local g = Geometry()
-    local cx, cy = ToScreen(CLOSE_POS, g)
-    local cw, ch = CLOSE_W * g.unit, CLOSE_H * g.unit
+    local dx, dy, side = MCF_PanelCloseRect(g.width, g.unit)
+    local cx, cy, cw, ch = g.x + dx, g.y + dy, side, side
     return mx >= cx and mx < cx + cw and my >= cy and my < cy + ch
 end
 -- 悬停白框：精灵名与背包 / 工作台一致，三个面板的白框看起来完全一样

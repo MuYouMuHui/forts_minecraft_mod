@@ -239,10 +239,16 @@ function __MCF_SCOPE.ResetPanelOrigin()
     __MCF_SCOPE.workbenchOrigin = nil
     originTried = false
 end
-function __MCF_SCOPE.Geometry()
-    local scale = __MCF_SCOPE.Settings()
+local panelGeometry
+function __MCF_SCOPE.Geometry(refresh)
+    if panelGeometry and not refresh then return panelGeometry end
     local px, py = PanelOrigin()
-    return {
+    local screen = mcf_container_ui_metrics()
+    local fit = MCF_FitContainer(__MCF_SCOPE.ATLAS_W, __MCF_SCOPE.ATLAS_H, __MCF_SCOPE.Settings(),
+        px, py, screen.w, screen.h)
+    local scale = fit.Unit
+    px, py = fit.X, fit.Y
+    panelGeometry = {
         scale = scale,
         width = __MCF_SCOPE.ATLAS_W * scale,
         height = __MCF_SCOPE.ATLAS_H * scale,
@@ -253,6 +259,7 @@ function __MCF_SCOPE.Geometry()
         iconSize = 16 * scale,
         slotStep = 18 * scale,
     }
+    return panelGeometry
 end
 function __MCF_SCOPE.ToScreen(pos, g)
     return g.x + pos.x * g.unitX, g.y + pos.y * g.unitY

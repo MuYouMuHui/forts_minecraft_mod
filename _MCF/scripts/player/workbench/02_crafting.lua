@@ -272,7 +272,7 @@ function __MCF_SCOPE.WB.Build()
     if type(__MCF_SCOPE.ResetPanelOrigin) == "function" then
         MCF_Invoke(__MCF_SCOPE.ResetPanelOrigin)
     end
-    local g = __MCF_SCOPE.Geometry()
+    local g = __MCF_SCOPE.Geometry(true)
     local ok = __MCF_SCOPE.WithScreen(function()  -- 处理工作台界面中的回调逻辑 ok为调用成功标记
         local addOk, addRes = MCF_Invoke(AddSpriteControl, "", __MCF_SCOPE.ROOT, "MCFF_UI_CRAFTING",
             __MCF_SCOPE.ANCHOR_TL, { x = g.width, y = g.height, z = 0 },
@@ -317,18 +317,7 @@ function __MCF_SCOPE.WB.Build()
                 barUI.DurBarBuild(icon, WB_SBAR .. tostring(slot), WB_SBARBG .. tostring(slot), w, h)
             end
         end
--- 标题 / 关闭按钮：放在贴图顶部那条留白里，别压住 3x3 格子
--- ★ 文字的 parent 必须是底板控件：挂在 HUD 根节点的纯文本会被底板整块盖住
--- （表现为"标题 / 底部提示看不见"），和背包 UI 的 TITLE 挂 ROOT 是同一套规则。
--- 标题文字（“工作台”）不再画（面板上不放文本字体）；
--- Destroy 里按名字删 TITLE 是安全空操作。
--- 顶部两行操作提示横幅已按需求移除（含 TIPS_BG 底板）；快捷键总览另见 F8 面板。
-        MCF_Invoke(AddTextButtonControl, "", __MCF_SCOPE.CLOSE,
-            MCFPlayers.LangPick("关闭", "Close"), __MCF_SCOPE.ANCHOR_TL,
-            { x = g.x + 118 * g.unitX, y = g.y + 3 * g.unitY, z = 3 }, false, "Normal")
-        if type(SetControlSize) == "function" then
-            MCF_Invoke(SetControlSize, "", __MCF_SCOPE.CLOSE, { x = 46 * g.unitX, y = 15 * g.unitY, z = 0 })
-        end
+        MCF_AddPanelClose("", __MCF_SCOPE.CLOSE, g.x, g.y, g.width, g.unitX, 4)
 -- 提示文字放在物品栏下面剩的那点位置（贴图 166 高，快捷栏到 158）
         MCF_Invoke(AddTextControl, __MCF_SCOPE.ROOT, __MCF_SCOPE.HINT, "", __MCF_SCOPE.ANCHOR_TL,
             { x = 8 * g.unitX, y = 158 * g.unitY, z = 3 }, false, "Fine")

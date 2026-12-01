@@ -30,20 +30,14 @@ local FB = E.FB
 local FLAME_BAR = E.FLAME_BAR
 local FLAME_POS = E.FLAME_POS
 local FURNACE_SLOTS = E.FURNACE_SLOTS
-local H = E.H
-local ICON = E.ICON
 local INFO1 = E.INFO1
 local INFO2 = E.INFO2
 local INFO3 = E.INFO3
 local IconName = E.IconName
 local KeyOf = E.KeyOf
-local LH = E.LH
 local LIST_BG = E.LIST_BG
 local LOAD_FUEL = E.LOAD_FUEL
 local LOAD_INPUT = E.LOAD_INPUT
-local LW = E.LW
-local LX = E.LX
-local LY = E.LY
 local LangPick = E.LangPick
 local MakeColour = E.MakeColour
 local NEXT = E.NEXT
@@ -64,10 +58,7 @@ local SmeltRowText = E.SmeltRowText
 local StatusParent = E.StatusParent
 local TAKE_OUTPUT = E.TAKE_OUTPUT
 local TITLE = E.TITLE
-local W = E.W
 local WithScreen = E.WithScreen
-local X = E.X
-local Y = E.Y
 -- 以下为原 station.lua 原文（未改动，除标注处）
 -- 建 / 拆
 function ST.Destroy()
@@ -121,6 +112,7 @@ function ST.Destroy()
 end
 function ST.Build()
     ST.Destroy()
+    E.FitLayout(ST.kind == "crafting")
     if type(AddSpriteControl) ~= "function" or type(AddTextButtonControl) ~= "function" then
         return false
     end
@@ -144,10 +136,10 @@ function ST.Build()
             bgSprite = "MCFF_UI_CHEST"
         end
         local addOk, addRes = MCF_Invoke(AddSpriteControl, "", PANEL, bgSprite, ANCHOR_TL,
-            { x = W, y = H, z = 0 }, { x = X, y = Y, z = 0 }, false)
+            { x = E.W, y = E.H, z = 0 }, { x = E.X, y = E.Y, z = 0 }, false)
         if not addOk or addRes == false then
             MCF_Invoke(AddSpriteControl, "", PANEL, "MCF_GRID_TEX", ANCHOR_TL,
-                { x = W, y = H, z = 0 }, { x = X, y = Y, z = 0 }, false)
+                { x = E.W, y = E.H, z = 0 }, { x = E.X, y = E.Y, z = 0 }, false)
             if Exists() then SetColour("", PANEL, MakeColour(40, 40, 46, 240)) end
         end
         if not Exists() then return false end
@@ -155,41 +147,23 @@ function ST.Build()
 -- 熔炉/箱子已经是纯格子界面，再画这块黑板会盖住进度条。
         if ST.kind ~= "furnace" and ST.kind ~= "chest" and ST.kind ~= "shop" then
             MCF_Invoke(AddSpriteControl, "", LIST_BG, "MCF_GRID_TEX", ANCHOR_TL,
-                { x = LW, y = LH, z = 0 }, { x = LX, y = LY, z = 0 }, false)
+                { x = E.LW, y = E.LH, z = 0 }, { x = E.LX, y = E.LY, z = 0 }, false)
             SetColour("", LIST_BG, COL_LIST_BG)
         end
-        local title = LangPick("工作台", "Crafting")
-        if ST.kind == "furnace" then
-            title = LangPick("熔炉", "Furnace")
-        elseif ST.kind == "chest" then
-            title = LangPick("箱子", "Chest")
-        elseif ST.kind == "shop" then
-            title = (type(ST.shopTitle) == "string" and ST.shopTitle ~= "")
-                and ST.shopTitle or LangPick("村民商店", "Villager Shop")
-        elseif (ST.gridSize or 3) <= 2 then
-            title = LangPick("背包合成 (2x2)", "Inventory Crafting (2x2)")
-        end
--- 熔炉 / 箱子没有右侧配方列表，标题和关闭按钮直接放在主面板顶部；
--- 否则会飘在面板右侧的空白处。
--- ★ 标题的 parent 必须写面板（StatusParent）：挂 HUD 根节点的纯文本会被面板盖住。
-        local titleParent = StatusParent()
-        local titleX, titleY = 10, 8
-        local closeX = LX + LW - 68
-        if ST.kind == "furnace" or ST.kind == "chest" or ST.kind == "shop" then
-            titleX, titleY = 8, 2
-            closeX = X + W - 68
-        end
--- 面板标题文字全部移除：箱子 / 熔炉 / 商店都不画。
--- 玩家模块的 3x3 界面）保留金色标题。Destroy 按名字删 TITLE 是安全空操作；
--- 商店和箱子的区分靠悬停提示框里的绿色"经验购买 N 级"一行。
         if ST.kind == "crafting" then
+            local title = LangPick("工作台", "Crafting")
+            if (ST.gridSize or 3) <= 2 then title = LangPick("背包合成 (2x2)", "Inventory Crafting (2x2)") end
+            local titleParent = StatusParent()
+            local titleX, titleY = 10, 6
             MCF_Invoke(AddTextControl, titleParent, TITLE, title, ANCHOR_TL,
                 { x = titleX, y = titleY, z = 1 }, false, "Heading")
             SetColour(titleParent, TITLE, COL_TITLE)
         end
-        MCF_Invoke(AddTextButtonControl, "", CLOSE, LangPick("关闭", "Close"), ANCHOR_TL,
-            { x = closeX, y = LY + 8, z = 1 }, false, "Normal")
-        SetSize("", CLOSE, 60, 24)
+        if ST.kind == "crafting" then
+            MCF_AddPanelClose("", CLOSE, E.LX, E.LY, E.LW, E.Unit, 4)
+        else
+            MCF_AddPanelClose("", CLOSE, E.X, E.Y, E.W, E.Unit, 4)
+        end
 -- 配方行（熔炉/箱子没有列表，不建这些按钮）
         for i = 1, ((ST.kind == "furnace" or ST.kind == "chest" or ST.kind == "shop") and 0 or rows) do
             local name = ROW_PREFIX .. tostring(i)
@@ -202,10 +176,10 @@ function ST.Build()
                     text = CraftRowText(recipe)
                 end
             end
-            local y = LY + 38 + (i - 1) * 28
+            local y = E.LY + (19 + (i - 1) * 14) * E.Unit
             MCF_Invoke(AddTextButtonControl, "", name, text, ANCHOR_TL,
-                { x = LX + 8, y = y, z = 1 }, false, "Fine")
-            SetSize("", name, LW - 16, 26)
+                { x = E.LX + 8, y = y, z = 1 }, false, "Fine")
+            SetSize("", name, E.LW - 16, 13 * E.Unit)
         end
         if ST.kind == "furnace" then
 -- 三个格子：原料 / 燃料 / 产物（坐标来自 furnace.png 实测）
@@ -213,34 +187,34 @@ function ST.Build()
             for i = 1, #slots do
                 local name = slots[i]
                 local pos = FURNACE_SLOTS[name]
-                local ix, iy = X + pos.x * 2, Y + pos.y * 2
+                local ix, iy = E.X + pos.x * E.Unit, E.Y + pos.y * E.Unit
 -- 产物槽是 24x24，图标 16x16 居中放
                 if name == "output" then
-                    ix = ix + 8
-                    iy = iy + 8
+                    ix = ix + 4 * E.Unit
+                    iy = iy + 4 * E.Unit
                 end
                 MCF_Invoke(AddSpriteControl, "", IconName(name), EMPTY_SPRITE,
-                    ANCHOR_TL, { x = ICON, y = ICON, z = 2 },
+                    ANCHOR_TL, { x = E.ICON, y = E.ICON, z = 2 },
                     { x = ix, y = iy, z = 2 }, false)
                 MCF_Invoke(AddTextControl, IconName(name), CountName(name), "",
-                    ANCHOR_BR, { x = ICON - 3, y = ICON - 3, z = 3 }, false, "Normal")
+                    ANCHOR_BR, { x = E.ICON - 3, y = E.ICON - 3, z = 3 }, false, "Normal")
 -- 耐久条：原料 / 燃料 / 产物格里的工具同样显示耐久（需求 2026-11-23）
                 if type(ST.DurBarBuild) == "function" then
-                    ST.DurBarBuild(IconName(name), "furn_" .. name, ICON, ICON)
+                    ST.DurBarBuild(IconName(name), "furn_" .. name, E.ICON, E.ICON)
                 end
             end
 -- 熔炼进度：MC 原版遮罩帧，一张图按进度换精灵
-            local aw, ah = ARROW_POS.w * 2, ARROW_POS.h * 2
+            local aw, ah = ARROW_POS.w * E.Unit, ARROW_POS.h * E.Unit
             MCF_Invoke(AddSpriteControl, "", ARROW_BAR, "MCFF_ARROW_00", ANCHOR_TL,
                 { x = aw, y = ah, z = 3 },
-                { x = X + ARROW_POS.x * 2, y = Y + ARROW_POS.y * 2, z = 3 }, false)
-            local fw, fh = FLAME_POS.w * 2, FLAME_POS.h * 2
+                { x = E.X + ARROW_POS.x * E.Unit, y = E.Y + ARROW_POS.y * E.Unit, z = 3 }, false)
+            local fw, fh = FLAME_POS.w * E.Unit, FLAME_POS.h * E.Unit
             MCF_Invoke(AddSpriteControl, "", FLAME_BAR, "MCFF_FLAME_00", ANCHOR_TL,
                 { x = fw, y = fh, z = 3 },
-                { x = X + FLAME_POS.x * 2, y = Y + FLAME_POS.y * 2, z = 3 }, false)
+                { x = E.X + FLAME_POS.x * E.Unit, y = E.Y + FLAME_POS.y * E.Unit, z = 3 }, false)
 -- 状态一行，放在物品栏下面那条留白里
             MCF_Invoke(AddTextControl, StatusParent(), STATUS, "", ANCHOR_TL,
-                { x = 16, y = 316, z = 3 }, false, "Fine")
+                { x = 8 * E.Unit, y = 72 * E.Unit, z = 3 }, false, "Fine")
             SetColour(StatusParent(), STATUS, COL_DARK)
 -- 玩家物品栏
             ST.BuildInventory()
@@ -250,17 +224,17 @@ function ST.Build()
             for index = 1, CHEST_SLOTS do
                 local ix, iy = ChestRect(index)
                 MCF_Invoke(AddSpriteControl, "", ChestIconName(index), EMPTY_SPRITE,
-                    ANCHOR_TL, { x = ICON, y = ICON, z = 2 },
+                    ANCHOR_TL, { x = E.ICON, y = E.ICON, z = 2 },
                     { x = ix, y = iy, z = 2 }, false)
                 MCF_Invoke(AddTextControl, ChestIconName(index), ChestCountName(index), "",
-                    ANCHOR_BR, { x = ICON - 3, y = ICON - 3, z = 3 }, false, "Normal")
+                    ANCHOR_BR, { x = E.ICON - 3, y = E.ICON - 3, z = 3 }, false, "Normal")
 -- 耐久条：箱子 / 末影箱格里的工具显示耐久（商店格是虚拟商品，不需要）
                 if ST.kind == "chest" and type(ST.DurBarBuild) == "function" then
-                    ST.DurBarBuild(ChestIconName(index), "chest_" .. tostring(index), ICON, ICON)
+                    ST.DurBarBuild(ChestIconName(index), "chest_" .. tostring(index), E.ICON, E.ICON)
                 end
             end
             MCF_Invoke(AddTextControl, StatusParent(), STATUS, "", ANCHOR_TL,
-                { x = 16, y = 316, z = 3 }, false, "Fine")
+                { x = 8 * E.Unit, y = 72 * E.Unit, z = 3 }, false, "Fine")
             SetColour(StatusParent(), STATUS, COL_DARK)
             ST.BuildInventory()
         else
@@ -268,35 +242,35 @@ function ST.Build()
             for row = 1, 3 do
                 for col = 1, 3 do
                     local slot = (row - 1) * 3 + col
-                    local sx = X + 62 + (col - 1) * 36
-                    local sy = Y + 36 + (row - 1) * 36
+                    local pos = E.BenchCells[slot]
+                    local sx, sy = E.X + pos.x * E.Unit, E.Y + pos.y * E.Unit
                     MCF_Invoke(AddSpriteControl, "", IconName(slot), "MCF_GRID_TEX",
-                        ANCHOR_TL, { x = ICON, y = ICON, z = 2 },
+                        ANCHOR_TL, { x = E.ICON, y = E.ICON, z = 2 },
                         { x = sx, y = sy, z = 2 }, false)
                     MCF_Invoke(AddTextControl, IconName(slot), CountName(slot), "",
-                        ANCHOR_BR, { x = ICON - 3, y = ICON - 3, z = 3 }, false, "Normal")
+                        ANCHOR_BR, { x = E.ICON - 3, y = E.ICON - 3, z = 3 }, false, "Normal")
                 end
             end
             MCF_Invoke(AddSpriteControl, "", IconName("result"), "MCF_GRID_TEX",
-                ANCHOR_TL, { x = ICON, y = ICON, z = 2 },
-                { x = X + 250, y = Y + 72, z = 2 }, false)
+                ANCHOR_TL, { x = E.ICON, y = E.ICON, z = 2 },
+                { x = E.X + (E.BenchResult.x + 4) * E.Unit, y = E.Y + (E.BenchResult.y + 4) * E.Unit, z = 2 }, false)
             MCF_Invoke(AddTextControl, IconName("result"), CountName("result"), "",
-                ANCHOR_BR, { x = ICON - 3, y = ICON - 3, z = 3 }, false, "Normal")
+                ANCHOR_BR, { x = E.ICON - 3, y = E.ICON - 3, z = 3 }, false, "Normal")
             MCF_Invoke(AddTextButtonControl, "", CRAFT_BTN, LangPick("合成", "Craft"), ANCHOR_TL,
-                { x = LX + 8, y = LY + 240, z = 1 }, false, "Normal")
-            SetSize("", CRAFT_BTN, 120, 28)
+                { x = E.LX + 8, y = E.LY + 120 * E.Unit, z = 1 }, false, "Normal")
+            SetSize("", CRAFT_BTN, math.min(120, E.LW - 16), 14 * E.Unit)
             SetColour("", CRAFT_BTN, COL_OK)
             MCF_Invoke(AddTextControl, StatusParent(), STATUS, "", ANCHOR_TL,
-                { x = 8, y = 274, z = 2 }, false, "Fine")
+                { x = 8, y = 137 * E.Unit, z = 2 }, false, "Fine")
             SetColour(StatusParent(), STATUS, COL_TEXT)
             MCF_Invoke(AddTextButtonControl, "", PREV, LangPick("上一页", "Prev"), ANCHOR_TL,
-                { x = LX + 8, y = LY + 302, z = 1 }, false, "Normal")
-            SetSize("", PREV, 82, 24)
+                { x = E.LX + 8, y = E.LY + 151 * E.Unit, z = 1 }, false, "Normal")
+            SetSize("", PREV, math.min(82, (E.LW - 24) / 3), 12 * E.Unit)
             MCF_Invoke(AddTextButtonControl, "", NEXT, LangPick("下一页", "Next"), ANCHOR_TL,
-                { x = LX + 96, y = LY + 302, z = 1 }, false, "Normal")
-            SetSize("", NEXT, 82, 24)
+                { x = E.LX + 12 + math.min(82, (E.LW - 24) / 3), y = E.LY + 151 * E.Unit, z = 1 }, false, "Normal")
+            SetSize("", NEXT, math.min(82, (E.LW - 24) / 3), 12 * E.Unit)
             MCF_Invoke(AddTextControl, "", PAGE_INFO, "", ANCHOR_TL,
-                { x = LX + 188, y = LY + 307, z = 1 }, false, "Fine")
+                { x = E.LX + 16 + 2 * math.min(82, (E.LW - 24) / 3), y = E.LY + 153 * E.Unit, z = 1 }, false, "Fine")
             SetColour("", PAGE_INFO, COL_NO)
         end
         return true

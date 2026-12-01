@@ -1,29 +1,4 @@
--- scripts/explosion.lua —— 爆炸系统
--- 火焰弹 / TNT 共用一套爆炸：范围伤害（按距离衰减）+ 360° 径向击退
--- （方向 = 爆心 → 玩家身体中心，"x:y" 向量走 SendHit 管线）+ 按爆炸等级破坏方块。
--- 是否破坏方块、爆炸等级、半径全部可配（config/explosion.lua）。
--- ★ 执行模型（与射弹同一条确定性链）：
--- · 射弹命中 / 引信到点时，每个客户端在自己的模拟里走到同一点、各自调用
--- Explode —— 视觉与音效本地播；
--- · **破坏方块改走一条共同事件**（与玩家挖掘/放置完全同一条通道）：
--- 权威端（爆炸主人的客户端）只发一条 MCF_ExplosionDestruct（载荷带爆心格子），
--- 全端在同一帧、对同一份权威方块表跑同一段扫描（E.OnDestructShared），
--- 删除结果与 data.mcfBlockEdits 各端完全一致。
--- ★ 旧实现只让权威端删方块，再**逐格**广播 MCF_BlockSet 给其余端：每条消息
--- 没有 ACK、没有发送端重试、没有对账，丢一条就在那台客户端永久留下一块幽灵
--- 方块（表现 = "别人能穿过去，我这里还显示 / 还挡着"）。而且权威端自己的
--- data 记录还要等事件回环才补上（一个中继往返的窗口）。逐格广播已整体移除；
--- 玩家伤害仍然只在权威端结算，走 V.SendHit（接收端权威结算）；
--- 掉落物只在权威端生成，走 MCFItems.SpawnBroadcast（本机生成 + 广播同一个 key，
--- 其余端按 key 幂等生成，见 RemoveExploded 的说明）；
--- · 连锁 TNT：爆炸半径里遇到的 tnt 方块被 Prime（静默移除本体 + 闪烁特效
--- + 短引信后再爆）。Prime 从同一条共同事件里发起，所以各端的连锁集合、
--- 引信时长、本体移除与 data 记录完全一致。
--- ★ 引爆已放置 TNT 的三个入口（都落在全端共同的确定性路径上，无需额外广播）：
--- · 放置即燃：actions_sync.ApplyBlockAction 的放置分支（共同事件，各端同帧）
--- · 打火石点燃：flint_and_steel 的 item.use 右键绑定（2026-11 从左键挖改右键；
---   旧的 ApplyBlockAction 破坏分支改判已删）
--- · 扔出（饥饿游戏）：scripts/throwables.lua 的 item.use + 射弹引信
+-- 爆炸表现就地播放。所属端发送请求，共同事件按维度结算方块和箱子。
 Grid = Grid or {}
 Grid.Explosion = Grid.Explosion or {}
 local E = Grid.Explosion
@@ -122,7 +97,7 @@ local function OwnerClient(pid)
 end
 function E.IsAuthorityFor(ownerPid)
     local ownerClient = OwnerClient(ownerPid)
-    if ownerClient < 0 then return true end  -- 无主爆炸（调试）：谁算都行
+    if ownerClient < 0 then return LocalClientIndex() == 0 end
     return ownerClient == LocalClientIndex()
 end
 -- 坐标工具
@@ -221,14 +196,7 @@ local function ThrowableSound(item, event, x, y)
     if type(S) ~= "table" or type(S.Throwable) ~= "function" then return end
     MCF_Invoke(S.Throwable, item, event, x, y)
 end
--- 方块破坏（权威端）
--- 每格掉落概率骰（项目规则：不允许用哈希函数获取随机数，随机值必须来自 API 文档内的随机函数）：
--- ★ 只有权威端的判定会真正生效 —— 掉落物由权威端经 MCFItems.SpawnBroadcast
---   本机生成 + 广播（其余端按 key 幂等生成），非权威端掷不掷都改变不了结果。
---   所以只在权威端掷，用引擎**本地**随机 GetRandomFloatLocal（非确定性、
---   不进共享确定性流），全端不会因此多抽或少抽共享随机，也不会分叉。
---   "摘掉内置掉落"改按 CanOwnDrop() 确定性判定（能力检查与哪端执行无关），
---   全端同结论 —— 不再依赖每格随机值跨端一致。
+-- 普通物品的单端提议使用本机概率，生成参数随事件发送。
 local function ExplosionDropRoll(dropChance)
     local chance = tonumber(dropChance) or 0
     if chance <= 0 then return false end
@@ -239,42 +207,6 @@ local function ExplosionDropRoll(dropChance)
     if v > 1 then v = 1 end
     return v < chance
 end
--- 爆炸掉落：本机生成 + 广播（任何端都能代发）
--- ★ 为什么不用 Blocks.Remove 内置的掉落队列（这就是"客户端炸的方块全端都不
--- 掉、只有主机端炸才出掉落物"的根因）：
--- · 内置队列对**非玩家来源**标了 authorityOnly = true
--- （blocks/map.lua 的 Grid.ItemsBridge.Queue 调用：source ~= "player"）；
--- · 物品模块的批量接口只让**房主**代发这种请求
--- （modules/items/script/02_simulation.lua 的 authority 门，
--- IsAuthority() = 本机客户端号 == 0），非房主端直接静默跳过；
--- · 而爆炸破坏的"权威端"是**爆炸主人的客户端**（E.IsAuthorityFor），
--- 不一定就是房主 —— 于是客户端点燃的 TNT 炸掉的方块：本机把掉落请求
--- 排进队列后被 authority 门丢掉，房主那边又根本没收到请求，
--- 结果全端一颗都不掉。房主（或爆炸主人正好是房主时）自己炸才会出。
--- ★ 改走与"箱子内容物"完全同一条路（DropChestContents / blocks/chest_break）：
--- MCFItems.SpawnBroadcast = 本机生成 + 广播同一个 key，
--- SendScriptEvent 由房主转发给所有实例，所以**任何端都能代发**，
--- 其余端按 key 幂等生成；key 里带世界号 + 格子，重放 / 二次爆炸不刷物品。
--- 广播走物品模块自己的发件箱（MCFItems.Update 里排空），
--- 不受"跨模组调用帧里 SendScriptEvent 被引擎丢弃"的影响。
--- 去重 key：世界号 + 格子 + 本机自增序号。
--- 序号是必要的：同一格"炸掉 → 又被放一块 → 再炸掉"如果 key 相同，
--- 各端的 byKey 会把第二颗当成重复而整颗丢掉（第一颗还躺在地上时就会撞）。
--- 只有权威端会生成 key（其余端直接用广播里带来的同一个），
--- 所以本机计数器就够，不必是全端共享的序号。
-local boomSeq = 0
-local function ExplosionDropKey(col, row)
-    local serial = 0
-    if type(Grid) == "table" and type(Grid.Api) == "table"
-        and type(Grid.Api.WorldSerial) == "function" then
-        local okS, v = MCF_Invoke(Grid.Api.WorldSerial)
-        if okS then serial = math.floor(tonumber(v) or 0) end
-    end
-    boomSeq = boomSeq + 1
-    return string.format("boom:%d:%d:%d:%d",
-        math.floor(tonumber(col) or 0), math.floor(tonumber(row) or 0), serial, boomSeq)
-end
--- 本机能不能自己把掉落发出去（能 → 摘掉内置掉落，避免两份）。
 local function CanOwnDrop()
     if type(MCFItems) ~= "table" or type(MCFItems.SpawnBroadcast) ~= "function" then
         return false
@@ -287,7 +219,7 @@ local function CanOwnDrop()
     end
     return true
 end
-local function SpawnExplosionDrop(col, row, def)
+local function SpawnExplosionDrop(col, row, def, eventKey)
     if not CanOwnDrop() then return false end
     local drop = Blocks.drops[def.name]
     if type(drop) ~= "table" or type(drop.item) ~= "string" or drop.item == "" then
@@ -312,9 +244,10 @@ local function SpawnExplosionDrop(col, row, def)
         if okW then x, y = tonumber(wx), tonumber(wy) end
     end
     if x == nil or y == nil then return false end
-    local key = ExplosionDropKey(col, row)
-    local okS = MCF_Invoke(MCFItems.SpawnBroadcast, drop.item, count, x, y, key)
-    if okS ~= true then return false end
+    local key = eventKey .. "_" .. tostring(col) .. "_" .. tostring(row)
+    local okS, queued = MCF_Invoke(MCFItems.SpawnBroadcast, drop.item, count, x, y, key,
+        nil, nil, nil, nil, Blocks.viewDim or 0)
+    if not okS or queued ~= true then return false end
     KBLog(string.format("DROP cell=%d,%d item=%s x%d key=%s",
         col, row, tostring(drop.item), count, key))
     return true
@@ -347,18 +280,9 @@ local function BedwarsProtected(def)
     local cat = tostring(def.category)
     return cat == "rock" or cat == "ore"
 end
--- 按概率决定这格炸掉后掉不掉物品（drop = 这一格掉不掉，骰子见 ExplosionDropRoll）。
--- ★ 能自己代发时（CanOwnDrop）**永远先摘掉内置掉落**，再由本函数发一份广播 ——
--- 内置那份是 authorityOnly，非房主端会被静默丢掉（见上面的说明）。
--- ★ 本函数现在在**全端**执行（共同事件里的一次扫描），所以"要不要摘掉内置掉落"
--- 必须全端同结论：判据只有 CanOwnDrop() 这个能力检查（与"哪一端在执行"无关，
--- 天然一致）+ 非权威端恒按"掉"处理（它掷不掷都改变不了结果，掉落物以
--- 权威端广播的那份为准）—— 不再用每格随机值做跨端一致的判定。
--- ★ 掉落物只在权威端生成（isAuthority）：SpawnBroadcast 是本机生成 + 广播
--- 同一个 key，其余端按 key 幂等生成；非权威端如果也发，会各用各的本机序号
--- 生成不同的 key，变成一颗方块掉好几份。
+-- 普通物品经发件箱生成；内置路径按共同骰点保留或抑制掉落。
 local fallbackWarned = false
-local function RemoveExploded(col, row, drop, isAuthority)
+local function RemoveExploded(col, row, drop, isAuthority, eventKey)
     local def = Blocks.byId[Blocks.At(col, row)]
     if def == nil then return false end
     local own = (drop == true) and CanOwnDrop()
@@ -383,25 +307,16 @@ local function RemoveExploded(col, row, drop, isAuthority)
 -- · 内置掉落队列也会走共同生成分支，各端确定性生成同一颗。
     local ok = Blocks.Remove(col, row, false, "explosion")
     if saved ~= nil then Blocks.drops[def.name] = saved end
-    if ok and own and isAuthority then SpawnExplosionDrop(col, row, def) end
+    if ok and own and isAuthority then SpawnExplosionDrop(col, row, def, eventKey) end
     return ok == true
 end
--- 爆炸拆掉箱子：把箱子里的东西吐到世界上。
--- ★ 需求：箱子被 TNT / 火焰弹炸掉后必须掉落其中的物品。
--- 而 _MCF_world 侧取坐标（B.WorldFromCell）和生成掉落物（B.DropItem）
--- 都是"回调 _MCF"的跨模组 CallScript；爆炸钩子本身又是 _MCF 调过去的，
--- 二层嵌套调用拿不到返回值 → wx = nil → 每格被清空但一颗掉落物都没有，
--- 随后 ValidateChests 还会把残留数据静默删掉。
--- ★ 现在改走 Grid.ChestBreak.Drop：_MCF_world 只返回内容物字符串，
--- 坐标换算 + 掉落物生成都回到 _MCF 自己的脚本上下文里做（非嵌套）。
--- 详见 scripts/blocks/chest_break.lua 的文件头说明。
+-- 普通箱子的槽位在共同事件里一次取清。
 local function DropChestContents(col, row, seed)
     if type(Grid) ~= "table" or type(Grid.ChestBreak) ~= "table"
         or type(Grid.ChestBreak.Drop) ~= "function" then
         return 0
     end
-    -- 爆炸路径只有权威端调本函数：传 localRoll=true，箱子掉落扇形走**本地**随机
-    local ok, dropped = MCF_Invoke(Grid.ChestBreak.Drop, col, row, seed, true)
+    local ok, dropped = MCF_Invoke(Grid.ChestBreak.Drop, col, row, seed, false)
     if not ok then return 0 end
     return tonumber(dropped) or 0
 end
@@ -546,7 +461,7 @@ end
 -- allowChain：是否在这一遍里 Prime 连锁 TNT。权威端的本机快路径传 false，
 -- 让连锁引信只在共同事件里起算（各端起点同一帧）。
 -- 返回：本遍实际删掉的格数
-local function ApplyDestruct(col, row, power, radius, kind, ownerPid, isAuthority, allowChain)
+local function ApplyDestruct(col, row, power, radius, kind, ownerPid, isAuthority, allowChain, eventKey)
     if col == nil or row == nil then return 0 end
 -- ★ 风弹永不破坏方块(原版口径,config 里 BreaksBlocks = false 的硬兜底):
 -- 即使上游配置漂移把破坏扫描放了进来,wind_charge 也直接跳过。
@@ -560,6 +475,7 @@ local function ApplyDestruct(col, row, power, radius, kind, ownerPid, isAuthorit
     local threshold = power * cfg.BreakThresholdPerPower
     local r2 = radius * radius
     local protectBeds = (E.CurrentMode() == "bedwars")
+    local useBroadcast = CanOwnDrop()
     local destroyed = 0
     local chain = {}
     for dc = -rInt, rInt do
@@ -575,15 +491,14 @@ local function ApplyDestruct(col, row, power, radius, kind, ownerPid, isAuthorit
                             and def.explosionProof ~= true
                             and (tonumber(def.resistance) or 0) < threshold
                             and not (protectBeds and BedwarsProtected(def)) then
--- 箱子取件（mcf_functions_take_chest）会把 data.mcfChests 里的内容清空并返回，
--- 所以各端都调等于重复取件 —— 只在权威端调（isAuthority 由事件里的 ownerPid 推出，
--- 全端判定一致），_MCF 侧再用 MCFItems.SpawnBroadcast 生成掉落物（key 幂等）。
-                                if isAuthority and type(def.name) == "string" and def.name == "chest" then
-                                    DropChestContents(c, r, string.format("boom_%d_%d", c, r))
-                                end
                                 local doDrop = true
-                                if isAuthority then doDrop = ExplosionDropRoll(cfg.DropChance) end
-                                if RemoveExploded(c, r, doDrop, isAuthority) then
+                                if useBroadcast then
+                                    if isAuthority then doDrop = ExplosionDropRoll(cfg.DropChance) end
+                                elseif cfg.DropChance < 1 then
+                                    doDrop = cfg.DropChance > 0 and MCFRandPool.Take() < cfg.DropChance
+                                end
+                                if RemoveExploded(c, r, doDrop, isAuthority, eventKey) then
+                                    if def.name == "chest" then DropChestContents(c, r, eventKey) end
                                     destroyed = destroyed + 1
                                 end
                         end
@@ -605,86 +520,47 @@ local function ApplyDestruct(col, row, power, radius, kind, ownerPid, isAuthorit
     end
     return destroyed
 end
--- 权威端"当场结算"快路径（保持"炸完方块当场没了"的手感）。
--- ★ 为什么不把这一步也交给共同事件：共同事件要经房主中继，世界改动会晚一个往返
--- 才落地 —— 对扔弹的人来说"炸了但方块还在、自己还被挡着"是明显回退。
--- 所以权威端本机立刻删（与旧实现一致），共同事件负责让**其余端**在同一帧、
--- 用同一个爆心格子做同一件事。事件回环到权威端时那些格已经空了，第二遍扫描
--- 什么也不做（不掉落、不再 Prime），天然幂等。
--- ★ allowChain=false：连锁 TNT 一律只在共同事件里 Prime。本机提前 Prime 会让
--- 各端的连锁引信起点差一个中继往返，连锁链条因此错开（引信是共享随机序列）。
--- 盲视 + 共同上下文 + pcall：与 ApplyDestruct 的其他调用点同一套约定。
+-- 旧入口只提交请求，实际删除数量要到共同事件才确定。
 function E.ApplyDestructLocal(col, row, kind, ownerPid, power, radius)
-    local prevBlind = Blocks.SetPredictBlind(true)
-    if type(Grid.Actions) ~= "table" then Grid.Actions = {} end
-    local prevShared = Grid.Actions.shared
-    Grid.Actions.shared = true
-    local okD, resD = pcall(ApplyDestruct, col, row, power, radius, kind, ownerPid, true, false)
-    Grid.Actions.shared = prevShared
-    Blocks.SetPredictBlind(prevBlind)
-    if not okD then
-        KBLog("DESTRUCT FAIL local: " .. tostring(resD))
-        error(resD)
-    end
-    KBLog(string.format("DESTRUCT LOCAL cell=%s,%s cells=%s",
-        tostring(col), tostring(row), tostring(resD)))
-    return resD
-end
--- 爆炸破坏事件的载荷上限（SendScriptEvent 参数 128 字节硬限制，留出 %q 转义余量）
-local DESTRUCT_MAX_BYTES = 120
--- 本机爆炸事件序号：只用于日志与去重键，不进 data（各端各自的计数器，互不影响）
-local boomSerial = 0
--- 同一帧同一格的重复排队防护：格子键 -> 物理帧（同一颗 TNT 被两条路径同时引爆时只发一条）
-local boomSentAt = {}
--- 已应用过的事件去重环（只本机）：键数组 + 平行帧数组，帧单调 → 从头剪枝
-local boomDoneKeys = {}
-local boomDoneFrames = {}
--- 当前共同物理帧（data.mcfFrame 由框架每帧写入；拿不到按 0）
-local function BoomFrame()
-    if type(data) == "table" then return math.floor(tonumber(data.mcfFrame) or 0) end
+    if E.IsAuthorityFor(ownerPid) then E.QueueDestruct(col, row, ownerPid, kind) end
     return 0
 end
--- 事件去重键：操作者编号 + 序号（权威端各自的序号空间互不干扰）
-local function BoomKey(ownerPid, serial)
-    return tostring(math.floor(tonumber(ownerPid) or 0)) .. ":"
-        .. tostring(math.floor(tonumber(serial) or 0))
+local DESTRUCT_MAX_BYTES = 120
+local BOOM_WINDOW = 256
+local ledger, sentCells, sentFrame, serials
+function E.Bind()
+    data.mcfExplosionLedger = data.mcfExplosionLedger or {}
+    ledger, sentCells, sentFrame, serials = data.mcfExplosionLedger, {}, nil, {}
 end
--- 去重环查询：命中 = 这条事件已经应用过（引擎重发 / 自收回环），直接忽略。
--- 掉落与箱子取件都不是幂等的，所以去重不能只靠"扫描不到可破坏方块"。
-local function BoomSeen(key, frame)
-    local i = 1
-    while i <= #boomDoneFrames and frame - boomDoneFrames[i] > 250 do i = i + 1 end
-    if i > 1 then
-        local keys, frames = {}, {}
-        local j
-        for j = i, #boomDoneFrames do
-            keys[#keys + 1] = boomDoneKeys[j]
-            frames[#frames + 1] = boomDoneFrames[j]
-        end
-        boomDoneKeys, boomDoneFrames = keys, frames
+local function BoomFrame()
+    return math.floor(tonumber(data.mcfFrame) or 0)
+end
+local function MarkBoom(pid, serial)
+    if not ledger or ledger ~= data.mcfExplosionLedger then return false end
+    local id = tostring(pid)
+    local row = ledger[id]
+    if not row then
+        row = { last = 0, recent = {} }
+        ledger[id] = row
     end
-    local j
-    for j = 1, #boomDoneKeys do
-        if boomDoneKeys[j] == key then return true end
-    end
-    return false
+    local slot = 1 + serial % BOOM_WINDOW
+    if serial <= row.last - BOOM_WINDOW or row.recent[slot] == serial then return false end
+    row.last = math.max(row.last, serial)
+    row.recent[slot] = serial
+    return true
 end
--- 登记一条已应用的事件（去重窗口 250 帧 = 10 秒，足够覆盖引擎重发与回环）
-local function BoomRemember(key, frame)
-    boomDoneKeys[#boomDoneKeys + 1] = key
-    boomDoneFrames[#boomDoneFrames + 1] = frame
-end
--- 权威端：一次爆炸只发**一条**共同事件。
--- payload = "serial|ownerPid|col|row|kind"，kind = "tnt" / "fire_charge"
--- 走框架发件箱（Grid.Api.SendEventLater）：SendScriptEvent 在别的模组
--- CallScript 进来的帧里会被引擎静默丢弃，发件箱由框架自己的物理帧排空 ——
--- 与玩家挖掘 / 放置完全同一条路。
+-- 每个发起者从已恢复的序号继续。短窗口允许同一发起者的不同请求乱序到达。
 function E.QueueDestruct(col, row, ownerPid, kind)
     if type(SendScriptEvent) ~= "function" then return false end
+    if not ledger or ledger ~= data.mcfExplosionLedger then return false end
     local frame = BoomFrame()
-    local cellKey = tostring(math.floor(col)) .. ":" .. tostring(math.floor(row))
-    if boomSentAt[cellKey] == frame then return false end
-    boomSerial = boomSerial + 1
+    if frame ~= sentFrame then sentCells, sentFrame = {}, frame end
+    local owner = tostring(math.floor(tonumber(ownerPid) or 0))
+    local cellKey = owner .. ":" .. tostring(Blocks.viewDim or 0) .. ":" .. tostring(col) .. ":" .. tostring(row)
+    if sentCells[cellKey] then return false end
+    local prior = ledger[owner]
+    local boomSerial = math.max(serials[owner] or 0, prior and prior.last or 0) + 1
+    if boomSerial > 16000000 then return false end
     local payload = tostring(boomSerial) .. "|"
         .. tostring(math.floor(tonumber(ownerPid) or 0)) .. "|"
         .. tostring(Blocks.viewDim or 0) .. "|"
@@ -694,16 +570,11 @@ function E.QueueDestruct(col, row, ownerPid, kind)
         KBLog("DESTRUCT FAIL payload too long len=" .. tostring(#payload))
         return false
     end
-    boomSentAt[cellKey] = frame
-    Grid.Api.SendEventLater("MCF_ExplosionDestruct", payload, MCF_Target("_mcf"))
-    KBLog(string.format("DESTRUCT SEND serial=%d cell=%d,%d kind=%s",
-        boomSerial, math.floor(col), math.floor(row), tostring(kind)))
+    if not Grid.Api.SendEventLater("MCF_ExplosionDestruct", payload, MCF_Target("_mcf")) then return false end
+    sentCells[cellKey], serials[owner] = true, boomSerial
     return true
 end
--- 共同事件入口（根 script.lua 的 MCF_ExplosionDestruct 转进来）：
--- params = "serial|ownerPid|dim|col|row|kind"
--- 全端同帧执行：盲视读权威方块表 + 共同上下文写 data.mcfBlockEdits，
--- 掉落 / 箱子取件仍只在权威端。
+-- 共同事件按载荷维度删除方块、散出箱内物品；普通爆炸掉落由所属端提出。
 function E.OnDestructShared(params)
     if type(params) ~= "string" then return false end
     local serialS, pidS, dimS, colS, rowS, kindS = params:match(
@@ -719,28 +590,16 @@ function E.OnDestructShared(params)
     local col = tonumber(colS)
     local row = tonumber(rowS)
     local dim = math.floor(tonumber(dimS) or 0)
-    if serial == nil or ownerPid == nil or col == nil or row == nil then return false end
-    col, row = math.floor(col), math.floor(row)
+    if not serial or serial % 1 ~= 0 or serial < 1 or serial > 16000000
+        or not ownerPid or ownerPid % 1 ~= 0 or ownerPid < 0 or ownerPid > 1600000
+        or not tonumber(dimS) or dim ~= tonumber(dimS) or dim < 0 or dim > (Dim and Dim.INDEX_MAX or 16)
+        or not col or not row or col % 1 ~= 0 or row % 1 ~= 0
+        or (kindS ~= "tnt" and kindS ~= "fire_charge" and kindS ~= "wind_charge") then return false end
     local cfg = E.Cfg()
     if cfg.Enabled ~= true then return false end
--- ★ 风弹的共同破坏事件直接吞掉(风弹永不破坏方块,原版口径)。
--- 之前这里把未知弹种归一成 "tnt",配置漂移时风弹会按 TNT 的 power=4 炸方块
--- (实测日志:DESTRUCT APPLY kind=tnt cells=10)。现在按弹种硬兜底。
-    if kindS == "wind_charge" then
-        local frame0 = BoomFrame()
-        local key0 = BoomKey(ownerPid, serial)
-        if BoomSeen(key0, frame0) ~= true then BoomRemember(key0, frame0) end
-        KBLog("DESTRUCT skip wind_charge " .. key0)
-        return true
-    end
-    local kind = (kindS == "fire_charge") and "fire_charge" or "tnt"
-    local frame = BoomFrame()
-    local key = BoomKey(ownerPid, serial)
-    if BoomSeen(key, frame) then
-        KBLog("DESTRUCT skip duplicate " .. key)
-        return true
-    end
-    BoomRemember(key, frame)
+    if not MarkBoom(ownerPid, serial) or kindS == "wind_charge" then return true end
+    local kind = kindS
+    local key = table.concat({ "boom", Grid.Api.WorldSerial(), dim, ownerPid, serial }, "_")
     local params2 = cfg[kind == "fire_charge" and "FireCharge" or "TNT"]
     if type(params2) ~= "table" then params2 = {} end
     local power = Num(params2.Power, kind == "tnt" and 4 or 1, 0.5, 16)
@@ -756,7 +615,7 @@ function E.OnDestructShared(params)
 -- 破坏必须发生在载荷声明的那个维度里：读本机维度会让各端在不同方块表上算，必然分叉
     local okD, resD = pcall(function()
         return Blocks.WithViewDim(dim, function()
-            return ApplyDestruct(col, row, power, radius, kind, ownerPid, isAuthority, true)
+            return ApplyDestruct(col, row, power, radius, kind, ownerPid, isAuthority, true, key)
         end)
     end)
     Grid.Actions.shared = prevShared
@@ -898,12 +757,7 @@ function E.Explode(opts)
     -- 1) 表现：每个客户端本地播（特效文件按爆炸等级换尺寸）
     SpawnFx(SID.Join(FX_BY_KIND[kind] or FX_BY_KIND.tnt), x, y)
     PlaySound(x, y, kind)
-    -- 2) 世界结算（方块破坏）：
-    -- · 权威端本机当场删一遍（保持"炸完当场没"的手感，见 ApplyDestructLocal）；
-    -- · 权威端同时发出**一条**共同事件，其余端在同一帧、用同一个爆心格子做同一件事
-    -- （见 ApplyDestruct / OnDestructShared）。旧实现是逐格广播 MCF_BlockSet ——
-    -- 那条通道没有 ACK、没有发送端重试、没有对账，丢一条就是一块永久幽灵方块。
-    -- · 连锁 TNT 只在共同事件里 Prime（各端引信起点同一帧）。
+    -- 世界写入统一经共同事件，音效与闪光可立即播放。
     local cell = CellSize()
     local cc, cr = CellOf(x, y)
     local isAuthority = E.IsAuthorityFor(opts.ownerPid)
@@ -918,14 +772,8 @@ function E.Explode(opts)
     if protectBeds then
         maxDamage = math.min(maxDamage, cfg.BedwarsMaxDamage)
     end
-    if breaksBlocks and kind ~= "wind_charge" and cc ~= nil and InRange(cc, cr) then
-        if isAuthority then
--- 先发事件、再本机结算：万一本机这一遍抛错（方块表异常 / 注册器钩子报错），
--- 事件已经出去了，回环到本机时会把这一遍没做完的删除补上，世界仍然收敛。
--- 反过来（先结算后发）一旦结算抛错，事件根本发不出去，其余端就永远收不到。
-            E.QueueDestruct(cc, cr, opts.ownerPid, kind)
-            E.ApplyDestructLocal(cc, cr, kind, opts.ownerPid, power, radius)
-        end
+    if breaksBlocks and kind ~= "wind_charge" and cc ~= nil and InRange(cc, cr) and isAuthority then
+        E.QueueDestruct(cc, cr, opts.ownerPid, kind)
     end
     -- 3) 玩家伤害 + 击退（原版口径：爆心全额，向边缘衰减；不分敌我；权威端结算）
 -- ★ 名册必须走 MCFPlayers.Roster()：共享记录（data.mcfPlayers.byId）上没有

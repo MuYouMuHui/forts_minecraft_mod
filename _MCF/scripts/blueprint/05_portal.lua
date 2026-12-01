@@ -268,21 +268,11 @@ function Blueprint.ApplyUse(pid, seq, recordKey, target, landing)
     local rec = type(store) == "table" and type(store.byId) == "table"
         and store.byId[playerKey] or nil
     if type(rec) ~= "table" then return false, "no_player" end
-    local byDim = rec.posByDim
-    if type(byDim) ~= "table" then
-        byDim = {}
-        rec.posByDim = byDim
-    end
-    byDim[tostring(target)] = { x = landing.x, y = landing.y }
-    local useSeq = data.mcfPortalUseSeq
-    if type(useSeq) ~= "table" then
-        useSeq = {}
-        data.mcfPortalUseSeq = useSeq
-    end
-    useSeq[playerKey] = seq
-    if type(Dim) ~= "table" or Dim.Switch == nil then return false, "no_switch" end
-    local applied = Dim.Switch.Apply(pid, seq, target)
-    if applied ~= true then return false, "switch_failed" end
+    if type(Dim) ~= "table" or not Dim.Switch then return false, "no_switch" end
+    if type(landing.x) ~= "number" or type(landing.y) ~= "number" then return false, "no_landing" end
+    if not Dim.Switch.Apply(pid, seq, target, landing) then return false, "switch_failed" end
+    data.mcfPortalUseSeq = data.mcfPortalUseSeq or {}
+    data.mcfPortalUseSeq[playerKey] = seq
     Log(string.format("portal use pid=%d %s -> dim=%d landing=%d,%d",
         math.floor(tonumber(pid) or 0), tostring(recordKey), target,
         math.floor(tonumber(landing.col) or 0), math.floor(tonumber(landing.row) or 0)))
@@ -318,7 +308,7 @@ function Blueprint.PortalUse(pid, seq, recordKey)
     end
     local playerKey = tostring(pid)
     local previous = tonumber(useSeq[playerKey])
-    if previous ~= nil and seq <= previous then return Reject("stale") end
+    if (previous and seq <= previous) or Dim.Switch.IsStale(pid, seq) then return Reject("stale") end
 -- 其他维度被禁用：不建门也不传送
     if Dim ~= nil and Dim.Policy ~= nil and type(Dim.Policy.Blocked) == "function"
         and Dim.Policy.Blocked(target) then
@@ -372,6 +362,7 @@ function Blueprint.PortalFinish(target, pending)
     if pid <= 0 or seq <= 0 or type(recordKey) ~= "string" or dim <= 0 then
         return false
     end
+    if Dim and Dim.Switch and Dim.Switch.IsStale(pid, seq) then return false end
 -- 规则在初始化期间变过（切到饥饿 / 起床战争）：不传送
     if Dim ~= nil and Dim.Policy ~= nil and type(Dim.Policy.Blocked) == "function"
         and Dim.Policy.Blocked(dim) then

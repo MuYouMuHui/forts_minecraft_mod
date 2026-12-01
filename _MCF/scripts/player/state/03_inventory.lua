@@ -56,13 +56,14 @@ function __MCF_SCOPE.P.WornSlot(actorOrId, slot)
     if type(item) ~= "string" or item == "" then return nil end
     return item
 end
--- 穿上 / 脱下（item = nil 或 "" 表示脱下）；返回 true = 成功
--- dur 可选：穿上时把当前耐久一起带上（从背包槽搬过来）；不传 = 满耐久。
--- ench 可选：穿上时把附魔一起带上（数字等级表或包串）；同物品且没带 = 沿用旧词条，
--- 换了一件护具 / 脱下 = 清掉（附魔跟着这件装备走，不能留在槽位上）。
--- 脱下时 wornDur / wornEnch 的值由调用方读走（UnequipArmor 要把它们写回背包槽）。
+-- 穿戴和事务提交共用物品注册的部位，空物品用于脱下。
+function __MCF_SCOPE.P.CanWearInSlot(item, slot)
+    if item == nil or item == "" then return true end
+    local def = __MCF_SCOPE.P.ArmorOf(item)
+    return def ~= nil and def.armor == slot
+end
 function __MCF_SCOPE.P.SetWorn(actorOrId, slot, item, dur, ench)
-    if __MCF_SCOPE.P.ARMOR_SLOT_INDEX[slot] == nil then return false end
+    if __MCF_SCOPE.P.ARMOR_SLOT_INDEX[slot] == nil or not __MCF_SCOPE.P.CanWearInSlot(item, slot) then return false end
     local rec = __MCF_SCOPE.P.Record(actorOrId)
     if rec == nil then
         local id = actorOrId

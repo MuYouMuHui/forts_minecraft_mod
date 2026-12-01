@@ -175,7 +175,8 @@ function N.Load()  -- 每次进入及重连都从 data 重建本地副本 保留
     N.SharedCall(P.Ensure)
     data.mcfInventoryTransactions = nil
     data.mcfPlayerStateSync = nil
-    N.txRx = {}
+    data.mcfInvFragments = data.mcfInvFragments or {}
+    N.txRx = data.mcfInvFragments
     N.localData = nil
     N.bootReason = N.bootReason or "first-frame"
     N.baselines = {}
