@@ -248,8 +248,9 @@ local function MoveFurnaceToInv(field, rightOrCount)
     end
     if want > have then want = have end
 -- 需求 2026-11-22：耐久带回背包（熔炉槽本无耐久概念，stack.dur 为 nil 时无效果）
+-- 需求 2026-12-01：词条一起带（万一炉子里就是附魔件，取出来不能洗白）
     local moved, added, dropped, unplaced = MoveContainerToBag(item, want,
-        StationNextTakeKey("furnace", item), stack.dur)
+        StationNextTakeKey("furnace", item), stack.dur, stack.ench)
     STLog("take field=" .. tostring(field) .. " item=" .. tostring(item) .. " want=" .. tostring(want)
         .. " added=" .. tostring(added) .. " dropped=" .. tostring(dropped) .. " moved=" .. tostring(moved))
     if moved <= 0 then
@@ -265,7 +266,7 @@ local function MoveFurnaceToInv(field, rightOrCount)
         local left = have - moved
 -- 需求 2026-11-23：残量回写带上原耐久（工具残量留在炉子里不回满）
         if left > 0 then
-            target[field] = { item = item, count = left, dur = stack.dur }
+            target[field] = { item = item, count = left, dur = stack.dur, ench = stack.ench }
         else
             target[field] = nil
         end

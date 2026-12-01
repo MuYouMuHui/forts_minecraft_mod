@@ -1,5 +1,19 @@
 -- inventory：与同组脚本共用显式局部依赖。
 local __MCF_SCOPE = MCFModules.player_records -- 本机模块上下文
+-- 附魔规范值（包串 / 数字等级表 -> 新的数字等级表）：复用 02_records 的实现，
+-- 拿不到时退回"表就浅拷一份"的兜底，保证搬运过程不会把源槽位的表引用带进新槽位。
+local function EnchValue(ench)
+    if type(__MCF_SCOPE.EnchValue) == "function" then return __MCF_SCOPE.EnchValue(ench) end
+    if type(ench) == "string" then
+        if ench == "" or type(MCF_ENCH) ~= "table" or type(MCF_ENCH.Unpack) ~= "function" then return nil end
+        return MCF_ENCH.Unpack(ench)
+    end
+    if type(ench) ~= "table" or next(ench) == nil then return nil end
+    if type(MCF_ENCH) == "table" and type(MCF_ENCH.Clone) == "function" then return MCF_ENCH.Clone(ench) end
+    local out = {}
+    for id, level in pairs(ench) do out[id] = level end
+    return next(out) ~= nil and out or nil
+end
 function __MCF_SCOPE.P.HotbarIndex(actorOrId)  -- 只是"这个人不在了也能记住"的本地缓存，最终以 data 为准。
     local rec = __MCF_SCOPE.P.RawRecord(actorOrId)
     if type(rec) == "table" then
@@ -44,8 +58,10 @@ function __MCF_SCOPE.P.WornSlot(actorOrId, slot)
 end
 -- 穿上 / 脱下（item = nil 或 "" 表示脱下）；返回 true = 成功
 -- dur 可选：穿上时把当前耐久一起带上（从背包槽搬过来）；不传 = 满耐久。
--- 脱下时 wornDur 的值由调用方读走（UnequipArmor 要把它写回背包槽）。
-function __MCF_SCOPE.P.SetWorn(actorOrId, slot, item, dur)
+-- ench 可选：穿上时把附魔一起带上（数字等级表或包串）；同物品且没带 = 沿用旧词条，
+-- 换了一件护具 / 脱下 = 清掉（附魔跟着这件装备走，不能留在槽位上）。
+-- 脱下时 wornDur / wornEnch 的值由调用方读走（UnequipArmor 要把它们写回背包槽）。
+function __MCF_SCOPE.P.SetWorn(actorOrId, slot, item, dur, ench)
     if __MCF_SCOPE.P.ARMOR_SLOT_INDEX[slot] == nil then return false end
     local rec = __MCF_SCOPE.P.Record(actorOrId)
     if rec == nil then
@@ -56,9 +72,13 @@ function __MCF_SCOPE.P.SetWorn(actorOrId, slot, item, dur)
     if rec == nil then return false end
     if type(rec.worn) ~= "table" then rec.worn = {} end
     if type(rec.wornDur) ~= "table" then rec.wornDur = {} end
+    if type(rec.wornEnch) ~= "table" then rec.wornEnch = {} end
+    local prevItem = rec.worn[slot]
+    local keepEnch = EnchValue(ench)
     if type(item) ~= "string" or item == "" then
         rec.worn[slot] = nil
         rec.wornDur[slot] = nil
+        rec.wornEnch[slot] = nil
     else
         rec.worn[slot] = item
         local maxDur = __MCF_SCOPE.P.MaxDurOf(item)
@@ -70,8 +90,27 @@ function __MCF_SCOPE.P.SetWorn(actorOrId, slot, item, dur)
         else
             rec.wornDur[slot] = nil
         end
+-- 附魔：显式携带优先；同一件护具且调用方没带时沿用旧值
+        if keepEnch ~= nil then
+            rec.wornEnch[slot] = keepEnch
+        elseif prevItem ~= item then
+            rec.wornEnch[slot] = nil
+        end
+        if rec.wornEnch[slot] ~= nil and next(rec.wornEnch[slot]) == nil then
+            rec.wornEnch[slot] = nil
+        end
     end
     return true
+end
+-- 读身上某件护具的附魔：返回数字等级表（活表引用）或 nil
+function __MCF_SCOPE.P.WornEnch(actorOrId, slot)
+    if __MCF_SCOPE.P.ARMOR_SLOT_INDEX[slot] == nil then return nil end
+    if __MCF_SCOPE.P.WornSlot(actorOrId, slot) == nil then return nil end
+    local rec = __MCF_SCOPE.P.Record(actorOrId)
+    if type(rec) ~= "table" or type(rec.wornEnch) ~= "table" then return nil end
+    local ench = rec.wornEnch[slot]
+    if type(ench) ~= "table" then return nil end
+    return ench
 end
 -- 读身上某件护具的耐久（惰性补满）：返回 剩余, 上限；没穿 / 无耐久定义返回 0, 0
 function __MCF_SCOPE.P.WornDur(actorOrId, slot)
@@ -118,21 +157,25 @@ local function OffhandFrameNow()
     end
     return math.floor(tonumber(type(data) == "table" and data.mcfFrame or nil) or 0)
 end
--- 副手槽（单格）：data.mcfPlayers.byId[key].offhand[1] = { item=, count= }
--- 只读快照：{ item=, count=, frame= }；空槽返回 item="" count=0 frame=0
+-- 副手槽（单格）：data.mcfPlayers.byId[key].offhand[1] = { item=, count=, dur=, ench= }
+-- 只读快照：{ item=, count=, frame=, dur=, ench= }；空槽返回 item="" count=0 frame=0
 function __MCF_SCOPE.P.Offhand(actorOrId)
     local rec = __MCF_SCOPE.P.RawRecord(actorOrId)
     if type(rec) ~= "table" then return { item = "", count = 0, frame = 0 } end
     local entry = type(rec.offhand) == "table" and rec.offhand[1] or nil
     local item, count = "", 0
+    local dur, ench = nil, nil
     if type(entry) == "table" and type(entry.item) == "string" and entry.item ~= "" then
         local have = math.floor(tonumber(entry.count) or 0)
         if have > 0 then
             item, count = entry.item, have
+            dur = tonumber(entry.dur)
+            if type(entry.ench) == "table" and next(entry.ench) ~= nil then ench = entry.ench end
         end
     end
     if item == "" then return { item = "", count = 0, frame = 0 } end
-    return { item = item, count = count, frame = math.floor(tonumber(rec.offhandFrame) or 0) }
+    return { item = item, count = count, frame = math.floor(tonumber(rec.offhandFrame) or 0),
+        dur = dur, ench = ench }
 end
 -- 副手槽变更帧：只读，空槽返回 0
 function __MCF_SCOPE.P.OffhandChangedFrame(actorOrId)
@@ -142,7 +185,9 @@ function __MCF_SCOPE.P.OffhandChangedFrame(actorOrId)
 end
 -- 写副手槽：空 item / 数量 <= 0 = 清槽；数量夹到物品堆叠上限
 -- 共享上下文写共同记录，本机写预测副本（和 P.SetSlot 同一套存储选择）
-function __MCF_SCOPE.P.SetOffhand(actorOrId, item, count)
+-- dur / ench 可选：副手也是"能拿工具"的槽位，拿起 / 放下必须把耐久与附魔一起搬，
+-- 否则副手来回放一下工具附魔就被清掉（同物品且没带 = 沿用旧值）。
+function __MCF_SCOPE.P.SetOffhand(actorOrId, item, count, dur, ench)
     local rec = __MCF_SCOPE.P.RawRecord(actorOrId)
     if rec == nil then
         local id = actorOrId
@@ -151,12 +196,35 @@ function __MCF_SCOPE.P.SetOffhand(actorOrId, item, count)
     end
     if type(rec) ~= "table" then return false end
     if type(rec.offhand) ~= "table" then rec.offhand = {} end
+    local prev = rec.offhand[1]
     count = math.floor(tonumber(count) or 0)
     if type(item) ~= "string" or item == "" or count <= 0 then
         rec.offhand[1] = nil
     else
         local maxStack = __MCF_SCOPE.P.MaxStackOf(item)
-        rec.offhand[1] = { item = item, count = math.min(maxStack, math.max(1, count)) }
+        local entry = { item = item, count = math.min(maxStack, math.max(1, count)) }
+-- 耐久：带着就落表，没带且同物品时沿用旧值（残量回写不洗满）
+        local maxDur = __MCF_SCOPE.P.MaxDurOf(item)
+        if maxDur > 0 then
+            local d = tonumber(dur)
+            if d == nil and type(prev) == "table" and prev.item == item then d = tonumber(prev.dur) end
+            if d == nil then
+                entry.dur = maxDur
+            else
+                d = math.floor(d)
+                if d < 1 then d = 1 end
+                if d > maxDur then d = maxDur end
+                entry.dur = d
+            end
+        end
+-- 附魔：显式携带优先；同物品且没带时沿用旧词条
+        local keep = EnchValue(ench)
+        if keep ~= nil then
+            entry.ench = keep
+        elseif ench == nil and type(prev) == "table" and prev.item == item and type(prev.ench) == "table" then
+            entry.ench = prev.ench
+        end
+        rec.offhand[1] = entry
     end
     rec.offhandFrame = OffhandFrameNow()
     return true
@@ -174,8 +242,14 @@ function __MCF_SCOPE.P.ConsumeItem(playerId, item, count, preferredSlot)
     if type(rec) ~= "table" then return 0 end
     local need = count
     local function Commit(holder, key, left)
+-- 残量就改在原条目上：耐久 / 附魔字段跟着那一份走（重建表会把词条洗掉）
         if left > 0 then
-            holder[key] = { item = item, count = left }
+            local keep = holder[key]
+            if type(keep) == "table" then
+                keep.item, keep.count = item, left
+            else
+                holder[key] = { item = item, count = left }
+            end
         else
             holder[key] = nil
         end
@@ -193,10 +267,9 @@ function __MCF_SCOPE.P.ConsumeItem(playerId, item, count, preferredSlot)
                 local take = math.min(need, have)
                 if take > 0 then
                     need = need - take
-                    -- 耐久一起搬：SetSlot 式的整格重写不丢 dur
+                    -- 耐久 / 附魔一起留：SetSlot 式的整格重写不能丢记录（残量就走原条目）
                     if have - take > 0 then
-                        rec.slots[want] = { item = item, count = have - take }
-                        if entry.dur ~= nil then rec.slots[want].dur = entry.dur end
+                        entry.count = have - take
                     else
                         rec.slots[want] = nil
                     end
@@ -305,7 +378,8 @@ end
 -- dur 可选 = 随格携带的耐久（损坏的工具放进工作台 3x3 再取回不回满）；
 -- nil 且原格同物品**且数量变少**（残量回写）时保留旧耐久；其余按满耐久
 -- （整格换入不带 dur = 新工具，不能继承同物品旧格的旧伤）。
-function __MCF_SCOPE.P.SetBenchSlot(actorOrId, index, item, count, dur)
+-- ench 可选 = 随格携带的附魔；同上，整格搬工具时必须显式带上，同物品残量回写沿用旧词条。
+function __MCF_SCOPE.P.SetBenchSlot(actorOrId, index, item, count, dur, ench)
     local slot = math.floor(tonumber(index) or 0)
     if slot < 1 or slot > __MCF_SCOPE.P.BENCH_SLOTS then return false end
     local rec = __MCF_SCOPE.P.Record(actorOrId)
@@ -341,6 +415,13 @@ function __MCF_SCOPE.P.SetBenchSlot(actorOrId, index, item, count, dur)
                 if d > maxDur then d = maxDur end
                 rec.benchSlots[slot].dur = d
             end
+        end
+-- 附魔：显式携带优先；同物品且没带时沿用旧词条（合成剩余物残量回写不清词条）
+        local keep = EnchValue(ench)
+        if keep ~= nil then
+            rec.benchSlots[slot].ench = keep
+        elseif ench == nil and type(prev) == "table" and prev.item == item and type(prev.ench) == "table" then
+            rec.benchSlots[slot].ench = prev.ench
         end
     end
     return true
@@ -378,7 +459,9 @@ function __MCF_SCOPE.P.CraftSlot(actorOrId, index)
 end
 -- 写一格合成格；写会顺手清理非法值
 -- dur 可选 = 随格携带的耐久（损坏的工具放进合成格再取回不回满）；nil = 按满算
-function __MCF_SCOPE.P.SetCraftSlot(actorOrId, index, item, count, dur)
+-- ench 可选 = 随格携带的附魔；整格搬附魔物品时必须显式带上，
+-- 同物品且没带（残量回写 / 同类合并）时沿用旧词条。
+function __MCF_SCOPE.P.SetCraftSlot(actorOrId, index, item, count, dur, ench)
     local slot = math.floor(tonumber(index) or 0)
     if slot < 1 or slot > __MCF_SCOPE.P.CRAFT_SLOTS then return false end
     local rec = __MCF_SCOPE.P.Record(actorOrId)
@@ -392,6 +475,7 @@ function __MCF_SCOPE.P.SetCraftSlot(actorOrId, index, item, count, dur)
     if type(item) ~= "string" or item == "" or (tonumber(count) or 0) <= 0 then
         rec.craftSlots[slot] = nil
     else
+        local prev = rec.craftSlots[slot]
         local maxStack = __MCF_SCOPE.P.MaxStackOf(item)
         rec.craftSlots[slot] = {
             item = item,
@@ -401,6 +485,11 @@ function __MCF_SCOPE.P.SetCraftSlot(actorOrId, index, item, count, dur)
         local maxDur = __MCF_SCOPE.P.MaxDurOf(item)
         if maxDur > 0 then
             local d = tonumber(dur)
+-- 只在"同物品残量回写"（数量变少）时沿用旧耐久；整格换入按满耐久
+            if d == nil and type(prev) == "table" and prev.item == item
+                and (tonumber(count) or 0) < (tonumber(prev.count) or 0) then
+                d = tonumber(prev.dur)
+            end
             if d == nil then
                 rec.craftSlots[slot].dur = maxDur
             else
@@ -409,6 +498,13 @@ function __MCF_SCOPE.P.SetCraftSlot(actorOrId, index, item, count, dur)
                 if d > maxDur then d = maxDur end
                 rec.craftSlots[slot].dur = d
             end
+        end
+-- 附魔：显式携带优先；同物品且没带时沿用旧词条
+        local keep = EnchValue(ench)
+        if keep ~= nil then
+            rec.craftSlots[slot].ench = keep
+        elseif ench == nil and type(prev) == "table" and prev.item == item and type(prev.ench) == "table" then
+            rec.craftSlots[slot].ench = prev.ench
         end
     end
     return true

@@ -330,7 +330,13 @@ local function BuyApply(rec, island, skuId, session)
         slots = Trade.Plan(rec, item, qty)
         if not slots then return false end
     end
-    if worn then rec.worn, rec.wornDur = worn, wornDur else rec.slots = slots; MCFNet.Aggregate(rec) end
+    if worn then
+-- 买的是一整套新护具：护具附魔并行表必须一起重置（旧套装的词条不能挂到新护具上）
+        rec.worn, rec.wornDur, rec.wornEnch = worn, wornDur, {}
+    else
+        rec.slots = slots
+        MCFNet.Aggregate(rec)
+    end
     d.mcfLevel[pid] = level - price
     if stockLimit then
         if not bucket then bucket = {}; d.mcfBWShopStock[islandKey] = bucket end

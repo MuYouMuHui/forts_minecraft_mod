@@ -375,25 +375,28 @@ function __MCF_SCOPE.WB.SyncCells(actor)
         local entry = __MCF_SCOPE.P.BenchSlot(actor, i)
         if type(entry) == "table" and type(entry.item) == "string"
             and (tonumber(entry.count) or 0) > 0 then
-            __MCF_SCOPE.WB.cells[i] = { item = entry.item, count = entry.count, dur = tonumber(entry.dur) }
+            __MCF_SCOPE.WB.cells[i] = { item = entry.item, count = entry.count,
+                dur = tonumber(entry.dur), ench = entry.ench }
         end
     end
     __MCF_SCOPE.WB.signature = ""
 end
 -- 写一格（数据 + 广播）；dur 可选 = 随格携带的耐久（工具在 3x3 里拿起 / 放下不回满）
-function __MCF_SCOPE.SetCell(actor, index, item, count, dur)
+-- ench 可选 = 随格携带的附魔（附魔工具在 3x3 里拿放不掉词条）
+function __MCF_SCOPE.SetCell(actor, index, item, count, dur, ench)
     if actor == nil or __MCF_SCOPE.P.SetBenchSlot == nil then return false end
-    local ok = __MCF_SCOPE.P.SetBenchSlot(actor, index, item, count, dur)
+    local ok = __MCF_SCOPE.P.SetBenchSlot(actor, index, item, count, dur, ench)
     if ok then
         if type(item) == "string" and item ~= "" and (tonumber(count) or 0) > 0 then
--- 耐久以数据层落表值为准（同物品残量回写时 SetBenchSlot 会沿用旧耐久，
--- 本地缓存跟着存同一份，tooltip 的"耐久 X / Y"才不会显示成满的）
+-- 耐久 / 附魔以数据层落表值为准（同物品残量回写时 SetBenchSlot 会沿用旧值，
+-- 本地缓存跟着存同一份，tooltip 的"耐久 X / Y"与词条行才不会出错）
             local stored = type(__MCF_SCOPE.P.BenchSlot) == "function"
                 and __MCF_SCOPE.P.BenchSlot(actor, index) or nil
             __MCF_SCOPE.WB.cells[index] = {
                 item = item,
                 count = math.floor(tonumber(count)),
                 dur = type(stored) == "table" and tonumber(stored.dur) or tonumber(dur),
+                ench = type(stored) == "table" and stored.ench or nil,
             }
         else
             __MCF_SCOPE.WB.cells[index] = nil
@@ -463,8 +466,8 @@ function __MCF_SCOPE.ReturnCursorToInventory(actor, count)
             local entry = __MCF_SCOPE.P.Slot(actor, i)
             if type(entry) ~= "table" then
                 local put = math.min(maxStack, left)
--- 耐久跟着光标走：退回空槽的工具不能洗成满耐久
-                __MCF_SCOPE.P.SetSlot(actor, i, cursor.item, put, cursor.dur)
+-- 耐久 / 附魔跟着光标走：退回空槽的工具不能洗成满耐久、不能掉词条
+                __MCF_SCOPE.P.SetSlot(actor, i, cursor.item, put, cursor.dur, cursor.ench)
                 __MCF_SCOPE.WB.BroadcastSlot(actor, i)
                 left = left - put
             elseif entry.item == cursor.item and entry.count < maxStack then
@@ -533,7 +536,7 @@ function __MCF_SCOPE.WB.DropCursor(actor, count)
         return false
     end
     local ok = MCF_Invoke(MCFActors.BroadcastDrop, cursor.item, n, dropX, dropY, key, vx, vy,
-        nil, cursor.dur)
+        nil, cursor.dur, cursor.ench)
     if not ok then return false end
     cursor.count = cursor.count - n
     if cursor.count <= 0 then __MCF_SCOPE.WB.cursor = nil end
@@ -568,8 +571,8 @@ function __MCF_SCOPE.WB.DropHovered(actor, wholeStack)
         if have <= 0 then return false end
         local n = have
         if wholeStack ~= true then n = 1 end
--- 先进光标再丢：BroadcastDrop 成功才扣数量，失败就整个还原，物品不会丢没
-        __MCF_SCOPE.WB.cursor = { item = entry.item, count = n, dur = entry.dur }
+-- 先进光标再丢：BroadcastDrop 成功才扣数量，失败就整个还原，物品不会丢没（耐久 / 附魔跟光标走）
+        __MCF_SCOPE.WB.cursor = { item = entry.item, count = n, dur = entry.dur, ench = entry.ench }
         local left = have - n
         if left > 0 then
             __MCF_SCOPE.SetCell(actor, cell, entry.item, left, entry.dur)
@@ -578,7 +581,7 @@ function __MCF_SCOPE.WB.DropHovered(actor, wholeStack)
         end
         if __MCF_SCOPE.WB.DropCursor(actor, n) then return true end
         __MCF_SCOPE.WB.cursor = nil
-        __MCF_SCOPE.SetCell(actor, cell, entry.item, have, entry.dur)
+        __MCF_SCOPE.SetCell(actor, cell, entry.item, have, entry.dur, entry.ench)
         return false
     end
     local slot = __MCF_SCOPE.WB.SlotAtPoint(mx, my)
@@ -591,7 +594,8 @@ function __MCF_SCOPE.WB.DropHovered(actor, wholeStack)
     return false
 end
 -- 交互
--- 耐久跟摞走：拿起的 entry.dur 放进光标，放下 / 交换时原样写回（工具在工作台里挪动不回满）
+-- 耐久 / 附魔跟摞走：拿起的 entry.dur / entry.ench 放进光标，放下 / 交换时原样写回
+-- （工具在工作台 3x3 里挪动不回满、不掉词条）
 function __MCF_SCOPE.ClickCell(actor, index, button)
     if button == "mouse right" then
         __MCF_SCOPE.WB.paintDone = __MCF_SCOPE.WB.paintDone or {}
@@ -602,12 +606,12 @@ function __MCF_SCOPE.ClickCell(actor, index, button)
     if button == "mouse left" then
         if cursor == nil then
             if entry == nil then return false end
-            __MCF_SCOPE.WB.cursor = { item = entry.item, count = entry.count, dur = entry.dur }
+            __MCF_SCOPE.WB.cursor = { item = entry.item, count = entry.count, dur = entry.dur, ench = entry.ench }
             __MCF_SCOPE.SetCell(actor, index, nil, 0)
             return true
         end
         if entry == nil then
-            __MCF_SCOPE.SetCell(actor, index, cursor.item, cursor.count, cursor.dur)
+            __MCF_SCOPE.SetCell(actor, index, cursor.item, cursor.count, cursor.dur, cursor.ench)
             __MCF_SCOPE.WB.cursor = nil
             return true
         end
@@ -620,8 +624,8 @@ function __MCF_SCOPE.ClickCell(actor, index, button)
             if cursor.count <= 0 then __MCF_SCOPE.WB.cursor = nil end
             return true
         end
-        local old = { item = entry.item, count = entry.count, dur = entry.dur }
-        __MCF_SCOPE.SetCell(actor, index, cursor.item, cursor.count, cursor.dur)
+        local old = { item = entry.item, count = entry.count, dur = entry.dur, ench = entry.ench }
+        __MCF_SCOPE.SetCell(actor, index, cursor.item, cursor.count, cursor.dur, cursor.ench)
         __MCF_SCOPE.WB.cursor = old
         return true
     end
@@ -629,7 +633,7 @@ function __MCF_SCOPE.ClickCell(actor, index, button)
     if cursor == nil then
         if entry == nil then return false end
         local take = math.ceil(entry.count / 2)
-        __MCF_SCOPE.WB.cursor = { item = entry.item, count = take, dur = entry.dur }
+        __MCF_SCOPE.WB.cursor = { item = entry.item, count = take, dur = entry.dur, ench = entry.ench }
         local left = entry.count - take
         if left > 0 then
             __MCF_SCOPE.SetCell(actor, index, entry.item, left, entry.dur)
@@ -643,7 +647,7 @@ function __MCF_SCOPE.ClickCell(actor, index, button)
     if entry ~= nil and entry.item ~= cursor.item then return false end
     if entry ~= nil and entry.count >= __MCF_SCOPE.MaxStackOf(entry.item) then return false end
     if entry == nil then
-        __MCF_SCOPE.SetCell(actor, index, cursor.item, 1, cursor.dur)
+        __MCF_SCOPE.SetCell(actor, index, cursor.item, 1, cursor.dur, cursor.ench)
     else
         __MCF_SCOPE.SetCell(actor, index, entry.item, entry.count + 1)
     end
@@ -662,7 +666,7 @@ function __MCF_SCOPE.PaintCell(actor, index)
     if entry ~= nil and entry.count >= __MCF_SCOPE.MaxStackOf(entry.item) then return false end
     __MCF_SCOPE.WB.paintDone[index] = true
     if entry == nil then
-        __MCF_SCOPE.SetCell(actor, index, cursor.item, 1, cursor.dur)
+        __MCF_SCOPE.SetCell(actor, index, cursor.item, 1, cursor.dur, cursor.ench)
     else
         __MCF_SCOPE.SetCell(actor, index, entry.item, entry.count + 1)
     end
@@ -706,13 +710,15 @@ function __MCF_SCOPE.WB.TakeResult(actor, targetSlot)
         local cell = after[i]
         if type(cell) == "table" and type(cell.item) == "string"
             and (tonumber(cell.count) or 0) > 0 then
--- 剩余材料回格：配方扣减不负责搬耐久，同物品沿用原格耐久（工具类原料不回满）
+-- 剩余材料回格：配方扣减不负责搬耐久，同物品沿用原格耐久与附魔（工具类原料不回满、不掉词条）
             local prev = __MCF_SCOPE.WB.cells[i]
             local cellDur = cell.dur
-            if cellDur == nil and type(prev) == "table" and prev.item == cell.item then
-                cellDur = prev.dur
+            local cellEnch = cell.ench
+            if type(prev) == "table" and prev.item == cell.item then
+                if cellDur == nil then cellDur = prev.dur end
+                if cellEnch == nil then cellEnch = prev.ench end
             end
-            __MCF_SCOPE.SetCell(actor, i, cell.item, cell.count, cellDur)
+            __MCF_SCOPE.SetCell(actor, i, cell.item, cell.count, cellDur, cellEnch)
         else
             __MCF_SCOPE.SetCell(actor, i, nil, 0)
         end

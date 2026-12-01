@@ -212,8 +212,14 @@ function __MCF_SCOPE.Actors.DropAll(actor, keyPrefix)
                         wornDurValue = math.floor(gotDur)
                     end
                 end
+-- 附魔跟装备走：掉身上的护具带上 wornEnch 里的词条（否则死亡掉落的附魔护甲变成白板）
+                local wornEnchValue = nil
+                if type(MCFPlayers.WornEnch) == "function" then
+                    wornEnchValue = MCFPlayers.WornEnch(actor, slot)
+                end
                 if __MCF_SCOPE.Actors.BroadcastDrop(item, 1, x, y,
-                    prefix .. slot .. ":", j * unit * 5.0, up * unit * 1.4, 0, wornDurValue) then
+                    prefix .. slot .. ":", j * unit * 5.0, up * unit * 1.4, 0, wornDurValue,
+                    wornEnchValue) then
                     MCFPlayers.SetWorn(actor, slot, nil)
                     if pid ~= nil then MCF_Invoke(__MCF_SCOPE.Actors.BroadcastArmor, pid, slot) end
                     armorCleared = true
@@ -418,8 +424,9 @@ function __MCF_SCOPE.Actors.DropSelected(all)
     __MCF_SCOPE.State.pendingDrops[#__MCF_SCOPE.State.pendingDrops + 1] = {
         item = entry.item, count = count,
         x = dropX, y = dropY, vx = vx, vy = vy, key = dropKey,
--- 整格丢出时耐久跟着掉落走（部分丢出只剩堆叠类，耐久物品单件不会走这）
+-- 整格丢出时耐久 / 附魔跟着掉落走（部分丢出只剩堆叠类，耐久物品单件不会走这）
         dur = (count >= have) and entry.dur or nil,
+        ench = (count >= have) and entry.ench or nil,
     }
     __MCF_SCOPE.Emit(string.format("drop: slot=%s item=%s count=%d have=%d key=%s",
         tostring(slot), tostring(entry.item), count, have, tostring(dropKey)))

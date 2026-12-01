@@ -764,6 +764,14 @@ function __MCF_SCOPE.NormalizeRecord(rec)
             end
         end
     end
+-- 护具附魔（wornEnch 并行表，和 wornDur 同一套口径）：
+-- 只保留"还穿着的槽位"；空表 / 非法值直接清掉，读档不留下幽灵词条。
+    if type(rec.wornEnch) ~= "table" then rec.wornEnch = {} end
+    for key, value in pairs(rec.wornEnch) do
+        if rec.worn[key] == nil or type(value) ~= "table" or next(value) == nil then
+            rec.wornEnch[key] = nil
+        end
+    end
 -- 副手槽：单格数组，非法项清掉；数量夹到物品堆叠上限
     if rec.offhand ~= nil and type(rec.offhand) ~= "table" then rec.offhand = nil end
     if type(rec.offhand) == "table" then
@@ -813,6 +821,10 @@ function __MCF_SCOPE.NormalizeRecord(rec)
                     end
                 else
                     entry.dur = nil  -- 无耐久定义的物品不保留 dur 字段
+                end
+-- 附魔字段校验：只接受非空数字等级表；非法 / 空表一律清掉（旧存档脏数据）
+                if type(entry.ench) ~= "table" or next(entry.ench) == nil then
+                    entry.ench = nil
                 end
             end
             if entry ~= nil then

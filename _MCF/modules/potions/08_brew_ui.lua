@@ -331,7 +331,9 @@ local function BagSlot(actor, index)
     return nil
 end
 -- 往背包塞若干件，返回没塞进去的数量
-local function BagPut(actor, item, count)
+-- dur / ench（可选）：随格子一起搬运的耐久与附魔（酿造面板自己只收药水 / 原料 / 燃料，
+-- 但数字键对调会把快捷栏里的工具临时挂到光标上，退回去时不能洗掉词条）
+local function BagPut(actor, item, count, dur, ench)
     if actor == nil or type(item) ~= "string" or item == "" then return count end
     count = math.floor(tonumber(count) or 0)
     if count <= 0 then return 0 end
@@ -357,7 +359,8 @@ local function BagPut(actor, item, count)
                 end
             elseif e == nil then
                 local put = math.min(maxStack, left)
-                if P.SetSlot(actor, i, item, put) then left = left - put end
+-- 耐久 / 附魔跟物走：写进空格时带上（工具类单件，一次放完）
+                if P.SetSlot(actor, i, item, put, dur, ench) then left = left - put end
             end
         end
     end
@@ -553,8 +556,8 @@ function PT.BrewOpen(col, row)
     -- 上一次没收干净的手持物品先退回背包，不能直接丢弃
     if type(UI.cursor) == "table" then
         local actor = Actor()
-        local left = BagPut(actor, UI.cursor.item, UI.cursor.count)
-        if left > 0 and not DropToWorld(actor, UI.cursor.item, left, UI.cursor.dur) then
+        local left = BagPut(actor, UI.cursor.item, UI.cursor.count, UI.cursor.dur, UI.cursor.ench)
+        if left > 0 and not DropToWorld(actor, UI.cursor.item, left, UI.cursor.dur, UI.cursor.ench) then
             LogFile("cursor drop failed " .. tostring(UI.cursor.item))
         end
         UI.cursor = nil
@@ -689,8 +692,8 @@ local function GetMouse()
     end
     return nil, nil
 end
--- 丢到世界里（广播掉落物，各端都会生成一个）；dur 可选 = 随身携带的耐久
-DropToWorld = function(actor, item, count, dur)
+-- 丢到世界里（广播掉落物，各端都会生成一个）；dur / ench 可选 = 随身携带的耐久与附魔
+DropToWorld = function(actor, item, count, dur, ench)
     if actor == nil or type(item) ~= "string" or item == "" then return false end
     local n = math.floor(tonumber(count) or 0)
     if n <= 0 then return false end
@@ -721,14 +724,14 @@ DropToWorld = function(actor, item, count, dur)
     end
     local dropX, dropY = actor.x, actor.y + up * unit * 1.45
     local ok = MCF_Invoke(MCFActors.BroadcastDrop, item, n, dropX, dropY, key, vx, vy,
-        nil, tonumber(dur))
+        nil, tonumber(dur), ench)
     return ok == true
 end
 -- 写背包一格并广播（和其它面板走同一条同步协议）
-local function BagSet(actor, slot, item, count, dur)
+local function BagSet(actor, slot, item, count, dur, ench)
     local P = MCFPlayers
     if actor == nil or type(P) ~= "table" or type(P.SetSlot) ~= "function" then return false end
-    if not MCF_Invoke(P.SetSlot, actor, slot, item, count, dur) then return false end
+    if not MCF_Invoke(P.SetSlot, actor, slot, item, count, dur, ench) then return false end
     local scope = MCFModules.inventory_ui
     if type(scope) == "table" and type(scope.BroadcastSlot) == "function" then
         MCF_Invoke(scope.BroadcastSlot, actor.playerId or actor.id, slot)
@@ -764,10 +767,11 @@ local function SlotGet(key)
     if type(entry) ~= "table" or type(entry.item) ~= "string" then return nil end
     local n = math.floor(tonumber(entry.count) or 0)
     if n <= 0 then return nil end
-    return { item = entry.item, count = n, dur = tonumber(entry.dur) }
+    return { item = entry.item, count = n, dur = tonumber(entry.dur), ench = entry.ench }
 end
 -- 直接写一格（绝对值）。写入落到世界侧那份 data。
-local function SlotSet(key, item, count, dur)
+-- 背包格里 dur / ench 可选：没显式给时沿用这一格原值（工具在面板里挪动不回满、不掉词条）
+local function SlotSet(key, item, count, dur, ench)
     local n = math.floor(tonumber(count) or 0)
     if type(key) == "string" then
         local index = IndexOfKey(key)
@@ -783,11 +787,15 @@ local function SlotSet(key, item, count, dur)
     if actor == nil then return false end
     -- 耐久没显式给时沿用这一格原值：工具在面板里挪动不回满
     local keepDur = tonumber(dur)
-    if keepDur == nil then
+    local keepEnch = ench
+    if keepDur == nil or keepEnch == nil then
         local cur = BagSlot(actor, key)
-        if type(cur) == "table" and cur.item == item then keepDur = tonumber(cur.dur) end
+        if type(cur) == "table" and cur.item == item then
+            if keepDur == nil then keepDur = tonumber(cur.dur) end
+            if keepEnch == nil then keepEnch = cur.ench end
+        end
     end
-    return BagSet(actor, key, item, n, keepDur)
+    return BagSet(actor, key, item, n, keepDur, keepEnch)
 end
 -- 把一件物品塞进某一格（能塞多少塞多少），返回实际放进去的数量。
 -- 燃料槽在这条路上按燃料值换算可酿次数，实物留在槽里。
@@ -1128,7 +1136,7 @@ local function BrewHandler()
             if type(UI.cursor) ~= "table" then return nil end
             return UI.cursor
         end,
-        cursorSet = function(item, count, dur)
+        cursorSet = function(item, count, dur, ench)
             local n = math.floor(tonumber(count) or 0)
             if type(item) ~= "string" or item == "" or n <= 0 then
                 UI.cursor = nil
@@ -1138,12 +1146,16 @@ local function BrewHandler()
             if keep == nil and type(UI.cursor) == "table" and UI.cursor.item == item then
                 keep = tonumber(UI.cursor.dur)
             end
-            UI.cursor = { item = item, count = n, dur = keep }
+            local keepEnch = ench
+            if keepEnch == nil and type(UI.cursor) == "table" and UI.cursor.item == item then
+                keepEnch = UI.cursor.ench
+            end
+            UI.cursor = { item = item, count = n, dur = keep, ench = keepEnch }
         end,
         maxStack = MaxStack,
         get = function(key) return SlotGet(key) end,
-        set = function(key, item, count, dur)
-            return SlotSet(key, item, count, dur) ~= false
+        set = function(key, item, count, dur, ench)
+            return SlotSet(key, item, count, dur, ench) ~= false
         end,
         keyAt = SplitKeyAt,
         refresh = function() PT.BrewRefresh() end,
@@ -1322,10 +1334,12 @@ function PT.BrewQuickToHotbar(n, craftFirstPress)
         local dstItem = dst and dst.item or nil
         local dstCount = dst and dst.count or 0
         local dstDur = dst and dst.dur or nil
-        if not BagSet(actor, target, UI.cursor.item, UI.cursor.count, UI.cursor.dur) then
+        local dstEnch = dst and dst.ench or nil
+-- 耐久 / 附魔跟格子走：整组对调双方各带原值（快捷栏里的附魔工具对调后不能变白板）
+        if not BagSet(actor, target, UI.cursor.item, UI.cursor.count, UI.cursor.dur, UI.cursor.ench) then
             return false
         end
-        UI.cursor = dstItem and { item = dstItem, count = dstCount, dur = dstDur } or nil
+        UI.cursor = dstItem and { item = dstItem, count = dstCount, dur = dstDur, ench = dstEnch } or nil
         PT.BrewRefresh()
         return true
     end

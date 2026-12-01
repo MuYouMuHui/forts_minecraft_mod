@@ -20,7 +20,7 @@ function __MCF_SCOPE.Actors.FlushPendingDrops()
         local d = list[i]
         if type(d) == "table" and type(d.item) == "string" and d.item ~= "" then
             local ok = __MCF_SCOPE.Actors.BroadcastDrop(d.item, d.count, d.x, d.y,
-                d.key, d.vx, d.vy, nil, d.dur)
+                d.key, d.vx, d.vy, nil, d.dur, d.ench)
             if ok ~= true then
                 __MCF_SCOPE.Emit("drop: flush failed for " .. tostring(d.item))
             else

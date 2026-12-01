@@ -21,7 +21,7 @@ local LangPick = E.LangPick
 local MakeColour = E.MakeColour
 -- 附魔名的两档文字色，照原版附魔台的口径：
 -- 买得起 = 纯白；买不起 = 深褐（MC 的 0x685E4A，深色底上偏暗、一眼能看出"点不了"）
--- ★ 悬停行是淡紫底，白字会糊成一片，所以悬停时仍走 COL_DARK（见 PaintButtons）
+-- 需求 2026-12-01：悬停不再染黑，淡紫底上继续用这两档（见 PaintButtons）
 local COL_ENCH_ON = E.COL_WHITE
 local COL_ENCH_OFF = MakeColour(104, 94, 74, 255)
 local MaxStackFor = E.MaxStackFor
@@ -65,6 +65,9 @@ local GEOM = {
         -- 按钮内的文字起点（相对按钮左上角）
         -- 只画一行名称，所以 y 直接从 1 挪到居中位置（1/9 是原来两行文字的排法）
         nameX = 20, nameY = 5,
+        -- 需求 2026-12-01：附魔名再整体右移 3px、下移 2px。
+        -- 单位是面板的实际渲染像素（原版像素 ×2 之后再补），字不再贴着行顶和等级符文
+        nameDX = 3, nameDY = 2,
     },
     anvil = {
         bg = "MCFE_UI_ANVIL",
@@ -367,6 +370,14 @@ function ST.EnchBuildOffers(item, ench, shelves, serial, seed)
     local options = type(t.Options) == "table" and t.Options or {}
     if type(item) ~= "string" or item == "" then return out end
     local isBook = (item == BOOK_ITEM)
+    -- 需求 2026-12-01：物品上只要已经挂着词条，附魔台一档都不给（原版口径：
+    -- 附魔台只收"干净"的物品，想叠词条得去铁砧合并）。
+    -- 以前这里的 offers 只跳过已有词条、继续掷新的，等于一件剑能在台面上从头叠到尾。
+    -- 空书例外：书本身没有词条字段，走"做成附魔书"那条独立入口。
+    if not isBook then
+        local have = UnpackEnch(ench)
+        if have ~= nil then return out end
+    end
     -- 没有任何装备分组的物品（木棍 / 泥土…）不该有候选：
     -- 它们本来也放不进物品格，这里再挡一道，避免被其它调用点直接问出结果。
     -- 空书是例外：它靠"做成附魔书"进场，本身没有分组。
@@ -895,7 +906,8 @@ local function AddButtons(g)
         -- 坐标相对行精灵左上角。只画名称，不再建"花费"那行文字控件。
         MCF_Invoke(AddTextControl, BTN_PREFIX .. tostring(i),
             BTN_PREFIX .. tostring(i) .. NAME_SUFFIX, "",
-            ANCHOR_TL, { x = (g.nameX or 20) * 2, y = (g.nameY or 5) * 2, z = 3 },
+            ANCHOR_TL, { x = (g.nameX or 20) * 2 + (g.nameDX or 0),
+                y = (g.nameY or 5) * 2 + (g.nameDY or 0), z = 3 },
             false, "Normal")
     end
 end
@@ -955,7 +967,8 @@ function ST.EnchBuild()
         end
         if type(g.buttons) == "table" then AddButtons(g) end
         if type(g.field) == "table" then AddField(g) end
-        -- 提示行：只有铁砧要（消耗/摆放说明），附魔台不画（见 EnchRefresh 的注释）
+        -- 提示行：只有铁砧要（消耗/摆放说明），附魔台不画 —— 需求 2026-12-01：
+        -- 面板上任何额外文字（附魔成功、已有附魔原因）都不要，保持原版那种干净台面。
         -- 与熔炉面板的状态行同一条留白（贴图底边 y=158），挂在底图下
         if ST.enchKind == "anvil" then
             MCF_Invoke(AddTextControl, BG_CTL, HINT_CTL, "", ANCHOR_TL,
@@ -1091,9 +1104,14 @@ end
 -- 三档：悬停优先（淡紫 _HL，买不买得起都要亮）；不可支付 -> _OFF；否则常态
 local function PaintButtons(g, rec, level, lapis)
     local hover = ST.enchHoverBtn
+    -- 需求 2026-12-01：物品已有词条时三档一律按"没有档位"画。
+    -- 老存档里带过来的 offers 也不能再显示成可点，否则玩家点下去只会被拒。
+    local blocked = (type(rec) == "table" and type(rec.item) == "table"
+        and rec.item.item ~= BOOK_ITEM and UnpackEnch(rec.item.ench) ~= nil)
     local i
     for i = 1, 3 do
-        local pick = type(rec) == "table" and type(rec.offers) == "table" and rec.offers[i] or nil
+        local pick = (not blocked) and type(rec) == "table" and type(rec.offers) == "table"
+            and rec.offers[i] or nil
         local ok = type(pick) == "table"
             and level >= math.floor(tonumber(pick.levels) or 0)
             and lapis >= math.floor(tonumber(pick.lapis) or 0)
@@ -1113,14 +1131,9 @@ local function PaintButtons(g, rec, level, lapis)
         end
         local name = BTN_PREFIX .. tostring(i) .. NAME_SUFFIX
         local rowCtl = BTN_PREFIX .. tostring(i)
-        -- 悬停行是淡紫底的，文字一律转深色；没悬停时按原版口径分两档：
-        -- 买得起 = 白、买不起 = 深褐（以前正好反着：买不起反而是亮白，看着像能点）
-        local colour = COL_ENCH_ON
-        if hover == i then
-            colour = COL_DARK
-        elseif not ok then
-            colour = COL_ENCH_OFF
-        end
+        -- 需求 2026-12-01：悬停行不再把文字染黑（淡紫底上照样用白字 / 深褐字），
+        -- 仍按原版口径分两档：买得起 = 白、买不起 = 深褐
+        local colour = ok and COL_ENCH_ON or COL_ENCH_OFF
         if type(pick) == "table" then
             -- 只写词条名（高档可能并列两条）；"花费 N 青金石 + N 级"那一行已删，
             -- 买不买得起靠按钮底色深浅 + 文字色分辨，不再占一行字
@@ -1202,8 +1215,8 @@ function ST.EnchRefresh()
                 end
             end
         elseif type(ST.status) == "string" and ST.status ~= "" then
--- 附魔台不画底部提示行：等级在右上、青金石在三档按钮的花费里，书架照旧摆着
--- 一眼可见，再压一行字只是噪声。状态文案到期就地清掉。
+-- 附魔台不画底部提示行（需求 2026-12-01：不要"附魔成功 / 已有附魔"这类文字）。
+-- 状态文案只为内部逻辑留档，到期就地清掉。
             if (ST.frame or 0) > (tonumber(ST.statusUntil) or 0) then
                 ST.status = ""
                 ST.statusUntil = nil
@@ -1388,6 +1401,20 @@ end
 function ST.EnchApply(option)
     local rec = ST.EnchRecord(false)
     if type(rec) ~= "table" or type(rec.item) ~= "table" then return false end
+    -- 需求 2026-12-01：已有词条的物品不允许再进附魔台结算。
+    -- EnchBuildOffers 已经不给档位了，这里再挡一道 —— 老存档里遗留的 offers、
+    -- 或者面板打开期间词条被别的端改掉，都不能靠旧档位白拿一条词条。
+    if rec.item.item ~= BOOK_ITEM then
+        local have = UnpackEnch(rec.item.ench)
+        if have ~= nil then
+            ST.status = LangPick("这件物品已经带附魔了，附魔台不能重复附魔",
+                "This item is already enchanted")
+            ST.statusColour = nil
+            ST.statusUntil = (ST.frame or 0) + 90
+            STLog("ench denied already-enchanted item=" .. tostring(rec.item.item))
+            return false
+        end
+    end
     local offers = rec.offers
     if type(offers) ~= "table" then return false end
     local pick = offers[math.floor(tonumber(option) or 0)]
@@ -1540,6 +1567,12 @@ function ST.EnchClick(key, right)
     if type(body) ~= "string" then return false end
     local btn = tonumber(body:match("^btn(%d+)$"))
     if btn ~= nil then
+        -- 需求 2026-12-01：物品已带词条时连排队都不排（面板上的档位已按空档位画）
+        local rec = ST.EnchRecord(false)
+        if type(rec) == "table" and type(rec.item) == "table"
+            and rec.item.item ~= BOOK_ITEM and UnpackEnch(rec.item.ench) ~= nil then
+            return false
+        end
         ST.enchQueue = ST.enchQueue or {}
         ST.enchQueue[#ST.enchQueue + 1] = { kind = "apply", option = btn }
         return true
@@ -1599,6 +1632,66 @@ function ST.EnchShiftClick(key, right)
     end
     ST.EnchRefresh()
     return true
+end
+-- Shift + 点击玩家物品栏：把这一格（右键 = 一半）快速塞进当前设备的格子。
+-- 需求 2026-12-01：附魔台 / 铁砧面板里，Shift+点击背包格原来落到 BagQuickMove
+-- （主栏 <-> 快捷栏 的搬法），在台面面板里等于什么都没发生。这里按原版口径补上
+-- "装备优先、青金石进青金石格；铁砧左格优先、再右格"。
+-- 返回实际搬动的数量（0 = 没搬，调用方据此决定是否重画）。
+function ST.EnchStoreFromBag(slot, right)
+    slot = math.floor(tonumber(slot) or 0)
+    if slot < 1 then return 0 end
+    if B.PlayerId() == nil then return 0 end
+    local entry = B.InventorySlot(slot)
+    if type(entry) ~= "table" or type(entry.item) ~= "string" or entry.item == "" then return 0 end
+    local have = StackCount(entry)
+    if have <= 0 then return 0 end
+    local want = have
+    if right then want = math.max(1, math.ceil(have / 2)) end
+    -- 目标格顺序：附魔台 = 物品格 -> 青金石格；铁砧 = 左格 -> 右格
+    local order = (ST.enchKind == "anvil") and { "left", "right" } or { "item", "lapis" }
+    local moved = 0
+    for i = 1, #order do
+        if want <= 0 then break end
+        local body = order[i]
+        local key = "ench:" .. body
+        if ST.EnchSlotAccepts(key, entry.item) then
+            -- 与 EnchClick 同一口径：附魔台物品格里的空书一次只放一本
+            local maxStack = MaxStackFor(entry.item)
+            if body == "item" and entry.item == BOOK_ITEM then maxStack = 1 end
+            maxStack = math.max(1, math.floor(tonumber(maxStack) or 1))
+            local cur = ST.EnchSlotGet(key)
+            local curCount = StackCount(cur)
+            if curCount <= 0 then
+                local n = math.min(want, maxStack)
+                -- 空格：耐久 / 词条随物品一起进格（写接口会统一成记录里的等级表）
+                if n > 0 and ST.EnchSlotSet(key, entry.item, n, entry.dur, entry.ench) then
+                    moved = moved + n
+                    want = want - n
+                end
+            elseif type(cur) == "table" and cur.item == entry.item and curCount < maxStack then
+                -- 同类合并：格里的耐久 / 词条显式传回，不靠"同物品沿用"撞运气
+                local n = math.min(want, maxStack - curCount)
+                if n > 0 and ST.EnchSlotSet(key, cur.item, curCount + n, cur.dur, cur.ench) then
+                    moved = moved + n
+                    want = want - n
+                end
+            end
+        end
+    end
+    if moved <= 0 then
+        ST.status = LangPick("这里放不下这件物品", "This item doesn't fit here")
+        return 0
+    end
+    ST.status = ""
+    local left = have - moved
+    if left > 0 then
+        B.SetInventorySlot(slot, entry.item, left, entry.dur, nil, entry.ench)
+    else
+        B.SetInventorySlot(slot, "", 0)
+    end
+    ST.EnchRefresh()
+    return moved
 end
 -- Q：丢掉鼠标指着的那一格（整摞 / 单个）。由 FlushDropHovered 在物理帧调用。
 function ST.EnchDropAt(mx, my, whole)

@@ -126,7 +126,11 @@ function CB.Drop(col, row, seed, localRoll)
     local up = UpSign()
     local spawned = 0
     for one in string.gmatch(text, "[^|]+") do
-        local sidx, item, scount, sd = string.match(one, "^(%d+):([%w_]+):(%d+):(%d+)$")
+-- 段位：槽位:物品:数量:耐久[:词条]（2026-12-01 起第 5 段可选，老格式 4 段继续认）
+        local sidx, item, scount, sd, se = string.match(one, "^(%d+):([%w_]+):(%d+):(%d+):([%w_%+]*)")
+        if sidx == nil then
+            sidx, item, scount, sd = string.match(one, "^(%d+):([%w_]+):(%d+):(%d+)$")
+        end
         if sidx ~= nil then
             local n = tonumber(scount) or 0
             if n > 0 then
@@ -143,7 +147,8 @@ function CB.Drop(col, row, seed, localRoll)
                 local vy = up * math.cos(rad) * speed
                 local spawn = localRoll == true and MCFItems.SpawnBroadcast or MCFItems.Spawn
                 local okS, ret = MCF_Invoke(spawn, item, n, wx, wy, key, vx, vy,
-                    fan.PickupDelayFrames, fan.Drag, 0, tonumber(sd))
+                    fan.PickupDelayFrames, fan.Drag, 0, tonumber(sd),
+                    (type(se) == "string" and se ~= "") and se or nil)
                 if okS and ret == true then
                     spawned = spawned + n
                 else

@@ -227,7 +227,7 @@ function __MCF_SCOPE.CollectItems(actor)
     end
     return out
 end
--- 护具槽的渲染条目（和背包格同构：{ item=, count=, worn=true, dur= }）
+-- 护具槽的渲染条目（和背包格同构：{ item=, count=, worn=true, dur=, ench= }）
 function __MCF_SCOPE.ArmorEntry(actor, index)
     if actor == nil or type(index) ~= "number" then return nil end
     local slot = __MCF_SCOPE.P.ARMOR_SLOT_ORDER and __MCF_SCOPE.P.ARMOR_SLOT_ORDER[index]
@@ -244,9 +244,12 @@ function __MCF_SCOPE.ArmorEntry(actor, index)
         local okDur, gotDur = MCF_Invoke(__MCF_SCOPE.P.WornDur, actor, slot)
         if okDur and type(gotDur) == "number" and gotDur > 0 then dur = math.floor(gotDur) end
     end
-    return { item = item, count = 1, worn = true, slot = slot, dur = dur }
+-- 附魔随条目带出：护具槽的 tooltip 词条行与 glint 遮罩都读 entry.ench
+    local ench = nil
+    if type(__MCF_SCOPE.P.WornEnch) == "function" then ench = __MCF_SCOPE.P.WornEnch(actor, slot) end
+    return { item = item, count = 1, worn = true, slot = slot, dur = dur, ench = ench }
 end
--- 副手槽的渲染条目：{ item=, count= }；空槽返回 nil
+-- 副手槽的渲染条目：{ item=, count=, dur=, ench= }；空槽返回 nil
 function __MCF_SCOPE.OffhandEntry(actor)
     if actor == nil or type(__MCF_SCOPE.P.Offhand) ~= "function" then return nil end
     local ok, info = MCF_Invoke(__MCF_SCOPE.P.Offhand, actor)
@@ -254,7 +257,7 @@ function __MCF_SCOPE.OffhandEntry(actor)
     if type(info.item) ~= "string" or info.item == "" then return nil end
     local count = math.floor(tonumber(info.count) or 0)
     if count <= 0 then return nil end
-    return { item = info.item, count = count }
+    return { item = info.item, count = count, dur = tonumber(info.dur), ench = info.ench }
 end
 function __MCF_SCOPE.UI.ApplyInventory(actor)
     return __MCF_SCOPE.RunScreen(function()
@@ -540,13 +543,14 @@ function __MCF_SCOPE.UI.SubmitCraft()
 end
 -- 写一格合成格（本机 UI 用）：改数据 + 广播
 -- dur 可选 = 随格携带的耐久（损坏的工具放进合成格再取回不回满）
-function __MCF_SCOPE.SetCraftCell(actor, index, item, count, dur)
+-- ench 可选 = 随格携带的附魔（附魔工具放进合成格再取回不掉词条）
+function __MCF_SCOPE.SetCraftCell(actor, index, item, count, dur, ench)
     if actor == nil or __MCF_SCOPE.P.SetCraftSlot == nil then return false end
-    local ok = __MCF_SCOPE.P.SetCraftSlot(actor, index, item, count, dur)
+    local ok = __MCF_SCOPE.P.SetCraftSlot(actor, index, item, count, dur, ench)
     if ok then
         __MCF_SCOPE.UI.craftCells[index] = (type(item) == "string" and item ~= ""
             and (tonumber(count) or 0) > 0)
-            and { item = item, count = math.floor(tonumber(count)), dur = tonumber(dur) } or nil
+            and { item = item, count = math.floor(tonumber(count)), dur = tonumber(dur), ench = ench } or nil
         local pid = actor.playerId or actor.id
         if type(SendScriptEvent) == "function" and pid ~= nil then
             local payload = tostring(pid) .. "|" .. tostring(index) .. "|"
@@ -565,11 +569,12 @@ function __MCF_SCOPE.UI.SyncCraftCells(actor)
         local entry = __MCF_SCOPE.P.CraftSlot(actor, i)
         if type(entry) == "table" and type(entry.item) == "string"
             and (tonumber(entry.count) or 0) > 0 then
--- 耐久随格子带出：合成格的悬停提示与"拿起再放下"都用这份缓存
+-- 耐久随格子带出：合成格的悬停提示与"拿起再放下"都用这份缓存；附魔同理
             __MCF_SCOPE.UI.craftCells[i] = {
                 item = entry.item,
                 count = entry.count,
                 dur = tonumber(entry.dur),
+                ench = entry.ench,
             }
         end
     end
@@ -835,8 +840,8 @@ function __MCF_SCOPE.ResultAtPoint(mx, my)
     if mx >= x and mx < x + w and my >= y and my < y + h then return true end
     return nil
 end
--- 合成格：鼠标拿放
-function __MCF_SCOPE.SetCraftCellLocal(actor, index, item, count, dur)  -- 区别只是"放下"先落在合成格里，等点结果槽才真正消耗。
-    return __MCF_SCOPE.SetCraftCell(actor, index, item, count, dur)
+-- 合成格：鼠标拿放（dur / ench 随格携带）
+function __MCF_SCOPE.SetCraftCellLocal(actor, index, item, count, dur, ench)  -- 区别只是"放下"先落在合成格里，等点结果槽才真正消耗。
+    return __MCF_SCOPE.SetCraftCell(actor, index, item, count, dur, ench)
 end
 -- 左键点合成格：手上空就拿整格，手上有东西就放下 / 合并 / 交换

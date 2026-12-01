@@ -281,7 +281,8 @@ function ST.OnChestBroken(col, row, seed)
         local count = StackCount(stack)
         if count > 0 and wx ~= nil and wy ~= nil then
             local ok = B.DropItem(stack.item, count, wx, wy,
-                "chest_" .. tostring(col) .. "_" .. tostring(row) .. "_" .. tostring(dropSequence) .. "_" .. tostring(index))
+                "chest_" .. tostring(col) .. "_" .. tostring(row) .. "_" .. tostring(dropSequence) .. "_" .. tostring(index),
+                stack.dur, stack.ench)
             if ok then dropped = dropped + count end
         end
         chest.slots[index] = nil
@@ -310,7 +311,13 @@ function ST.TakeChestContents(col, row)
         local stack = chest.slots[index]
         local count = StackCount(stack)
         if count > 0 and type(stack.item) == "string" and stack.item ~= "" then
-            parts[#parts + 1] = table.concat({ index, stack.item, count, math.floor(tonumber(stack.dur) or 0) }, ":")
+-- 需求 2026-12-01：取件文本带第 5 段词条包串（挖 / 炸掉箱子时，里面的附魔件不能变干净件）。
+-- 段位口径：槽位:物品:数量:耐久[:词条]；词条为空就不写尾段，老解析器仍能认。
+            local line = table.concat({ index, stack.item, count,
+                math.floor(tonumber(stack.dur) or 0) }, ":")
+            local pack = ChestEnchPack(stack.ench)
+            if pack ~= "" then line = line .. ":" .. pack end
+            parts[#parts + 1] = line
         end
         chest.slots[index] = nil
         ST.BroadcastChestSlot(col, row, index)

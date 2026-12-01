@@ -104,7 +104,7 @@ function __MCF_SCOPE.ClickArmorSlot(index, button, shiftDown)
     if cursor == nil then
 -- 空手点已穿的护具：脱到鼠标上
         if item == nil then return false end
--- 耐久跟装备走：脱下前先读身上的耐久，放进鼠标缓存（放下 / 换穿时原样带回）
+-- 耐久 / 附魔跟装备走：脱下前先读身上的耐久与词条，放进鼠标缓存（放下 / 换穿时原样带回）
         local wornDurValue = nil
         if type(__MCF_SCOPE.P.WornDur) == "function" then
             local okDur, gotDur = MCF_Invoke(__MCF_SCOPE.P.WornDur, actor, wornSlot)
@@ -112,13 +112,17 @@ function __MCF_SCOPE.ClickArmorSlot(index, button, shiftDown)
                 wornDurValue = math.floor(gotDur)
             end
         end
+        local wornEnchValue = nil
+        if type(__MCF_SCOPE.P.WornEnch) == "function" then
+            wornEnchValue = __MCF_SCOPE.P.WornEnch(actor, wornSlot)
+        end
         if not __MCF_SCOPE.SetWornAndBroadcast(actor, wornSlot, nil) then return false end
-        __MCF_SCOPE.UI.cursor = { item = item, count = 1, dur = wornDurValue }
+        __MCF_SCOPE.UI.cursor = { item = item, count = 1, dur = wornDurValue, ench = wornEnchValue }
     else
 -- 手上有东西：必须是这个槽能穿的护具
         if not __MCF_SCOPE.CanWear(wornSlot, cursor.item) then return false end
         local old = item
--- 被换下来的护具带身上的耐久回鼠标（读在 SetWorn 覆盖之前）
+-- 被换下来的护具带身上的耐久与词条回鼠标（读在 SetWorn 覆盖之前）
         local oldDur = nil
         if old ~= nil and type(__MCF_SCOPE.P.WornDur) == "function" then
             local okDur, gotDur = MCF_Invoke(__MCF_SCOPE.P.WornDur, actor, wornSlot)
@@ -126,9 +130,13 @@ function __MCF_SCOPE.ClickArmorSlot(index, button, shiftDown)
                 oldDur = math.floor(gotDur)
             end
         end
-        if not __MCF_SCOPE.SetWornAndBroadcast(actor, wornSlot, cursor.item, cursor.dur) then return false end
+        local oldEnch = nil
+        if old ~= nil and type(__MCF_SCOPE.P.WornEnch) == "function" then
+            oldEnch = __MCF_SCOPE.P.WornEnch(actor, wornSlot)
+        end
+        if not __MCF_SCOPE.SetWornAndBroadcast(actor, wornSlot, cursor.item, cursor.dur, cursor.ench) then return false end
         if old ~= nil then
-            __MCF_SCOPE.UI.cursor = { item = old, count = 1, dur = oldDur }
+            __MCF_SCOPE.UI.cursor = { item = old, count = 1, dur = oldDur, ench = oldEnch }
         else
             __MCF_SCOPE.UI.cursor = nil
         end
@@ -148,7 +156,9 @@ function __MCF_SCOPE.ClickOffhandSlot(button, shiftDown)
     local entry = nil
     if okInfo and type(info) == "table" and type(info.item) == "string"
         and info.item ~= "" and (tonumber(info.count) or 0) > 0 then
-        entry = { item = info.item, count = math.floor(tonumber(info.count) or 0) }
+-- dur / ench 随快照带出：副手槽来回拿放工具不能洗耐久、不能掉附魔
+        entry = { item = info.item, count = math.floor(tonumber(info.count) or 0),
+            dur = tonumber(info.dur), ench = info.ench }
     end
     local cursor = __MCF_SCOPE.UI.cursor
     if shiftDown == true and cursor == nil and entry ~= nil then
@@ -160,12 +170,12 @@ function __MCF_SCOPE.ClickOffhandSlot(button, shiftDown)
         if room <= 0 then return false end
         local move = math.min(room, entry.count)
         if dst == nil then
-            __MCF_SCOPE.SetSlotAndBroadcast(actor, target, entry.item, move)
+            __MCF_SCOPE.SetSlotAndBroadcast(actor, target, entry.item, move, entry.dur, entry.ench)
         else
             __MCF_SCOPE.SetSlotAndBroadcast(actor, target, dst.item, dst.count + move)
         end
         if entry.count > move then
-            MCF_Invoke(P.SetOffhand, actor, entry.item, entry.count - move)
+            MCF_Invoke(P.SetOffhand, actor, entry.item, entry.count - move, entry.dur, entry.ench)
         else
             MCF_Invoke(P.SetOffhand, actor, nil, 0)
         end
@@ -174,14 +184,15 @@ function __MCF_SCOPE.ClickOffhandSlot(button, shiftDown)
     end
     if cursor == nil then
         if entry == nil then return false end
+-- 拿起：耐久 / 附魔跟着进鼠标缓存
         MCF_Invoke(P.SetOffhand, actor, nil, 0)
-        __MCF_SCOPE.UI.cursor = { item = entry.item, count = entry.count }
+        __MCF_SCOPE.UI.cursor = { item = entry.item, count = entry.count, dur = entry.dur, ench = entry.ench }
     else
         local maxStack = P.MaxStackOf(cursor.item)
         if entry == nil then
             local put = math.min(maxStack, cursor.count)
             if put <= 0 then return false end
-            MCF_Invoke(P.SetOffhand, actor, cursor.item, put)
+            MCF_Invoke(P.SetOffhand, actor, cursor.item, put, cursor.dur, cursor.ench)
             cursor.count = cursor.count - put
             if cursor.count <= 0 then __MCF_SCOPE.UI.cursor = nil end
         elseif entry.item == cursor.item then
@@ -192,8 +203,8 @@ function __MCF_SCOPE.ClickOffhandSlot(button, shiftDown)
             cursor.count = cursor.count - move
             if cursor.count <= 0 then __MCF_SCOPE.UI.cursor = nil end
         else
-            MCF_Invoke(P.SetOffhand, actor, cursor.item, cursor.count)
-            __MCF_SCOPE.UI.cursor = { item = entry.item, count = entry.count }
+            MCF_Invoke(P.SetOffhand, actor, cursor.item, cursor.count, cursor.dur, cursor.ench)
+            __MCF_SCOPE.UI.cursor = { item = entry.item, count = entry.count, dur = entry.dur, ench = entry.ench }
         end
     end
     __MCF_SCOPE.UI.ApplyInventory(actor)
@@ -261,13 +272,14 @@ function __MCF_SCOPE.UI.ClickSlot(slot, button, shiftDown, doubleClick)  -- 处�
 -- 拿起：进缓存，只改本机数据，不广播
 -- ★ 已装填的弩 = "crossbow_loaded" 物品（装填状态写在物品本身上），
 --   拿起 / 放下 / 交换搬的就是物品本身，装填状态天然跟走，无需额外处理。
--- 耐久跟摞走：拿起带上 entry.dur，放下 / 交换原样写回（不带会被 SetSlot
--- 按惰性规则补成满耐久 —— 背包里挪一下工具就"修好了"）。
-            local picked = { item = entry.item, count = entry.count, dur = entry.dur }
+-- 耐久 / 附魔跟摞走：拿起带上 entry.dur 与 entry.ench，放下 / 交换原样写回
+-- （不带 dur 会被 SetSlot 按惰性规则补成满耐久 —— 背包里挪一下工具就"修好了"；
+--   不带 ench 则附魔被清空 —— 这就是"拿起后放下掉附魔"的根因）。
+            local picked = { item = entry.item, count = entry.count, dur = entry.dur, ench = entry.ench }
             if not __MCF_SCOPE.SetSlotQuiet(actor, slot, nil, 0) then return false end
             __MCF_SCOPE.UI.cursor = picked
         elseif entry == nil then
-            if not __MCF_SCOPE.SetSlotAndBroadcast(actor, slot, cursor.item, cursor.count, cursor.dur) then
+            if not __MCF_SCOPE.SetSlotAndBroadcast(actor, slot, cursor.item, cursor.count, cursor.dur, cursor.ench) then
                 return false
             end
             __MCF_SCOPE.UI.cursor = nil
@@ -281,8 +293,8 @@ function __MCF_SCOPE.UI.ClickSlot(slot, button, shiftDown, doubleClick)  -- 处�
             cursor.count = cursor.count - move
             if cursor.count <= 0 then __MCF_SCOPE.UI.cursor = nil end
         else
-            local old = { item = entry.item, count = entry.count, dur = entry.dur }
-            if not __MCF_SCOPE.SetSlotAndBroadcast(actor, slot, cursor.item, cursor.count, cursor.dur) then
+            local old = { item = entry.item, count = entry.count, dur = entry.dur, ench = entry.ench }
+            if not __MCF_SCOPE.SetSlotAndBroadcast(actor, slot, cursor.item, cursor.count, cursor.dur, cursor.ench) then
                 return false
             end
             __MCF_SCOPE.UI.cursor = old
@@ -292,7 +304,7 @@ function __MCF_SCOPE.UI.ClickSlot(slot, button, shiftDown, doubleClick)  -- 处�
             if entry == nil then return false end
             local take = math.ceil(entry.count / 2)
             local remain = entry.count - take
-            local picked = { item = entry.item, count = take, dur = entry.dur }
+            local picked = { item = entry.item, count = take, dur = entry.dur, ench = entry.ench }
             local ok
             if remain > 0 then
                 ok = __MCF_SCOPE.SetSlotQuiet(actor, slot, entry.item, remain, entry.dur)
@@ -304,7 +316,7 @@ function __MCF_SCOPE.UI.ClickSlot(slot, button, shiftDown, doubleClick)  -- 处�
             __MCF_SCOPE.UI.paintDone = __MCF_SCOPE.UI.paintDone or {}
             __MCF_SCOPE.UI.paintDone[slot] = true
         elseif entry == nil then
-            if not __MCF_SCOPE.SetSlotAndBroadcast(actor, slot, cursor.item, 1, cursor.dur) then return false end
+            if not __MCF_SCOPE.SetSlotAndBroadcast(actor, slot, cursor.item, 1, cursor.dur, cursor.ench) then return false end
             cursor.count = cursor.count - 1
             if cursor.count <= 0 then __MCF_SCOPE.UI.cursor = nil end
         elseif entry.item == cursor.item and entry.count < __MCF_SCOPE.P.MaxStackOf(entry.item) then
@@ -661,6 +673,7 @@ function __MCF_SCOPE.UI.ReturnCraftCells(actor)
             local item = entry.item
             local count = math.floor(tonumber(entry.count) or 0)
             local cellDur = entry.dur
+            local cellEnch = entry.ench
 -- 先清这一格的数据（并广播），避免中途失败导致物品被复制
             if type(__MCF_SCOPE.P.SetCraftSlot) == "function" then
                 __MCF_SCOPE.P.SetCraftSlot(who, i, nil, 0)
@@ -702,15 +715,15 @@ function __MCF_SCOPE.UI.ReturnCraftCells(actor)
                             if rest <= 0 then break end
                             if __MCF_SCOPE.SlotEntry(actor, slot) == nil then
                                 local put = math.min(__MCF_SCOPE.P.MaxStackOf(item), rest)
--- 耐久跟物走：合成格退回背包时带上原耐久（工具不回满）
-                                __MCF_SCOPE.SetSlotAndBroadcast(actor, slot, item, put, cellDur)
+-- 耐久 / 附魔跟物走：合成格退回背包时带上原耐久与原词条（工具不回满、不掉附魔）
+                                __MCF_SCOPE.SetSlotAndBroadcast(actor, slot, item, put, cellDur, cellEnch)
                                 rest = rest - put
                             end
                         end
                     end
 -- 3) 背包实在放不下：丢地上
                     if rest > 0 then
-                        __MCF_SCOPE.UI.cursor = { item = item, count = rest }
+                        __MCF_SCOPE.UI.cursor = { item = item, count = rest, dur = cellDur, ench = cellEnch }
                         local dropped = MCF_Invoke(__MCF_SCOPE.UI.DropCursor, actor, rest)
                         if not dropped then
                             if type(Log) == "function" then

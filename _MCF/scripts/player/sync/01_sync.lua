@@ -103,13 +103,21 @@ function N.SlotDurValue(rec, field, index)
     if dur > maxDur then dur = maxDur end
     return dur
 end
--- 槽位附魔的规范值（包串；worn 穿戴位暂不支持附魔）：
+-- 槽位附魔的规范值（包串；空槽 / 无词条 = nil）：
 -- 与耐久同一套口径，事务泵按规范值比对差异、随槽位事务一起同步到各端。
+-- worn（护具）的附魔存在并行表 rec.wornEnch[slot]，和 wornDur 同款：
+-- 否则"穿上附魔护甲再脱下"词条就没了（背包 -> 身上 -> 背包装一趟必须带得走）。
 function N.SlotEnchValue(rec, field, index)
-    if field == "worn" then return nil end
+    if type(MCF_ENCH) ~= "table" or type(MCF_ENCH.Pack) ~= "function" then return nil end
+    if field == "worn" then
+        local item = rec.worn and rec.worn[index] or nil
+        if type(item) ~= "string" or item == "" then return nil end
+        local ench = rec.wornEnch and rec.wornEnch[index] or nil
+        if type(ench) ~= "table" then return nil end
+        return MCF_ENCH.Pack(ench)
+    end
     local entry = rec[field] and rec[field][index]
     if type(entry) ~= "table" or type(entry.item) ~= "string" or entry.item == "" then return nil end
-    if type(MCF_ENCH) ~= "table" or type(MCF_ENCH.Pack) ~= "function" then return nil end
     return MCF_ENCH.Pack(entry.ench)
 end
 function N.Fields(rec, callback)  -- 按固定顺序遍历所有受事务保护的物品槽位
@@ -127,6 +135,7 @@ function N.Snapshot(rec)  -- 提取事务涉及的字段 不包含位置动画�
         result[field][index] = N.Copy(rec[field] and rec[field][index])
     end)
     result.wornDur = N.Copy(rec.wornDur or {})
+    result.wornEnch = N.Copy(rec.wornEnch or {})
     result.inventoryRevision = tonumber(rec.inventoryRevision) or 0
     result.offhandFrame = tonumber(rec.offhandFrame) or 0
     return result
@@ -240,10 +249,16 @@ function N.Rebase(pid, base, accepted)
                 common[field] and common[field][index] -- 同一格的基线、预测与共同值
             local bd, ld, cd = N.SlotDurValue(base, field, index), N.SlotDurValue(rec, field, index),
                 N.SlotDurValue(common, field, index) -- 同物品同数量仍可能有不同耐久
-            if not N.Equal(before, current) or bd ~= ld then
-                if N.Equal(before, actual) and bd == cd then
+-- 附魔也算槽位状态：只改词条（铁砧 / 附魔台 / 穿脱护具）同样要能把预测带过来
+            local be, le, ce = N.SlotEnchValue(base, field, index), N.SlotEnchValue(rec, field, index),
+                N.SlotEnchValue(common, field, index)
+            if not N.Equal(before, current) or bd ~= ld or be ~= le then
+                if N.Equal(before, actual) and bd == cd and be == ce then
                     nextState[field][index] = N.Copy(current)
-                    if field == "worn" then nextState.wornDur[index] = rec.wornDur and rec.wornDur[index] end
+                    if field == "worn" then
+                        nextState.wornDur[index] = rec.wornDur and rec.wornDur[index]
+                        nextState.wornEnch[index] = rec.wornEnch and rec.wornEnch[index]
+                    end
                 else
                     -- 相同目标值也可能源于另一笔发货，不能只保留移动的一端。
                     conflict = true
@@ -573,6 +588,8 @@ function N.Apply(pid, body, seq)  -- 在共同事件内先验证全部操作 再
         -- 容器存储以主世界坐标为键；在跨脚本调用前校验真实格。
         for i = 1, #containers do
             local op = Split(containers[i], ",") -- 解析共同容器槽预检所需字段
+-- 需求 2026-12-01：容器行也带词条段（8 / 10 / 12 段；11、12 = 旧 / 新附魔包串）
+            if #op ~= 8 and #op ~= 10 and #op ~= 12 then return false end
             local k, c, r = op[1], N.Int(op[2], 0, 1000000), N.Int(op[3], 0, 1000000)
             if not c or not r or not N.ValidStack(op[5], tonumber(op[6])) or not N.ValidStack(op[7], tonumber(op[8])) then return false end
             if k ~= "E" then
@@ -583,9 +600,19 @@ function N.Apply(pid, body, seq)  -- 在共同事件内先验证全部操作 再
                 end
             end
             for _, field in ipairs({5, 7}) do
-                local item, dur = op[field], tonumber(op[field + 4]) or 0
+-- 耐久段固定在第 9 / 10 段（旧值 / 新值），别按 field+4 推：那样新物品会读到附魔段
+                local durIndex = (field == 5) and 9 or 10
+                local item, dur = op[field], tonumber(op[durIndex]) or 0
                 if dur > P.MaxDurOf(item) then return false end
                 if item ~= "" then caps[item] = P.MaxStackOf(item) end
+            end
+-- 附魔段合法性：新词条必须过词条注册表（等级上限 / 分组 / 互斥），字符集与长度先筛
+            if #op == 12 then
+                local oe, ne = op[11] or "", op[12] or ""
+                if (oe ~= "" and (#oe > 240 or oe:find("[^%w_%+:%%]")))
+                    or (ne ~= "" and (#ne > 240 or ne:find("[^%w_%+:%%]"))) then return false end
+                if ne ~= "" and (type(MCF_ENCH) ~= "table" or type(MCF_ENCH.ValidPack) ~= "function"
+                    or not MCF_ENCH.ValidPack(op[7], ne)) then return false end
             end
         end
     end
@@ -613,6 +640,13 @@ function N.Apply(pid, body, seq)  -- 在共同事件内先验证全部操作 再
                 rec.wornDur[change.index] = change.newDur
             else
                 rec.wornDur[change.index] = nil
+            end
+-- 护具附魔同样走并行表（worn 本体是纯物品名，挂不了字段）
+            rec.wornEnch = rec.wornEnch or {}
+            if change.item ~= "" and change.newEnch ~= nil and change.newEnch ~= "" then
+                rec.wornEnch[change.index] = MCF_ENCH.Unpack(change.newEnch)
+            else
+                rec.wornEnch[change.index] = nil
             end
         else
             local entry = N.Value(change.item, change.count)  -- 目标槽位堆叠表
@@ -740,8 +774,10 @@ function N.InvPack(rec)
         tonumber(rec.offhandFrame) or 0, rec.inventoryAccepted == true and 1 or 0 }, ",") } -- 共同背包元数据
     N.Fields(rec, function(kind, field, index)
         local item, count = N.Stack(rec[field] and rec[field][index]) -- 槽位规范值
+-- 附魔列：修复快照也要带词条，否则掉线修复一次附魔就没了
         rows[#rows + 1] = table.concat({ kind, index, item, count,
-            N.SlotDurValue(rec, field, index) or 0 }, ",")
+            N.SlotDurValue(rec, field, index) or 0,
+            N.SlotEnchValue(rec, field, index) or "" }, ",")
     end)
     return table.concat(rows, ";")
 end
@@ -756,29 +792,40 @@ function N.InvApplyChunk(pid, body, stamp)
     if not rev or not gen or not seq or not offFrame or gen ~= (tonumber(rec.actionGeneration) or 0)
         or offFrame > stamp then return false end
     local nextBag = { slots = {}, craftSlots = {}, benchSlots = {}, offhand = {},
-        worn = {}, wornDur = {}, cursors = {}, inventory = {} } -- 完整槽位及聚合视图
+        worn = {}, wornDur = {}, wornEnch = {}, cursors = {}, inventory = {} } -- 完整槽位及聚合视图
     local cursor, valid = 1, true -- 顺序校验游标
     N.Fields(rec, function(kind, field, index)
         cursor = cursor + 1
         if not valid or not rows[cursor] then valid = false; return end
-        local k, i, item, n, d = rows[cursor]:match("^([A-Z]),([%w_]+),([%w_]*),(%d+),(%d+)$") -- 正常槽位行
+-- 行格式：K,index,item,count,dur[,ench]（附魔列可缺省 = 老格式 / 无词条）
+        local k, i, item, n, d, ech = rows[cursor]:match("^([A-Z]),([%w_]+),([%w_]*),(%d+),(%d+),([%w_%+]*)$")
+        if k == nil then
+            k, i, item, n, d = rows[cursor]:match("^([A-Z]),([%w_]+),([%w_]*),(%d+),(%d+)$")
+            ech = ""
+        end
         local count, dur = N.Int(n, 0, 65535), N.Int(d, 0, 65535) -- 数量与耐久
+        if ech == nil then ech = "" end
         if k ~= kind or i ~= tostring(index) or not N.ValidStack(item, count)
             or not dur or (kind == "A" and count > 1) then valid = false; return end
-        if count == 0 then if dur ~= 0 then valid = false end; return end
+        if count == 0 then if dur ~= 0 or ech ~= "" then valid = false end; return end
         if dur > 0 and dur > P.MaxDurOf(item) then valid = false; return end
+        if ech ~= "" and (type(MCF_ENCH) ~= "table" or type(MCF_ENCH.ValidPack) ~= "function"
+            or not MCF_ENCH.ValidPack(item, ech)) then valid = false; return end
+        local ench = (ech ~= "" and type(MCF_ENCH) == "table" and type(MCF_ENCH.Unpack) == "function")
+            and MCF_ENCH.Unpack(ech) or nil
         if kind == "A" then
             nextBag.worn[index] = item
             if dur > 0 then nextBag.wornDur[index] = dur end
+            if ench ~= nil then nextBag.wornEnch[index] = ench end
         else
-            nextBag[field][index] = { item = item, count = count, dur = dur > 0 and dur or nil }
+            nextBag[field][index] = { item = item, count = count, dur = dur > 0 and dur or nil, ench = ench }
             if kind == "S" then nextBag.inventory[item] = (nextBag.inventory[item] or 0) + count end
         end
     end)
     if not valid or cursor ~= #rows then return false end
-    rec.slots, rec.craftSlots, rec.benchSlots, rec.offhand, rec.worn, rec.wornDur, rec.cursors, rec.inventory =
+    rec.slots, rec.craftSlots, rec.benchSlots, rec.offhand, rec.worn, rec.wornDur, rec.wornEnch, rec.cursors, rec.inventory =
         nextBag.slots, nextBag.craftSlots, nextBag.benchSlots, nextBag.offhand, nextBag.worn,
-        nextBag.wornDur, nextBag.cursors, nextBag.inventory
+        nextBag.wornDur, nextBag.wornEnch, nextBag.cursors, nextBag.inventory
     rec.slotsInitialized, rec.inventoryRevision, rec.offhandFrame = true, rev, offFrame
     -- 快照不重放容器与掉落；保留去重水位，已纳入快照的旧事务不得再动槽位。
     local localSeq = tonumber(rec.inventorySequence) or 0

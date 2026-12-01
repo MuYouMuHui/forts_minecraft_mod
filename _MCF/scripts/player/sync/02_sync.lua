@@ -52,12 +52,16 @@ function N.DropDeath(rec, frame)  -- 在共同死亡入口清空背包 合成格
 -- 掉落保留耐久：整格掉出（count == 槽位数）时带上这一格的耐久
 -- （护具走 rec.wornDur 并行表，其余槽位读 entry.dur；部分掉出的堆叠不带）
         local dropDur = nil  -- 掉落物携带的耐久（nil = 满耐久）
+-- 掉落保留附魔：和耐久同一口径（整格掉出才带；护具走 rec.wornEnch 并行表）
+        local dropEnch = nil  -- 掉落物携带的附魔（nil = 无词条）
         if count > 0 then
             if field == "worn" then
                 dropDur = (type(rec.wornDur) == "table") and tonumber(rec.wornDur[index]) or nil
+                dropEnch = (type(rec.wornEnch) == "table") and rec.wornEnch[index] or nil
             else
                 local entry = rec[field] and rec[field][index]
                 dropDur = (type(entry) == "table") and tonumber(entry.dur) or nil
+                dropEnch = (type(entry) == "table") and entry.ench or nil
             end
         end
         slotCount = slotCount + 1
@@ -122,7 +126,9 @@ function N.DropDeath(rec, frame)  -- 在共同死亡入口清空背包 合成格
                 local dropX = x
                 local dropY = y + up * 24
                 local ok, spawnedOk = pcall(MCFItems.Spawn, item, dropCount, dropX, dropY, key,
-                    dropVx, dropVy, delay, drag, tonumber(rec.worldIndex) or 0, (dropCount >= count) and dropDur or nil) -- 不回播共同结算
+                    dropVx, dropVy, delay, drag, tonumber(rec.worldIndex) or 0,
+                    (dropCount >= count) and dropDur or nil,
+                    (dropCount >= count) and dropEnch or nil) -- 不回播共同结算
                 if ok and spawnedOk == true then spawned = spawned + 1; stored = true
                 else failed = failed + 1 end
             else
@@ -133,9 +139,20 @@ function N.DropDeath(rec, frame)  -- 在共同死亡入口清空背包 合成格
         if rec[field] then
             if keepCount <= 0 then
                 rec[field][index] = nil
-                if field == "worn" and rec.wornDur then rec.wornDur[index] = nil end
+-- 护具的耐久 / 附魔是并行表：整件掉出去后必须一起清，
+-- 否则下一件同款护甲穿上来会"继承"死掉那件的词条（凭空多一份附魔）
+                if field == "worn" then
+                    if rec.wornDur then rec.wornDur[index] = nil end
+                    if type(rec.wornEnch) == "table" then rec.wornEnch[index] = nil end
+                end
             elseif keepCount ~= count then
-                rec[field][index] = { item = item, count = keepCount, dur = dropDur }
+-- 半掉档剩在原格：耐久 / 附魔跟着留下的那一份（堆叠类本来就没有词条）
+                rec[field][index] = { item = item, count = keepCount, dur = dropDur,
+                    ench = (field ~= "worn") and dropEnch or nil }
+                if field == "worn" then
+                    rec.wornEnch = rec.wornEnch or {}
+                    rec.wornEnch[index] = dropEnch
+                end
             end
         end
     end)
@@ -247,7 +264,12 @@ function N.Install()
     for index = 1, #ignored do _G[ignored[index]] = function() return false end end  -- 拒绝旧格式写入
     MCFActors.BroadcastSlot = function() return true end  -- 背包改变由事务泵统一检测
     MCFActors.BroadcastArmor = function() return true end  -- 护甲改变由事务泵统一检测
-    MCFActors.BroadcastDrop = N.QueueDrop  -- (item, count, x, y, key, vx, vy, pickupDelay, dur)
+-- 公开口径与物品模块 / 死亡掉落 / 各面板一致：(…, pickupDelay, dur, ench)。
+-- N.QueueDrop 里 drag 是内部参数（默认 0.94），不能直接暴露在公开签名上，
+-- 否则调用方按公开口径传的第 10 参（附魔）会落进 drag 位被当成非法值丢掉。
+    MCFActors.BroadcastDrop = function(item, count, x, y, key, vx, vy, pickupDelay, dur, ench)
+        return N.QueueDrop(item, count, x, y, key, vx, vy, pickupDelay, dur, nil, ench)
+    end
 -- mcf_items_drop_from_player 保留物品模块文档口径 (…, pickupDelay, drag, dim, dur)：
 -- 不能直接 = N.QueueDrop —— 11 参与 10 参错一位，dim 会落进 dur 位（下界掉落
 -- 会变成"耐久=1"的残品），真实耐久反而被丢掉。这里显式重排后再进事务。

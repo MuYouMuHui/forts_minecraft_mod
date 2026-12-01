@@ -120,7 +120,18 @@ function ST.OnMouse(key, down)
             if invSlot ~= nil then
                 if key == "mouse left" then ST.leftHeld = true end
                 if shift and ST.cursor == nil then
-                    ST.BagQuickMove(invSlot, right)
+-- 需求 2026-12-01：附魔台 / 铁砧面板里 Shift+点击背包格必须"塞进台面格"。
+-- 原来调的 BagQuickMove 是商店/箱子那套"主栏 <-> 快捷栏"，在台面面板里等于空操作。
+                    if type(ST.EnchStoreFromBag) == "function" then
+                        ST.EnchStoreFromBag(invSlot, right)
+                    else
+                        ST.BagQuickMove(invSlot, right)
+                    end
+                    -- Shift 拖动批量放入：方向锁定为"背包 -> 容器格"
+                    if key == "mouse left" then
+                        ST.shiftDrag = { visited = { [invSlot] = true }, mx = mx, my = my }
+                        ST.downRegion = "store"
+                    end
                 else
                     ST.BagClick(invSlot, right)
                 end
@@ -505,6 +516,10 @@ local function STShiftDragSweep(mx, my)
                 local entry = B.InventorySlot(bi)
                 local want = entry ~= nil and entry.count or nil
                 moved = DidMove(ST.ClickInventorySlot(bi, want)) or moved
+            elseif ST.kind == "ench" and type(ST.EnchStoreFromBag) == "function" then
+-- 需求 2026-12-01：附魔台 / 铁砧面板的 Shift 拖动批量放入（StoreChest 在这里会
+-- 按箱子坐标去建记录，方向完全错）
+                moved = DidMove(ST.EnchStoreFromBag(bi, false)) or moved
             else
                 moved = DidMove(ST.StoreChest(bi, false)) or moved
             end
@@ -793,13 +808,14 @@ function ST.Reset()
             local box = pending[i]
             local n = math.floor(tonumber(box.count) or 0)
             if n > 0 and type(box.item) == "string" then
+-- 需求 2026-12-01：换局重置的兜底回包也要带耐久 / 词条，否则"手里还拿着附魔剑就重开一局"会洗白
                 local moved, added, dropped, unplaced = MoveContainerToBag(box.item, n,
-                    box.refundKey or StationNextTakeKey("reset", box.item))
+                    box.refundKey or StationNextTakeKey("reset", box.item), box.dur, box.ench)
                 if unplaced > 0 then
                     local left = n - moved
                     local wx, wy = B.WorldFromCell(box.col, box.row)
                     local okDrop = B.DropItem(box.item, left, wx, wy,
-                        "closebag-reset:" .. tostring(i) .. ":" .. tostring(box.item))
+                        "closebag-reset:" .. tostring(i) .. ":" .. tostring(box.item), box.dur, box.ench)
                     STLog("closebag-reset item=" .. tostring(box.item) .. " n=" .. tostring(n)
                         .. " added=" .. tostring(added) .. " dropped=" .. tostring(dropped)
                         .. " fallback=" .. tostring(left) .. " ok=" .. tostring(okDrop))

@@ -295,6 +295,8 @@ function ST.TakeOutput()
     local item = type(state.output) == "table" and state.output.item or nil
     local count = StackCount(state.output)
     local outDur = type(state.output) == "table" and tonumber(state.output.dur) or nil
+    -- 需求 2026-12-01：产物格取物也带词条（与箱子 / 熔炉各格同一口径）
+    local outEnch = type(state.output) == "table" and state.output.ench or nil
     if item == nil or count <= 0 then
         ST.status = StT("no_output")
         ST.Refresh()
@@ -302,7 +304,7 @@ function ST.TakeOutput()
     end
 -- 需求 2026-11-23：产物格里的耐久随取物带回背包
     local moved, added, dropped, unplaced = MoveContainerToBag(item, count,
-        StationNextTakeKey("output", item), outDur)
+        StationNextTakeKey("output", item), outDur, outEnch)
     if moved <= 0 then
         if ST.lastTakeCallOk == false then
             ST.status = StT("take_failed_output")

@@ -10,13 +10,14 @@ function __MCF_SCOPE.ClickCraftCell(actor, index, button)  -- 处理合成格点
     if button == "mouse left" then
         if cursor == nil then
             if entry == nil then return false end
--- 耐久跟摞走：拿起带上 entry.dur，放回原样写回（合成格取回损坏工具不回满）
-            __MCF_SCOPE.UI.cursor = { item = entry.item, count = entry.count, dur = entry.dur }
+-- 耐久 / 附魔跟摞走：拿起带上 entry.dur 与 entry.ench，放回原样写回
+-- （合成格取回损坏工具不回满；附魔工具在合成格里拿放不掉词条）
+            __MCF_SCOPE.UI.cursor = { item = entry.item, count = entry.count, dur = entry.dur, ench = entry.ench }
             __MCF_SCOPE.SetCraftCellLocal(actor, index, nil, 0)
             return true
         end
         if entry == nil then
-            __MCF_SCOPE.SetCraftCellLocal(actor, index, cursor.item, cursor.count, cursor.dur)
+            __MCF_SCOPE.SetCraftCellLocal(actor, index, cursor.item, cursor.count, cursor.dur, cursor.ench)
             __MCF_SCOPE.UI.cursor = nil
             return true
         end
@@ -30,8 +31,8 @@ function __MCF_SCOPE.ClickCraftCell(actor, index, button)  -- 处理合成格点
             return true
         end
 -- 交换
-        local old = { item = entry.item, count = entry.count, dur = entry.dur }
-        __MCF_SCOPE.SetCraftCellLocal(actor, index, cursor.item, cursor.count, cursor.dur)
+        local old = { item = entry.item, count = entry.count, dur = entry.dur, ench = entry.ench }
+        __MCF_SCOPE.SetCraftCellLocal(actor, index, cursor.item, cursor.count, cursor.dur, cursor.ench)
         __MCF_SCOPE.UI.cursor = old
         return true
     end
@@ -39,7 +40,7 @@ function __MCF_SCOPE.ClickCraftCell(actor, index, button)  -- 处理合成格点
     if cursor == nil then
         if entry == nil then return false end
         local take = math.ceil(entry.count / 2)
-        __MCF_SCOPE.UI.cursor = { item = entry.item, count = take, dur = entry.dur }
+        __MCF_SCOPE.UI.cursor = { item = entry.item, count = take, dur = entry.dur, ench = entry.ench }
         local left = entry.count - take
         if left > 0 then
             __MCF_SCOPE.SetCraftCellLocal(actor, index, entry.item, left)
@@ -51,7 +52,7 @@ function __MCF_SCOPE.ClickCraftCell(actor, index, button)  -- 处理合成格点
     if entry ~= nil and entry.item ~= cursor.item then return false end
     if entry ~= nil and entry.count >= __MCF_SCOPE.P.MaxStackOf(entry.item) then return false end
     if entry == nil then
-        __MCF_SCOPE.SetCraftCellLocal(actor, index, cursor.item, 1, cursor.dur)
+        __MCF_SCOPE.SetCraftCellLocal(actor, index, cursor.item, 1, cursor.dur, cursor.ench)
     else
         __MCF_SCOPE.SetCraftCellLocal(actor, index, entry.item, entry.count + 1)
     end
@@ -70,7 +71,7 @@ function __MCF_SCOPE.PaintCraftCell(actor, index)
     if entry ~= nil and entry.item ~= cursor.item then return false end
     if entry ~= nil and entry.count >= __MCF_SCOPE.P.MaxStackOf(entry.item) then return false end
     if entry == nil then
-        __MCF_SCOPE.SetCraftCellLocal(actor, index, cursor.item, 1, cursor.dur)
+        __MCF_SCOPE.SetCraftCellLocal(actor, index, cursor.item, 1, cursor.dur, cursor.ench)
     else
         __MCF_SCOPE.SetCraftCellLocal(actor, index, entry.item, entry.count + 1)
     end
@@ -98,7 +99,7 @@ function __MCF_SCOPE.EntryForKey(actor, key)
             if type(info.item) ~= "string" or info.item == "" then return nil end
             local count = math.floor(tonumber(info.count) or 0)
             if count <= 0 then return nil end
-            return { item = info.item, count = count }
+            return { item = info.item, count = count, dur = tonumber(info.dur), ench = info.ench }
         end
 -- 工作台 3x3（MCFPlayers.Workbench）：合成格 = "wb1".."wb9"，结果槽 = "wbresult"。
 -- 数据都在 Workbench 上（cells / Submit 的匹配结果），这里只读不改。
@@ -108,8 +109,8 @@ function __MCF_SCOPE.EntryForKey(actor, key)
             local entry = (type(wb) == "table" and type(wb.cells) == "table")
                 and wb.cells[wbCell] or nil
             if type(entry) == "table" and type(entry.item) == "string" then
--- 耐久随条目带出：工作台 3x3 的悬停提示也显示"耐久 X / Y"
-                return { item = entry.item, count = entry.count, dur = entry.dur }
+-- 耐久 / 附魔随条目带出：工作台 3x3 的悬停提示也显示"耐久 X / Y"与词条行
+                return { item = entry.item, count = entry.count, dur = entry.dur, ench = entry.ench }
             end
             return nil
         end
@@ -185,9 +186,10 @@ function __MCF_SCOPE.BroadcastSlot(playerId, slot)
         string.format("%q", payload), MCF_Target("_mcf_players"), true)
 end
 -- 本地改一格 + 广播精确快照；接收端做同样的覆盖，幂等。
-function __MCF_SCOPE.SetSlotLocal(actor, slot, item, count)
+-- dur / ench 可选：调用方搬工具时带上耐久与附魔（不带会按惰性规则补满 / 清空词条）。
+function __MCF_SCOPE.SetSlotLocal(actor, slot, item, count, dur, ench)
     if actor == nil or __MCF_SCOPE.P.SetSlot == nil then return false end
-    local ok = __MCF_SCOPE.P.SetSlot(actor, slot, item, count)
+    local ok = __MCF_SCOPE.P.SetSlot(actor, slot, item, count, dur, ench)
     if ok then __MCF_SCOPE.BroadcastSlot(actor.playerId or actor.id, slot) end
     return ok
 end

@@ -668,6 +668,9 @@ local function EnchValue(ench)
     end
     return ench
 end
+-- 同组脚本（03_inventory 的护具 / 合成格 / 工作台 / 副手写入口）共用同一份规范值转换：
+-- 包串解包、表克隆，保证"搬运过来的附魔表"不会和源槽位共享引用。
+__MCF_SCOPE.EnchValue = EnchValue
 -- dur 可选：写带耐久的物品时把当前耐久一起带上（弩装填换 id 等整格重写
 -- 路径必须显式搬运，不传 = 满耐久，由惰性初始化兜底）。
 -- ench 可选：附魔数据（数字等级表或包串）。调用方没带且物品没换时保留旧附魔，

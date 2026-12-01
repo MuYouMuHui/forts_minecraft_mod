@@ -91,9 +91,27 @@ local function DurOf(value)  -- 提取格子耐久（0 / 缺失 = 无耐久）
     if d == nil or d == 0 then return nil end
     return math.floor(d)
 end
-local function SameSlot(a, b)  -- 物品 + 数量 + 耐久都一致才算没变化
+-- 提取格子词条并统一成包串：界面写进来可能是等级表（附魔台 / 光标带表），
+-- 共同容器里存包串（字符串跨事务、跨脚本都稳定）。空表 / 空串 = 没有词条。
+-- 需求 2026-12-01：放入箱子 / 末影箱后附魔消失 —— 容器事务原来只搬物品和耐久。
+local function EnchOf(value)
+    if type(value) ~= "table" then return nil end
+    local ench = value.ench
+    if type(ench) == "string" then
+        if ench == "" then return nil end
+        return ench
+    end
+    if type(ench) == "table" and type(MCF_ENCH) == "table"
+        and type(MCF_ENCH.Pack) == "function" then
+        local pack = MCF_ENCH.Pack(ench)
+        if type(pack) == "string" and pack ~= "" then return pack end
+    end
+    return nil
+end
+local function SameSlot(a, b)  -- 物品 + 数量 + 耐久 + 词条都一致才算没变化
 -- 只看物品/数量时，"同物品工具互换（耐久不同）"不会进事务，各端耐久分叉。
-    return Equal(a, b) and DurOf(a) == DurOf(b)
+-- 词条同理：同物品同耐久、只是一件有附魔另一件没有，也必须进事务。
+    return Equal(a, b) and DurOf(a) == DurOf(b) and EnchOf(a) == EnchOf(b)
 end
 local function Key(col, row)  -- 生成不依赖本地身份的容器坐标键
     return tostring(col) .. ":" .. tostring(row)
@@ -185,12 +203,19 @@ function mcf_container_pending(pid)  -- 返回本机容器变化 供背包事务
                         rowField = "0"
                     end
 -- 需求 2026-11-22：耐久随事务走（第 9/10 段可选，空 = 无耐久；0 视为无耐久）
+-- 需求 2026-12-01：词条同理（第 11/12 段可选，空 = 无词条）。
+-- 段位不够时不补尾段：老格式（8 / 10 段）继续有效，只有真的有词条变化才写 12 段。
                     local od = tonumber(type(before[index]) == "table" and before[index].dur or nil)
                     local nd = tonumber(type(after[index]) == "table" and after[index].dur or nil)
+                    local oe = EnchOf(before[index])
+                    local ne = EnchOf(after[index])
                     local line = table.concat({ cached.kind, colField, rowField, tostring(index), oi, tostring(oc), ni, tostring(nc) }, ",")
-                    if od ~= nil or nd ~= nil then
+                    if od ~= nil or nd ~= nil or oe ~= nil or ne ~= nil then
                         line = line .. "," .. (od ~= nil and tostring(math.floor(od)) or "")
                             .. "," .. (nd ~= nil and tostring(math.floor(nd)) or "")
+                        if oe ~= nil or ne ~= nil then
+                            line = line .. "," .. (oe or "") .. "," .. (ne or "")
+                        end
                     end
                     lines[#lines + 1] = line
                 end
@@ -206,7 +231,8 @@ local function Decode(line)  -- 解析一个容器操作 不执行载荷代码
     local values = {}  -- 操作字段数组
     for value in (tostring(line) .. ","):gmatch("(.-),") do values[#values + 1] = value end  -- 保留空物品名称
 -- 需求 2026-11-22：8 段 = 基础格式；10 段 = 追加耐久（第 9 段旧耐久 / 第 10 段新耐久，空 = 无）
-    if (#values ~= 8 and #values ~= 10)
+-- 需求 2026-12-01：12 段 = 再追加词条（第 11 段旧词条 / 第 12 段新词条，包串，空 = 无）
+    if (#values ~= 8 and #values ~= 10 and #values ~= 12)
         or (values[1] ~= "H" and values[1] ~= "F" and values[1] ~= "E") then return nil end
     local col, row = tonumber(values[2]), tonumber(values[3])  -- 共同格子坐标
     local oldCount, newCount = tonumber(values[6]), tonumber(values[8])  -- 预期数量和目标数量
@@ -227,7 +253,7 @@ local function Decode(line)  -- 解析一个容器操作 不执行载荷代码
     elseif index ~= "input" and index ~= "fuel" and index ~= "output" then return nil end
 -- 需求 2026-11-22：耐久段（可选）：空串 = 无耐久；0 也视为无耐久（与事务通道口径一致）
     local oldDur, newDur = nil, nil
-    if #values == 10 then
+    if #values == 10 or #values == 12 then
         if not values[9]:match("^%d*$") or not values[10]:match("^%d*$") then return nil end
         oldDur = tonumber(values[9])
         newDur = tonumber(values[10])
@@ -236,8 +262,22 @@ local function Decode(line)  -- 解析一个容器操作 不执行载荷代码
         if oldDur == 0 then oldDur = nil end
         if newDur == 0 then newDur = nil end
     end
-    if (oldCount == 0 and oldDur) or (newCount == 0 and newDur) then return nil end
-    return { kind = values[1], col = col, row = row, index = index, oldItem = values[5], oldCount = oldCount, item = values[7], count = newCount, oldDur = oldDur, newDur = newDur }
+-- 需求 2026-12-01：词条段（可选）：空串 = 无词条。字符集与 MCF_ENCH 包串一致（id:等级+…），
+-- 逐段校验，避免把任意文本灌进共同容器数据。
+    local oldEnch, newEnch = nil, nil
+    if #values == 12 then
+        if values[11] ~= "" then
+            if #values[11] > 240 or values[11]:find("[^%w_%+:%%]") then return nil end
+            oldEnch = values[11]
+        end
+        if values[12] ~= "" then
+            if #values[12] > 240 or values[12]:find("[^%w_%+:%%]") then return nil end
+            newEnch = values[12]
+        end
+    end
+    if (oldCount == 0 and (oldDur or oldEnch)) or (newCount == 0 and (newDur or newEnch))
+        or (values[5] == "" and oldEnch) or (values[7] == "" and newEnch) then return nil end
+    return { kind = values[1], col = col, row = row, index = index, oldItem = values[5], oldCount = oldCount, item = values[7], count = newCount, oldDur = oldDur, newDur = newDur, oldEnch = oldEnch, newEnch = newEnch }
 end
 local function IsDepositOp(op)  -- 判断容器操作是否属于放入类 只有变少且物品名不变或清空才算取走
     return not (op.count < op.oldCount and (op.item == op.oldItem or op.item == ""))
@@ -258,10 +298,13 @@ local function Plan(lines, pid, caps)
         local all = Store(op.kind) -- 当前共同槽
         local old = Slots(op.kind, all and all[key])[op.index]
         local item, count = Stack(old)
-        local nextItem, nextCount, dur = op.item, op.count, op.newDur
-        if item ~= op.oldItem or count ~= op.oldCount or DurOf(old) ~= op.oldDur then
-            -- 只在熔炉同物品数量推进时保留独立差量；交换与耐久改写使用精确旧值。
+        local nextItem, nextCount, dur, ench = op.item, op.count, op.newDur, op.newEnch
+-- 需求 2026-12-01：词条也是格子状态，旧值必须精确对上才允许写（否则各端会分歧）
+        if item ~= op.oldItem or count ~= op.oldCount or DurOf(old) ~= op.oldDur
+            or EnchOf(old) ~= op.oldEnch then
+            -- 只在熔炉同物品数量推进时保留独立差量；交换 / 耐久 / 词条改写一律走精确旧值。
             if op.kind ~= "F" or op.oldDur or op.newDur or DurOf(old)
+                or op.oldEnch or op.newEnch or EnchOf(old)
                 or (op.oldItem ~= "" and op.item ~= "" and op.oldItem ~= op.item) then return nil end
             local expected = op.oldItem ~= "" and op.oldItem or op.item
             if item ~= "" and item ~= expected then return nil end
@@ -271,7 +314,7 @@ local function Plan(lines, pid, caps)
         end
         local limit = caps[nextItem] -- 堆叠定义由主包在进入跨脚本调用前解析
         if nextCount < 0 or (nextCount > 0 and (type(limit) ~= "number" or nextCount > limit)) then return nil end
-        local value = nextCount > 0 and { item = nextItem, count = nextCount, dur = dur } or nil
+        local value = nextCount > 0 and { item = nextItem, count = nextCount, dur = dur, ench = ench } or nil
         writes[#writes + 1] = { op = op, key = key, value = value }
     end
     return writes
@@ -332,7 +375,10 @@ function mcf_container_ack(lines, accepted, pid)  -- 收到共同结果后只重
                 local oldSlots = Slots(op.kind, cached.base)  -- 原预测基线
                 local localSlots = Slots(op.kind, cached.state)  -- 当前本地预测
                 local sharedSlots = Slots(op.kind, state)  -- 最新共同槽位
-                local sent = op.count > 0 and { item = op.item, count = op.count, dur = op.newDur } or nil
+-- sent 要还原成"这条操作想写成的样子"：耐久 / 词条都算格子状态，
+-- 少了词条时一笔"只改附魔"的写入会被误判成"共同值已分叉"
+                local sent = op.count > 0 and { item = op.item, count = op.count,
+                    dur = op.newDur, ench = op.newEnch } or nil
                 if accepted ~= true or SameSlot(localSlots[op.index], sent) then
                     localSlots[op.index] = Copy(sharedSlots[op.index])
                 elseif not SameSlot(sharedSlots[op.index], sent) then
@@ -418,7 +464,8 @@ function mcf_container_resync_packets(world, stamp)
                 local slots = Slots(kind, state) -- 定序序列化物品槽
                 Each(kind, function(index)
                     local item, count = Stack(slots[index]) -- 共用空槽语义
-                    if count > 0 then rows[#rows + 1] = prefix .. "," .. table.concat({ index, item, count, DurOf(slots[index]) or 0 }, ",") end
+                    -- 需求 2026-12-01：词条一起进修复快照，掉线修复后箱子里的附魔剑不能变干净剑
+                    if count > 0 then rows[#rows + 1] = prefix .. "," .. table.concat({ index, item, count, DurOf(slots[index]) or 0, EnchOf(slots[index]) or "" }, ",") end
                 end)
             end
         end
@@ -453,16 +500,20 @@ local function DecodeRepair(body)
             objects[#objects + 1], byKey[key] = e, e
         else
             if not e then return nil end
-            local item, n, dur = tail:match("^([%w_]+),(%d+),(%d+)$") -- 绝对槽位内容
+            -- 槽位行：老格式 3 段（物品,数量,耐久），2026-12-01 起 4 段（追加词条包串，可空）
+            local item, n, dur, ench = tail:match("^([%w_]+),(%d+),(%d+),(.*)$") -- 绝对槽位内容
+            if not item then item, n, dur = tail:match("^([%w_]+),(%d+),(%d+)$") end
             n, dur = tonumber(n), tonumber(dur)
             if not item or #item > 80 or not n or n < 1 or n > 65535 or not dur or dur > 65535 then return nil end
+            if ench ~= nil and ench ~= "" and (#ench > 240 or ench:find("[^%w_%+:%%]")) then return nil end
             local index = k == "H" and tonumber(kindIndex) or kindIndex -- 箱子与熔炉使用不同索引
             if k == "H" then
                 if type(index) ~= "number" or index ~= math.floor(index) or index < 1 or index > 27 then return nil end
             elseif index ~= "input" and index ~= "fuel" and index ~= "output" then return nil end
             local slots = Slots(k, e.state) -- 暂存对象的槽位
             if slots[index] then return nil end
-            slots[index] = { item = item, count = n, dur = dur > 0 and dur or nil }
+            slots[index] = { item = item, count = n, dur = dur > 0 and dur or nil,
+                ench = (ench ~= nil and ench ~= "") and ench or nil }
         end
     end
     return objects
