@@ -1,4 +1,4 @@
-﻿-- ranged/05_damage.lua —— 箭矢命中结算（伤害走护甲计算 + 击退）
+-- ranged/05_damage.lua —— 箭矢命中结算（伤害走护甲计算 + 击退）
 local __MCF_SCOPE = MCFModules.ranged
 local PJ = __MCF_SCOPE.Projectile
 local DM = {}

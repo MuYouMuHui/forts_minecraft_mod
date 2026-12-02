@@ -1,4 +1,4 @@
-﻿-- input：与同组脚本共用显式局部依赖。
+-- input：与同组脚本共用显式局部依赖。
 local __MCF_SCOPE = MCFModules.player_runtime -- 本机模块上下文
 function mcf_players_hotkey_state()  -- 快捷键面板用：返回当前角色操控状态
     local controlled = (__MCF_SCOPE.State.controlled ~= nil)

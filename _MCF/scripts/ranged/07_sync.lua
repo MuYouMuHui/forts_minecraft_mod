@@ -1,4 +1,4 @@
-﻿--  ranged/07_sync.lua —— 射弹的网络同步
+--  ranged/07_sync.lua —— 射弹的网络同步
 -- ★ 本版的核心口径（同步规范 v3.2 §5.3 / §7.6）：
 --   1) 射弹实体**只由共同发射事件 MCF_ArrowShot 创建**，发射端也不例外。
 --      发射端本地建一份、远端各建一份的老写法会让各端 data.mcfRanged
@@ -284,7 +284,7 @@ function SY.SubmitShot(spec)
             x = x, y = y, vx = vx, vy = vy, charge = charge, dim = dim,
             colour = (colour >= 1 and colour <= 999) and colour or nil,
             potionBase = spec.potionBase, potionKind = spec.potionKind,
-            loyalty = loyalty, impaling = impaling,
+            loyalty = loyalty, impaling = impaling, piercing = piercing,
         })
         return true
     end
@@ -297,7 +297,7 @@ function SY.SubmitShot(spec)
             x = x, y = y, vx = vx, vy = vy, charge = charge, dim = dim,
             colour = (colour >= 1 and colour <= 999) and colour or nil,
             potionBase = spec.potionBase, potionKind = spec.potionKind,
-            loyalty = loyalty, impaling = impaling,
+            loyalty = loyalty, impaling = impaling, piercing = piercing,
         })
     end
     return true
@@ -333,7 +333,8 @@ function SY.Build(o)
 -- 穿透层数：所有端由同一份载荷写入，物理层用 pierceLeft 决定何时销毁。
     if (tonumber(o.piercing) or 0) > 0 then
         rec.pierce = true
-        rec.pierceLeft = math.floor(tonumber(o.piercing))
+-- piercing N 命中 N+1 个目标：层数记 N+1，DM.OnHitPlayer 每次命中先减 1。
+        rec.pierceLeft = math.floor(tonumber(o.piercing)) + 1
     end
 -- 发射端独有字段（耐久 / 附魔）只在发射端这一份记录上生效，远端记录不带
     local extras = SY.localExtras[o.key]

@@ -1,4 +1,4 @@
-﻿-- scripts/throwables.lua —— 可投掷物品
+-- scripts/throwables.lua —— 可投掷物品
 -- 末影珍珠（ender_pearl）：右键投出，命中地形/人物后把**投掷者**传送到命中点；
 -- 火焰弹（fire_charge）：右键丢出，命中位置爆炸（伤害/击退/破坏可配，见爆炸系统）；
 -- TNT（tnt）：饥饿游戏右键扔出点燃的 TNT，落地停留，引信到点爆炸。

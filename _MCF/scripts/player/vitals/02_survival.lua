@@ -1,4 +1,4 @@
-﻿-- survival：与同组脚本共用显式局部依赖。
+-- survival：与同组脚本共用显式局部依赖。
 local __MCF_SCOPE = MCFModules.vitals -- 本机模块上下文
 -- 本局是否起床战争（需求：床战锁定饱食度满格）。
 -- 与 scripts/bedwars/deathexp.lua 同款判定 —— 玩家/物品/世界在同一个

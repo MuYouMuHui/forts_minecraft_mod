@@ -1,4 +1,4 @@
-﻿-- 玩家世界操作只在共同事件中落地 本地挖掘进度和鼠标选择不写共享世界
+-- 玩家世界操作只在共同事件中落地 本地挖掘进度和鼠标选择不写共享世界
 Grid.Actions = {}  -- 方块操作请求与共同验证接口
 local Actions = Grid.Actions  -- 方块操作模块引用
 local Mining = Blocks.Mining  -- 原有挖掘交互模块

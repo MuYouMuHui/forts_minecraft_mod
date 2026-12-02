@@ -1,4 +1,4 @@
-﻿-- bootstrap：与同组脚本共用显式局部依赖。
+-- bootstrap：与同组脚本共用显式局部依赖。
 local __MCF_SCOPE = MCFModules.core_entry -- 本机模块上下文
 -- [[_MCF]] Forts Minecraft —— 框架入口（规则已并入）。
 dofile("scripts/forts.lua")

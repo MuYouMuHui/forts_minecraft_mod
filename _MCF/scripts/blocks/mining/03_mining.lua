@@ -1,4 +1,4 @@
-﻿local __MCF_SCOPE = MCFModules.blocks_mining -- 本机模块上下文
+local __MCF_SCOPE = MCFModules.blocks_mining -- 本机模块上下文
 -- 前置分片声明的共用依赖
 local Config = __MCF_SCOPE.Config
 local Util = __MCF_SCOPE.Util

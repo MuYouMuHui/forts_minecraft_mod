@@ -1,4 +1,4 @@
-﻿local N = MCFNet  -- 共同事务入口
+local N = MCFNet  -- 共同事务入口
 local P = MCFPlayers  -- 玩家记录接口
 local V = P.Vitals  -- 生命系统
 local A = MCFActors  -- 本地人物操控接口

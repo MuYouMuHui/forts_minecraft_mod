@@ -1,4 +1,4 @@
-﻿-- records：与同组脚本共用显式局部依赖。
+-- records：与同组脚本共用显式局部依赖。
 local __MCF_SCOPE = MCFModules.player_records -- 本机模块上下文
 -- 词条包串 -> 数字等级表（附魔模块不可用时退回配置里的原值）
 local function EnchValueOf(pack, fallback)

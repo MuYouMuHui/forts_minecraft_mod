@@ -1,4 +1,4 @@
-﻿local __MCF_SCOPE = MCFModules.blocks_mining -- 本机模块上下文
+local __MCF_SCOPE = MCFModules.blocks_mining -- 本机模块上下文
 -- blocks/mining.lua —— 挖掘（调试版：按住鼠标左键持续挖，暂不掉落物）
 Blocks.Mining = {}
 local Config = Blocks.config

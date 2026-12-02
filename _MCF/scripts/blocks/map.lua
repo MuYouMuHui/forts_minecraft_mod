@@ -1,4 +1,4 @@
-﻿-- blocks/map.lua —— 方块数据存储
+-- blocks/map.lua —— 方块数据存储
 local Util = Grid.Utils
 local GridGrid = Grid.Grid
 -- 每维度一份独立的方块表：dim -> { type, layer, id, count, nextId, typeCount, revision }
@@ -600,7 +600,11 @@ function Blocks.RollDropCount(dropCount, blockName, col, row, localRoll, fortune
         local f = math.floor(tonumber(fortuneLv) or 0)
         if f <= 0 or n <= 0 then return n end
         if f > 3 then f = 3 end
-        return n + math.floor(n * 0.25 * f + 0.5)
+-- 固定掉 1 个的矿石（钻石 / 绿宝石等）在 I 级也必须看到变化：
+-- 先按 25%/级 算额外数量，至少 +1。
+        local extra = math.floor(n * 0.25 * f + 0.5)
+        if extra < 1 then extra = 1 end
+        return n + extra
     end
     if type(dropCount) == "number" then
         local n = math.floor(dropCount)
@@ -614,7 +618,7 @@ function Blocks.RollDropCount(dropCount, blockName, col, row, localRoll, fortune
     if hi < lo then hi = lo end
     if hi == lo then return ApplyFortune(lo) end
     if localRoll == true then
-        if type(GetRandomIntegerLocal) ~= "function" then return lo end
+        if type(GetRandomIntegerLocal) ~= "function" then return ApplyFortune(lo) end
         local okL, vL = MCF_Invoke(GetRandomIntegerLocal, lo, hi)
         if okL and type(vL) == "number" and vL == vL then
             return ApplyFortune(math.max(lo, math.min(hi, math.floor(vL))))
@@ -847,7 +851,9 @@ function Blocks.Remove(col, row, silent, source, heldTool, heldEnch)
     end
     local drop = (def ~= nil) and Blocks.drops[def.name] or nil
 -- 精准采集：直接掉方块本体（物品名与方块名一致），不再走原掉落表。
-    if silk and def ~= nil then
+    if silk and def ~= nil
+        and (type(MCFItems) ~= "table" or type(MCFItems.items) ~= "table"
+            or MCFItems.items[def.name] ~= nil) then
         drop = { item = def.name, count = 1 }
     -- [Codex 2026-11-20] Ordinary mining does not drop the leaf block itself.
     elseif def ~= nil and def.category == "leaves" and heldTool ~= "shears" then

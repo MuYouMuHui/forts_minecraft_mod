@@ -1,4 +1,4 @@
-﻿local __MCF_SCOPE = MCFModules.player_sync -- 本机模块上下文
+local __MCF_SCOPE = MCFModules.player_sync -- 本机模块上下文
 -- 前置分片声明的共用依赖
 local N = __MCF_SCOPE.N
 local P = __MCF_SCOPE.P
@@ -14,6 +14,39 @@ local function HasVanishingCurse(ench)
         e = MCF_ENCH.Unpack(e)
     end
     return type(e) == "table" and math.floor(tonumber(e.vanishing_curse) or 0) > 0 or false
+end
+-- 死亡掉落设为"不掉落（none）"时，普通物品保留，但消失诅咒必须仍然销毁。
+-- 只清带诅咒的格子；床战护甲栏按 keepArmor 规则保持原样。
+local function ClearVanishingCurse(rec)
+    if type(rec) ~= "table" or type(N.Fields) ~= "function" then return 0 end
+    local keepArmor = (type(data) == "table" and tostring(data.mcfMode) == "bedwars")
+    local removed = 0
+    local ok = pcall(N.Fields, rec, function(kind, field, index)
+        if kind == "O" then return end
+        if keepArmor and kind == "A" then return end
+        local item, ench
+        if field == "worn" then
+            item = rec.worn and rec.worn[index] or nil
+            ench = rec.wornEnch and rec.wornEnch[index] or nil
+        else
+            local entry = rec[field] and rec[field][index] or nil
+            item = type(entry) == "table" and entry.item or nil
+            ench = type(entry) == "table" and entry.ench or nil
+        end
+        if type(item) == "string" and item ~= "" and HasVanishingCurse(ench) then
+            rec[field][index] = nil
+            if field == "worn" then
+                if type(rec.wornDur) == "table" then rec.wornDur[index] = nil end
+                if type(rec.wornEnch) == "table" then rec.wornEnch[index] = nil end
+            end
+            removed = removed + 1
+        end
+    end)
+    if ok and removed > 0 then
+        N.Aggregate(rec)
+        N.BumpInventory(rec)
+    end
+    return removed
 end
 function N.DropDeath(rec, frame)  -- 在共同死亡入口清空背包 合成格 护甲和鼠标缓存并生成一次掉落（起床战争例外：护甲栏保留）
     if type(rec) ~= "table" then return end
@@ -43,7 +76,10 @@ function N.DropDeath(rec, frame)  -- 在共同死亡入口清空背包 合成格
     end
     rec.deathDropFrame = f
     rec.actionGeneration = (tonumber(rec.actionGeneration) or 0) + 1
-    if mode == "none" then return end
+    if mode == "none" then
+        ClearVanishingCurse(rec)
+        return
+    end
     local px, py = tonumber(rec.x), tonumber(rec.y) -- 只从共同姿态选择死亡点
     if tonumber(rec.deathPointFrame) == f then
         px, py = tonumber(rec.deathX) or px, tonumber(rec.deathY) or py

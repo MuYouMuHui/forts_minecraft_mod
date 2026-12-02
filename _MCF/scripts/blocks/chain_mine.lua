@@ -1,4 +1,4 @@
-﻿-- scripts/blocks/chain_mine.lua —— 连锁破坏：确定性 BFS 收集 + 共同结算（需求 2026-11-22 / 2026-11-23）
+-- scripts/blocks/chain_mine.lua —— 连锁破坏：确定性 BFS 收集 + 共同结算（需求 2026-11-22 / 2026-11-23）
 -- 链路：详情投票"连锁破坏"开启（data.mcfChainMine）→ 按住 F 显示白框预览
 -- （本文件 CM.Draw，渲染帧调用）→ 按住 F 把指向的方块**真正挖碎**（03_mining 的
 -- 完成帧在普通"B"破坏请求后紧跟一条"C"请求）→ scripts/actions_sync.lua 的

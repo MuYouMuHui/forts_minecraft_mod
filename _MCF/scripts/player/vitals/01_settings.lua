@@ -1,4 +1,4 @@
-﻿-- settings：与同组脚本共用显式局部依赖。
+-- settings：与同组脚本共用显式局部依赖。
 local __MCF_SCOPE = MCFModules.vitals -- 本机模块上下文
 -- player/vitals.lua —— 玩家三属性：生命值 / 饱食度 / 护甲值
 MCFPlayers = MCFPlayers or {}

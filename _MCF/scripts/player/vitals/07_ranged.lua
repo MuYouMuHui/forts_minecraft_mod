@@ -1,4 +1,4 @@
-﻿-- player/vitals/07_ranged.lua —— 玩家侧弓箭桥（拉弓状态机 + 发射 + 阶段）
+-- player/vitals/07_ranged.lua —— 玩家侧弓箭桥（拉弓状态机 + 发射 + 阶段）
 local __MCF_SCOPE = MCFModules.vitals
 local V = __MCF_SCOPE.V
 -- 本机拉弓状态（每个玩家 id 一条；实际上只有自己被操控时有值）

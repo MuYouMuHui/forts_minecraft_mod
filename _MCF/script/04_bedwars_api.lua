@@ -1,4 +1,4 @@
-﻿-- 两种村民交易共享出站节流和入站序号水位。
+-- 两种村民交易共享出站节流和入站序号水位。
 Grid.ShopTrade = { cooldown = 2, lifetime = 125 }
 local Trade = Grid.ShopTrade -- 共同交易校验接口
 -- 本机发出的点击不修改背包，序号沿共同水位续接。
@@ -381,7 +381,10 @@ end
 -- 经验修补：拿到经验后，用经验池修复带 mending 的背包 / 护具。
 -- 原版口径 1 点经验修 2 点耐久；这里只消耗 d.mcfXP 的经验点，不动等级。
 local function MCF_MendingRepair(pid, amount)
-    if type(MCFPlayers) ~= "table" or type(MCFPlayers.MaxDurOf) ~= "function" then return end
+    if type(MCFPlayers) ~= "table"
+        or type(MCFPlayers.MaxDurOf) ~= "function"
+        or type(MCFPlayers.Slot) ~= "function"
+        or type(MCFPlayers.SetSlotDur) ~= "function" then return end
     if type(MCFPlayers.DurabilityDisabled) == "function"
         and MCFPlayers.DurabilityDisabled() == true then return end
     local rec = MCFNet.Canonical(pid)
@@ -412,24 +415,31 @@ local function MCF_MendingRepair(pid, amount)
                     local repair = math.min(deficit, remaining * 2)
                     local cost = math.ceil(repair / 2)
                     remaining = math.max(0, remaining - cost)
-                    if MCFPlayers.SetSlotDur(pid, slot, dur + repair) then changed = true end
+                    MCFPlayers.SetSlotDur(pid, slot, dur + repair)
+                    changed = true
                 end
             end
         end
     end
-    for slot = 1, 4 do
-        local item = rec.worn and rec.worn[slot] or nil
-        if type(item) == "string" and item ~= "" then
-            local ench = EnchOf(rec.wornEnch and rec.wornEnch[slot])
-            if ench and math.floor(tonumber(ench.mending) or 0) > 0 then
-                local maxDur = math.floor(tonumber(MCFPlayers.MaxDurOf(item)) or 0)
-                local dur = math.floor(tonumber(rec.wornDur and rec.wornDur[slot]) or maxDur)
-                local deficit = maxDur - dur
-                if maxDur > 0 and deficit > 0 and remaining > 0 then
-                    local repair = math.min(deficit, remaining * 2)
-                    local cost = math.ceil(repair / 2)
-                    remaining = math.max(0, remaining - cost)
-                    if MCFPlayers.SetWornDur(pid, slot, dur + repair) then changed = true end
+-- 护具槽使用字符串键（head / chest / legs / feet），不是 1..4。
+    local armorOrder = MCFPlayers.ARMOR_SLOT_ORDER
+    if type(armorOrder) == "table" and type(MCFPlayers.SetWornDur) == "function" then
+        for i = 1, #armorOrder do
+            local slot = armorOrder[i]
+            local item = rec.worn and rec.worn[slot] or nil
+            if type(item) == "string" and item ~= "" then
+                local ench = EnchOf(rec.wornEnch and rec.wornEnch[slot])
+                if ench and math.floor(tonumber(ench.mending) or 0) > 0 then
+                    local maxDur = math.floor(tonumber(MCFPlayers.MaxDurOf(item)) or 0)
+                    local dur = math.floor(tonumber(rec.wornDur and rec.wornDur[slot]) or maxDur)
+                    local deficit = maxDur - dur
+                    if maxDur > 0 and deficit > 0 and remaining > 0 then
+                        local repair = math.min(deficit, remaining * 2)
+                        local cost = math.ceil(repair / 2)
+                        remaining = math.max(0, remaining - cost)
+                        MCFPlayers.SetWornDur(pid, slot, dur + repair)
+                        changed = true
+                    end
                 end
             end
         end

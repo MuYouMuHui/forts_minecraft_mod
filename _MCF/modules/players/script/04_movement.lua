@@ -1,4 +1,4 @@
-﻿-- movement：与同组脚本共用显式局部依赖。
+-- movement：与同组脚本共用显式局部依赖。
 local __MCF_SCOPE = MCFModules.player_runtime -- 本机模块上下文
 -- F5: 重进同步闸门的放行上限（帧）：同步闸门（首次重放收敛 / 握手了结）
 -- 一直不开时的兜底超时，取首次握手预算窗口 20 次 × 150 帧 = 3000，
@@ -388,16 +388,25 @@ function __MCF_SCOPE.Actors.Tick(nowSec)
                 if type(e) == "table" then heldEnch = e end
             end
         end
+-- 词条签名：同一把工具被铁砧补上效率 / 时运时，物品名和等级都没变，
+-- 只靠 heldItem / heldTool / heldTier 不会触发下发，必须把词条本身算进变化判定。
+        local heldEnchSig = ""
+        if type(heldEnch) == "table" and type(MCF_ENCH) == "table"
+            and type(MCF_ENCH.Pack) == "function" then
+            heldEnchSig = MCF_ENCH.Pack(heldEnch) or ""
+        end
         local frameworkTool = heldTool
         if frameworkTool == nil and heldKind == "sword" then
             frameworkTool = "sword"
         end
         local holdChanged = (__MCF_SCOPE.State.heldItem ~= heldItem or __MCF_SCOPE.State.heldTool ~= frameworkTool
-            or (__MCF_SCOPE.State.heldTier or 0) ~= (heldTier or 0))
+            or (__MCF_SCOPE.State.heldTier or 0) ~= (heldTier or 0)
+            or (__MCF_SCOPE.State.heldEnchSig or "") ~= heldEnchSig)
         if actor == controlled and (holdChanged or tick % 10 == 0) then
             __MCF_SCOPE.State.heldItem = heldItem
             __MCF_SCOPE.State.heldTool = frameworkTool
             __MCF_SCOPE.State.heldTier = heldTier or 0
+            __MCF_SCOPE.State.heldEnchSig = heldEnchSig
             MCF_Invoke(__MCF_SCOPE.CallFramework, "mcf_api_SetHeldBlock", heldItem,
                 frameworkTool or "", heldTier or 0, heldEnch)
         end

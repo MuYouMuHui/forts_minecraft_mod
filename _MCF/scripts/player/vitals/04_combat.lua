@@ -1,4 +1,4 @@
-﻿-- combat：与同组脚本共用显式局部依赖。
+-- combat：与同组脚本共用显式局部依赖。
 local __MCF_SCOPE = MCFModules.vitals -- 本机模块上下文
 -- 重锤"重击"的高档下落门槛（格）：下落超过 5 格时击中地面实体播
 -- ground_heavy（原版 1.21 口径：attacker.fallDistance > 5.0），否则播 ground。
@@ -61,6 +61,10 @@ function __MCF_SCOPE.V.Attack(actor, frame, nowSec, forceSwing)
         end
     end
     local s = __MCF_SCOPE.V.settings
+-- 手持词条只读一次：横扫 / 突进 / 重锤三段都要用，必须放在最早的分支判断之前。
+    local heldEnch = __MCF_SCOPE.V.HeldEnch(actor)
+    local lungeLv = math.floor(tonumber(heldEnch.lunge) or 0)
+    if lungeLv < 0 then lungeLv = 0 elseif lungeLv > 3 then lungeLv = 3 end
     frame = math.floor(tonumber(frame) or 0)
     local tool, tier = __MCF_SCOPE.V.HeldTool(actor)
     local isAxe = (tool == "axe")
@@ -167,11 +171,8 @@ function __MCF_SCOPE.V.Attack(actor, frame, nowSec, forceSwing)
 -- 由 combat_fx 在分支里按 kind 播放（见下面的 V.PlayCombatFx）。
     end
     local unit = tonumber(actor.unit) or 128
--- 手持词条：突进（lunge）延长攻击距离并加伤；横扫 / 重锤词条在后面读取。
+-- 突进（lunge）延长攻击距离并加伤；横扫 / 重锤词条在后面读取。
 -- 只读本机操控者手里的共同词条，命中结算仍由 SendHit 广播给各端。
-    local heldEnch = __MCF_SCOPE.V.HeldEnch(actor)
-    local lungeLv = math.floor(tonumber(heldEnch.lunge) or 0)
-    if lungeLv < 0 then lungeLv = 0 elseif lungeLv > 3 then lungeLv = 3 end
     local reachCells = __MCF_SCOPE.V.HeldReach(actor)
     if reachCells == nil then reachCells = s.attackReachCells end
     if lungeLv > 0 then reachCells = reachCells + 0.5 * lungeLv end
@@ -495,7 +496,7 @@ function __MCF_SCOPE.V.Attack(actor, frame, nowSec, forceSwing)
             local windR2 = windR * windR
             for i = 1, #cands do
                 local c = cands[i]
-                if c.pid ~= pid then
+                if c ~= best and c.pid ~= pid then
                     local dx, dy = c.x - best.x, c.y - best.y
                     local d2 = dx * dx + dy * dy
                     if d2 > 1e-6 and d2 <= windR2 then
