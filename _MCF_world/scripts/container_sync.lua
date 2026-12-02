@@ -106,8 +106,12 @@ local function SameSlot(a, b)  -- 物品 + 数量 + 耐久 + 词条都一致才�
 -- 词条同理：同物品同耐久、只是一件有附魔另一件没有，也必须进事务。
     return Equal(a, b) and DurOf(a) == DurOf(b) and EnchOf(a) == EnchOf(b)
 end
-local function Key(col, row, dim)  -- 生成不依赖本地身份的容器坐标键
+local function Key(col, row, dim, pid)  -- 生成不依赖本地身份的容器坐标键
     local plain = tostring(col) .. ":" .. tostring(row)
+-- 附魔台 / 铁砧按玩家分桶：同一方块上每名玩家各一份，键必须带 owner
+    if pid ~= nil then
+        plain = tostring(math.floor(tonumber(pid) or 0)) .. ":" .. plain
+    end
     return dim and dim > 0 and (dim .. ":" .. plain) or plain
 end
 -- 末影箱的"容器键"：它按玩家区分（每人一份仓库），所以用 pid 而不是坐标。
@@ -151,12 +155,20 @@ local function LocalPlayer()  -- 取得本地操控人物的稳定编号 仅用�
 end
 function C.Local(kind, col, row, create)  -- UI 只能拿到预测副本 永远不能得到共同容器引用
 -- 末影箱按玩家分桶：同一玩家所有末影箱共用一份仓库，所以缓存键用 pid
+-- 附魔台 / 铁砧同样按玩家分桶，但键仍带方块坐标，避免不同方块互相串台
     local owner = LocalPlayer()
     local dim = (kind == "T" or kind == "V") and (ST.enchDim or 0) or 0
-    local key = (kind == "E") and EnderKey(owner) or Key(col, row, dim)  -- 共同表里的容器键
+    if (kind == "T" or kind == "V") and owner == nil then return nil end
+    local key = (kind == "E") and EnderKey(owner)
+        or ((kind == "T" or kind == "V") and Key(col, row, dim, owner) or Key(col, row, dim))  -- 共同表里的容器键
     local id = kind .. ":" .. key  -- 本地缓存键
     local all = Store(kind)  -- 共同容器集合
     local common = all and all[key]  -- 当前共同容器状态
+-- 旧存档的附魔台 / 铁砧没有 owner 键：只读借给第一个打开的人，事务确认后由 apply 收编
+    if not common and (kind == "T" or kind == "V") then
+        local legacy = all and all[Key(col, row, 0)]
+        if type(legacy) == "table" and legacy.owner == nil then common = legacy end
+    end
     local cached = C.localStates[id]  -- 本地预测缓存
     if not cached then
         if not common and not create then return nil end
@@ -308,13 +320,25 @@ local function Plan(lines, pid, caps)
         local op = Decode(lines[i])
         if not op or (op.kind == "E" and tonumber(op.col) ~= tonumber(pid))
             or (FURNACE_DEPOSIT_BOUNCE and op.kind == "F" and IsDepositOp(op)) then return nil end
-        local key = op.kind == "E" and EnderKey(op.col) or Key(op.col, op.row, op.dim)
+        local key
+        if op.kind == "E" then
+            key = EnderKey(op.col)
+        elseif op.kind == "T" or op.kind == "V" then
+            key = Key(op.col, op.row, op.dim, pid)
+        else
+            key = Key(op.col, op.row, op.dim)
+        end
         local field = op.kind .. ":" .. key .. ":" .. op.index
         if seen[field] then return nil end
         seen[field] = true
-        local all = Store(op.kind) -- 当前共同槽
-        if (op.kind == "T" or op.kind == "V") and not all then return nil end
-        local old = Slots(op.kind, all and all[key])[op.index]
+        local all = Store(op.kind) -- 当前共同槽；附魔台首次写入时允许空根
+        local state = all and all[key]
+-- 旧存档的台面记录没有 owner：让第一条事务把它收编到该玩家名下
+        if not state and (op.kind == "T" or op.kind == "V") then
+            local legacy = all and all[Key(op.col, op.row, 0)]
+            if type(legacy) == "table" and legacy.owner == nil then state = legacy end
+        end
+        local old = Slots(op.kind, state)[op.index]
         local item, count = Stack(old)
         local nextItem, nextCount, dur, ench = op.item, op.count, op.newDur, op.newEnch
 -- 需求 2026-12-01：词条也是格子状态，旧值必须精确对上才允许写（否则各端会分歧）
@@ -354,16 +378,38 @@ function mcf_container_apply(lines, pid, seq, frame, world, caps, team)
         local op, root = change.op, roots[change.op.kind]
         local all = Store(op.kind)
         if not all then
-            if not root then return false end
-            data[root] = {}; all = data[root]
+            if op.kind == "T" or op.kind == "V" then
+                local r = type(data) == "table" and data.mcfEnchStation or nil
+                if type(r) ~= "table" then
+                    r = { table = {}, anvil = {}, seq = 0, seeds = {} }
+                    data.mcfEnchStation = r
+                end
+                r.table, r.anvil = r.table or {}, r.anvil or {}
+                all = r[op.kind == "T" and "table" or "anvil"]
+            elseif root then
+                data[root] = {}
+                all = data[root]
+            else
+                return false
+            end
         end
-        local state = all[change.key] or Blank(op.kind, op.col, op.row)
+        local state = all[change.key]
+        if not state and (op.kind == "T" or op.kind == "V") then
+            local legacyKey = Key(op.col, op.row, 0)
+            local legacy = all[legacyKey]
+            if type(legacy) == "table" and legacy.owner == nil then
+                all[legacyKey] = nil
+                state = legacy
+            end
+        end
+        if not state then state = Blank(op.kind, op.col, op.row) end
         all[change.key] = state
         if op.kind == "T" or op.kind == "V" then
             local value = change.value
             if value and type(value.ench) == "string" then value.ench = MCF_ENCH.Unpack(value.ench) end
             state[op.index] = value
             state.dim, state.team = op.dim, tonumber(team) or state.team
+            state.owner, state.col, state.row = tonumber(pid), op.col, op.row
             if op.index == "lapis" then state.lapis = value and value.count or 0 end
             if op.kind == "T" and op.index == "item" then ST.EnchDirty(state) end
             ST.EnchBump(state)
@@ -398,7 +444,14 @@ function mcf_container_ack(lines, accepted, pid)  -- 收到共同结果后只重
         if op then
             sawOp = true
             if op.kind ~= "F" or not IsDepositOp(op) then onlyDeposit = false end
-            local containerKey = (op.kind == "E") and EnderKey(op.col) or Key(op.col, op.row, op.dim)
+            local containerKey
+            if op.kind == "E" then
+                containerKey = EnderKey(op.col)
+            elseif op.kind == "T" or op.kind == "V" then
+                containerKey = Key(op.col, op.row, op.dim, pid)
+            else
+                containerKey = Key(op.col, op.row, op.dim)
+            end
             local key = op.kind .. ":" .. containerKey  -- 对应本地缓存
             local cached = C.localStates[key]  -- 本机预测记录
             if cached and tonumber(cached.owner) == tonumber(pid) then

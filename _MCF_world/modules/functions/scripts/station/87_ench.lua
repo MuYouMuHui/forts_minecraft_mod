@@ -134,8 +134,8 @@ local BOOK_SPRITES = {
 }
 local HINT_CTL = PREFIX .. "HINT"
 local CLOSE_CTL = PREFIX .. "CLOSE"
--- 记录上限：设备被大量放置时不能无限增长
-local MAX_RECORDS = 256
+-- 记录上限：按玩家分桶后每个方块可能有多份，设备被大量放置时不能无限增长
+local MAX_RECORDS = 1024
 local MAX_OFFERS = 3
 -- 空书：附魔台可以把它做成附魔书（原版行为），和"装备分组"是两条不同的入口
 local BOOK_ITEM = "book"
@@ -153,16 +153,18 @@ local function IconRect(gx, gy)
     return CellRect(gx, gy, 16, 16)
 end
 -- ===== 共同记录 =====
--- data.mcfEnchStation = { table = {["c:r"]=...}, anvil = {["c:r"]=...}, seeds = {["队伍"]=种子} }
--- 只在本框架的 data 里，键用字符串避免存档把数字键变成浮点。
+-- data.mcfEnchStation = { table = {["dim:pid:c:r"]=...}, anvil = {["dim:pid:c:r"]=...}, seeds = {["队伍"]=种子} }
+-- 台面按玩家分桶：同一方块上每名玩家各有一份，互不覆盖；键用字符串避免存档把数字键变成浮点。
 local function KeyOf(col, row)
     local c, r = tonumber(col), tonumber(row)
     if c == nil or r == nil then return nil end
     return tostring(math.floor(c)) .. ":" .. tostring(math.floor(r))
 end
-local function stationKey(c, row, dim)
+local function stationKey(c, row, dim, pid)
     local key = KeyOf(c, row)
     if not key then return nil end
+    local owner = tonumber(pid)
+    if owner ~= nil then key = tostring(math.floor(owner)) .. ":" .. key end
     return dim and dim > 0 and (dim .. ":" .. key) or key
 end
 ST.KeyOf = ST.KeyOf or KeyOf
@@ -187,18 +189,24 @@ local function CountOf(t)
     return n
 end
 -- 取记录（create 时新建）；附魔台带 lapis / shelves / offers / serial，铁砧带 left / right
-function ST.EnchRecord(create)
+function ST.EnchRecord(create, pid)
     if ST.cell == nil then return nil end
-    local key = KeyOf(ST.cell.col, ST.cell.row)
+    local owner = tonumber(pid or ST.pid)
+    if owner == nil or owner <= 0 then return nil end
+    local key = stationKey(ST.cell.col, ST.cell.row, ST.enchDim, owner)
     if key == nil then return nil end
     local root = Root(create)
     if root == nil then return nil end
     local field = (ST.enchKind == "anvil") and "anvil" or "table"
     local rec = root[field][key]
     if type(rec) == "table" then return rec end
+-- 旧存档只有按方块共享的记录：先只读借给当前玩家看，第一条事务由房主收编到其名下
+    local legacyKey = KeyOf(ST.cell.col, ST.cell.row)
+    local legacy = legacyKey and root[field][legacyKey] or nil
+    if type(legacy) == "table" and legacy.owner == nil then return legacy end
     if create ~= true then return nil end
     if CountOf(root[field]) >= MAX_RECORDS then return nil end
-    rec = { col = ST.cell.col, row = ST.cell.row }
+    rec = { col = ST.cell.col, row = ST.cell.row, owner = owner, dim = ST.enchDim or 0 }
     if field == "table" then
         rec.serial = 0
         rec.lapis = 0
@@ -206,6 +214,16 @@ function ST.EnchRecord(create)
     end
     root[field][key] = rec
     return rec
+end
+-- 界面读写走本机容器预测；共同记录只用于结算与对账。
+function ST.EnchView(create)
+    local C = MCFContainerSync
+    if type(C) == "table" and type(C.Local) == "function" and ST.cell ~= nil then
+        local kind = (ST.enchKind == "anvil") and "V" or "T"
+        local ok, state = pcall(C.Local, kind, ST.cell.col, ST.cell.row, create)
+        if ok and type(state) == "table" then return state end
+    end
+    return ST.EnchRecord(create)
 end
 -- ===== 词条与堆叠 =====
 local function PackEnch(ench)
@@ -670,7 +688,7 @@ end
 function ST.EnchSlotGet(key)
     local body = ST.EnchKeyOf(key) or key
     if type(body) ~= "string" then return nil end
-    local rec = ST.EnchRecord(false)
+    local rec = ST.EnchView(false)
     if type(rec) ~= "table" then return nil end
     if body == "item" then return rec.item end
     if body == "lapis" then
@@ -683,8 +701,7 @@ function ST.EnchSlotGet(key)
     if body == "result" then return ST.EnchAnvilResult(rec) end
     return nil
 end
--- 写一格：本机立即生效（与箱子 / 熔炉同一条口径），再广播给其它端幂等覆盖。
--- 本机先写而不是等事件回环 —— 面板读的就是本机 data，界面没有延迟。
+-- 写一格：先写本机容器预测，物理帧随背包事务一起提交；共同记录在事务确认后更新。
 function ST.EnchSlotSet(key, item, count, dur, ench)
     local body = ST.EnchKeyOf(key) or key
     if type(body) ~= "string" then return false end
@@ -697,10 +714,15 @@ function ST.EnchSlotSet(key, item, count, dur, ench)
     if type(item) == "string" and item ~= "" and count > 0 then
         stack = { item = item, count = count, dur = dur, ench = ench }
     end
-    local rec = ST.EnchRecord(false)
+    local rec = ST.EnchView(true)
     if type(rec) ~= "table" then return false end
     if body == "lapis" then rec.lapis = math.max(0, count); return true end
-    if body == "item" or body == "left" or body == "right" then rec[body] = stack; return true end
+    if body == "item" or body == "left" or body == "right" then
+        if body == "item" and (type(rec.item) ~= "table" or rec.item.item ~= (stack and stack.item))
+            then rec.offers = nil end
+        rec[body] = stack
+        return true
+    end
     return false
 end
 -- 能否放进这一格：附魔台物品格只收可附魔物品，青金石格只收青金石
@@ -787,12 +809,13 @@ local function InvRect(slot)
     return E.X + px * E.Unit, E.Y + py * E.Unit, E.ICON, E.ICON
 end
 ST.EnchInvRect = InvRect
--- ===== 应用端（本机先写 / 其它端收到事件后也走这里）=====
--- 这些函数是**幂等覆盖**：同一个 payload 跑几次结果一样，各端因此不需要序号。
+-- ===== 应用端（旧广播入口，保留外部兼容）=====
+-- 新界面走容器事务；这里仍按玩家分桶落表，避免旧调用把别人的台面覆盖掉。
 -- 台面格写入：重算书架与档位（书架数会因玩家拆/放书架而变，必须现算）。
 -- seed / team 传 nil = 沿用记录上的旧值（收端载荷一定带）。
-function ST.EnchApplyTableSet(col, row, stack, seed, team)
-    local key = KeyOf(col, row)
+function ST.EnchApplyTableSet(col, row, stack, seed, team, pid)
+    local owner = tonumber(pid or ST.pid)
+    local key = owner and stationKey(col, row, ST.enchDim, owner)
     if key == nil then return false end
     local root = Root(true)
     if root == nil then return false end
@@ -800,7 +823,7 @@ function ST.EnchApplyTableSet(col, row, stack, seed, team)
     if type(rec) ~= "table" then
         if CountOf(root.table) >= MAX_RECORDS then return false end
         rec = { col = math.floor(tonumber(col)), row = math.floor(tonumber(row)),
-            serial = 0, lapis = 0 }
+            owner = owner, dim = ST.enchDim or 0, serial = 0, lapis = 0 }
         root.table[key] = rec
     end
     if PackStack(rec.item) == PackStack(stack) and (team == nil or rec.team == team)
@@ -811,8 +834,9 @@ function ST.EnchApplyTableSet(col, row, stack, seed, team)
     ST.EnchDirty(rec)
     return true
 end
-function ST.EnchApplyTableLapis(col, row, count)
-    local key = KeyOf(col, row)
+function ST.EnchApplyTableLapis(col, row, count, pid)
+    local owner = tonumber(pid or ST.pid)
+    local key = owner and stationKey(col, row, ST.enchDim, owner)
     if key == nil then return false end
     local root = Root(true)
     if root == nil then return false end
@@ -820,23 +844,26 @@ function ST.EnchApplyTableLapis(col, row, count)
     if type(rec) ~= "table" then
         if CountOf(root.table) >= MAX_RECORDS then return false end
         rec = { col = math.floor(tonumber(col)), row = math.floor(tonumber(row)),
-            serial = 0, lapis = 0, shelves = ST.EnchCountShelves(col, row) }
+            owner = owner, dim = ST.enchDim or 0, serial = 0, lapis = 0,
+            shelves = ST.EnchCountShelves(col, row) }
         root.table[key] = rec
     end
     local n = math.max(0, math.floor(tonumber(count) or 0))
     if rec.lapis ~= n then rec.lapis = n; ST.EnchBump(rec) end
     return true
 end
-function ST.EnchApplyAnvilSet(col, row, side, stack)
+function ST.EnchApplyAnvilSet(col, row, side, stack, pid)
     if side ~= "left" and side ~= "right" then return false end
-    local key = KeyOf(col, row)
+    local owner = tonumber(pid or ST.pid)
+    local key = owner and stationKey(col, row, ST.enchDim, owner)
     if key == nil then return false end
     local root = Root(true)
     if root == nil then return false end
     local rec = root.anvil[key]
     if type(rec) ~= "table" then
         if CountOf(root.anvil) >= MAX_RECORDS then return false end
-        rec = { col = math.floor(tonumber(col)), row = math.floor(tonumber(row)) }
+        rec = { col = math.floor(tonumber(col)), row = math.floor(tonumber(row)),
+            owner = owner, dim = ST.enchDim or 0 }
         root.anvil[key] = rec
     end
     if PackStack(rec[side]) ~= PackStack(stack) then rec[side] = stack; ST.EnchBump(rec) end
@@ -850,14 +877,23 @@ function ST.EnchBroadcast(name, payload)
     return MCF_Invoke(SendScriptEvent, name, string.format("%q", payload),
         MCF_Target("_mcf_functions"), true) == true
 end
--- 清记录（关闭 / 挖掉 / 换局）
+-- 清记录（关闭 / 挖掉 / 换局）：按坐标清掉所有玩家的那一份
 function ST.EnchClearRecord(col, row)
-    local key = KeyOf(col, row)
-    if key == nil then return false end
+    local c, r = tonumber(col), tonumber(row)
+    if c == nil or r == nil then return false end
     local root = Root(false)
     if root == nil then return false end
-    root.table[key] = nil
-    root.anvil[key] = nil
+    local fields = { "table", "anvil" }
+    for i = 1, #fields do
+        local all = root[fields[i]] or {}
+        for key, rec in pairs(all) do
+            if type(rec) == "table" and tonumber(rec.col) == math.floor(c)
+                and tonumber(rec.row) == math.floor(r) then
+                all[key] = nil
+                if type(root.dirty) == "table" then root.dirty[key] = nil end
+            end
+        end
+    end
     return true
 end
 -- 把本文件定义交接给后续分片（90_frame 要用命中 / 容器适配）
@@ -1000,6 +1036,7 @@ end
 function ST.EnchDestroy()
     -- 控件已删，setter 缓存必须一起清；否则重建后的空文本会被旧值挡住
     ResetSetterCache()
+    ST.enchPaintPending = false
     glintState = {}
     glintClock = 0
     glintReal = nil
@@ -1148,7 +1185,7 @@ local function PaintSlot(key)
     local name = SLOT_PREFIX .. body
     local stack = nil
     if body == "result" then
-        stack = ST.EnchAnvilResult(ST.EnchRecord(false))
+        stack = ST.EnchAnvilResult(ST.EnchView(false))
     else
         stack = ST.EnchSlotGet("ench:" .. body)
     end
@@ -1239,7 +1276,7 @@ function ST.EnchPaint() -- 只绘制被操作或更新标记过的面板
     ST.enchPaintPending = false
     if ST.visible ~= true or ST.built ~= true then return false end
     local g = Geom()
-    local rec = ST.EnchRecord(false)
+    local rec = ST.EnchView(false)
     local level = ST.enchLevel or 0
     local lapis = type(rec) == "table" and math.floor(tonumber(rec.lapis) or 0) or 0
     return WithScreen(function()
@@ -1336,9 +1373,12 @@ local function prepareTable(rec) -- 已确认的干净输入按共同随机池�
     return true
 end
 function ST.EnchDirty(rec) -- 将一次台面输入变化交给世界物理帧
+    if type(rec) ~= "table" then return end
+    local owner = tonumber(rec.owner)
+    if owner == nil then return end
     local r = Root(true)
     r.dirty = r.dirty or {}
-    r.dirty[stationKey(rec.col, rec.row, rec.dim)] = true
+    r.dirty[stationKey(rec.col, rec.row, rec.dim, owner)] = true
     rec.offers = nil
 end
 function ST.EnchPrepare() -- 回放和重进沿用已有档位，仅刷新脏记录
@@ -1442,6 +1482,7 @@ local function returnInputs(pid, rec, anvil) -- 每个退还槽成功后才清�
     end
     return true
 end
+local orderApplying = false
 function ST.EnchOrder(payload) -- 共同事件只接收位置、玩家、版本和选择
     if type(payload) ~= "string" then return false end
     local ps, dim, c, row, kind, rev, op = payload:match("^(%d+)|(%d+)|(%d+)|(%d+)|([TV])|(%d+)|(%d)$")
@@ -1449,17 +1490,68 @@ function ST.EnchOrder(payload) -- 共同事件只接收位置、玩家、版本�
     if not pid or pid <= 0 or pid > 159999 then return false end
     local r = Root(false)
     local anvil = kind == "V"
-    local rec = r and r[anvil and "anvil" or "table"][stationKey(c, row, tonumber(dim))]
-    if not rec or (rec.revision or 0) ~= tonumber(rev) then return false end
-    op = tonumber(op)
+    local opNum = tonumber(op)
+-- op5：旧存档共享台面的第一次认领；广播到各端后按同一顺序收编，先到先得
+    if opNum == 5 then
+        local legacyKey = KeyOf(c, row)
+        local legacy = r and legacyKey and r[anvil and "anvil" or "table"][legacyKey]
+        if type(legacy) == "table" and legacy.owner == nil then
+            local field = anvil and "anvil" or "table"
+            local ownerKey = stationKey(c, row, tonumber(dim), pid)
+            if ownerKey and r[field][ownerKey] == nil then
+                r[field][legacyKey] = nil
+                legacy.owner, legacy.dim = pid, tonumber(dim) or 0
+                r[field][ownerKey] = legacy
+            end
+        end
+        return true
+    end
+    local rec = r and r[anvil and "anvil" or "table"][stationKey(c, row, tonumber(dim), pid)]
+    if not rec and r then
+        local legacy = r[anvil and "anvil" or "table"][KeyOf(c, row)]
+        if type(legacy) == "table" and legacy.owner == nil then rec = legacy end
+    end
+    if not rec or (rec.revision or 0) ~= tonumber(rev) then
+-- 台面事务可能比关闭 / 购买事件晚到：短时间挂起重试，避免收端漏结算
+        if not orderApplying then
+            local q = ST.enchOrderRetry
+            if type(q) ~= "table" then q = {}; ST.enchOrderRetry = q end
+            if #q < 32 then
+                q[#q + 1] = { payload = payload, expires = (ST.frame or 0) + 180 }
+            end
+        end
+        return false
+    end
+    op = opNum
     if op == 4 then return returnInputs(pid, rec, anvil) end
     if anvil and op == 0 then return orderAnvil(pid, rec) end
     if not anvil and op >= 1 and op <= MAX_OFFERS then return orderTable(pid, rec, op) end
     return false
 end
+function ST.EnchFlushOrders()
+    local q = ST.enchOrderRetry
+    if type(q) ~= "table" or #q == 0 then return end
+    local now = ST.frame or 0
+    for i = #q, 1, -1 do
+        local job = q[i]
+        if now > (job.expires or 0) then
+            table.remove(q, i)
+        else
+            orderApplying = true
+            local ok, result = pcall(ST.EnchOrder, job.payload)
+            orderApplying = false
+            if ok and result == true then table.remove(q, i) end
+        end
+    end
+    if #q == 0 then ST.enchOrderRetry = nil end
+end
 local function sendOrder(pid, col, row, kind, op, dim) -- 待槽位差量确认后再引用共同版本
     local r = Root(false)
-    local rec = r and r[kind == "V" and "anvil" or "table"][stationKey(col, row, dim or ST.enchDim)]
+    local rec = r and r[kind == "V" and "anvil" or "table"][stationKey(col, row, dim or ST.enchDim, pid)]
+    if not rec and r then
+        local legacy = r[kind == "V" and "anvil" or "table"][KeyOf(col, row)]
+        if type(legacy) == "table" and legacy.owner == nil then rec = legacy end
+    end
     if not rec or not pid then return false end
     return ST.EnchBroadcast("MCF_EnchOrder", table.concat({pid, dim or ST.enchDim or 0, col, row, kind, rec.revision or 0, op}, "|"))
 end
@@ -1476,7 +1568,8 @@ function ST.EnchFlushQueue() -- 等待同一界面的槽位事务确认再购买
     ST.enchQueue = nil
     local job = q[1]
     local rec = ST.EnchRecord(false)
-    if not rec or job.revision ~= (rec.revision or 0) then ST.EnchRefresh(); return end
+    -- 本机槽位事务确认后版本只会前进；小于点击时版本才说明记录被换掉
+    if not rec or (rec.revision or 0) < (job.revision or 0) then ST.EnchRefresh(); return end
     if job.kind == "apply" then ST.EnchApply(job.option) else ST.EnchTake() end
 end
 
@@ -1497,7 +1590,7 @@ function ST.EnchClick(key, right)
     local btn = tonumber(body:match("^btn(%d+)$"))
     if btn ~= nil then
         -- 档位对应点击时的已确认台面版本。
-        local rec = ST.EnchRecord(false)
+        local rec = ST.EnchView(false)
         if type(rec) == "table" and type(rec.item) == "table"
             and rec.item.item ~= BOOK_ITEM and UnpackEnch(rec.item.ench) ~= nil then
             return false
@@ -1509,7 +1602,7 @@ function ST.EnchClick(key, right)
     end
     if body == "result" then
         ST.enchQueue = ST.enchQueue or {}
-        local rec = ST.EnchRecord(false)
+        local rec = ST.EnchView(false)
         if not rec then return false end
         ST.enchQueue[#ST.enchQueue + 1] = { kind = "take", revision = rec.revision or 0 }
         return true
@@ -1635,7 +1728,7 @@ function ST.EnchDropAt(mx, my, whole)
     if body:match("^btn%d+$") then return false end
     local stack = ST.EnchSlotGet("ench:" .. body)
     if type(stack) ~= "table" then return false end
-    local rec = ST.EnchRecord(false)
+    local rec = ST.EnchView(false)
     local wx, wy = CellWorld(rec)
     if wx == nil then return false end
     local have = math.floor(tonumber(stack.count) or 0)
@@ -1721,7 +1814,7 @@ function ST.EnchSlotTarget(mx, my)
     if type(body) ~= "string" then return nil end
     local btn = tonumber(body:match("^btn(%d+)$"))
     if btn ~= nil then
-        local rec = ST.EnchRecord(false)
+        local rec = ST.EnchView(false)
         local pick = type(rec) == "table" and type(rec.offers) == "table"
             and rec.offers[btn] or nil
         if type(pick) ~= "table" then return nil end
@@ -1763,21 +1856,38 @@ end
 function ST.EnchOpen(kind, col, row)
     if kind ~= "enchant_table" and kind ~= "anvil" then return false end
     if tonumber(col) == nil or tonumber(row) == nil then return false end
+    local c, r = math.floor(tonumber(col)), math.floor(tonumber(row))
+    -- 同一方块重复触发打开时不重建面板，避免旧控件和新控件叠在一起
+    if ST.visible and ST.built == true and ST.kind == "ench" and ST.enchKind == kind and type(ST.cell) == "table"
+        and ST.cell.col == c and ST.cell.row == r then
+        ST.EnchRefresh()
+        return true
+    end
     if ST.visible then ST.Close() end
     ST.enchKind = kind
     ST.kind = "ench"
-    ST.cell = { col = math.floor(tonumber(col)), row = math.floor(tonumber(row)) }
+    ST.cell = { col = c, row = r }
     ST.pid = B.PlayerId()
-    ST.enchDim = MCF_CallScript(MCF_Target("_mcf"), -1, "mcf_enchant_player_dim", {ST.pid}, 0)
+    if ST.pid == nil then
+        ST.enchKind, ST.kind, ST.cell = nil, nil, nil
+        return false
+    end
+    ST.enchDim = tonumber(MCF_CallScript(MCF_Target("_mcf"), -1, "mcf_enchant_player_dim", {ST.pid}, 0)) or 0
     ST.status = ""
     ST.enchQueue = nil
     ST.enchHoverBtn = nil
     -- 先取一次等级：Build 之后立刻 Refresh，晚一拍会先闪一帧 "0 级"
     if type(ST.EnchPullLevel) == "function" then MCF_Invoke(ST.EnchPullLevel) end
-    -- 记录必须先就位：Build 之后第一帧 Refresh 就要读它
-    if ST.EnchRecord(true) == nil then
+    -- 共同记录与本机预测都要先就位：Build 之后第一帧 Refresh 就要读它
+    local rec = ST.EnchRecord(true)
+    if rec == nil or ST.EnchView(true) == nil then
         ST.enchKind, ST.kind, ST.cell = nil, nil, nil
         return false
+    end
+    -- 旧存档的共享台面先广播认领，收到 op5 后各端按同一顺序归到当前玩家
+    if rec.owner == nil then
+        ST.EnchBroadcast("MCF_EnchOrder", table.concat(
+            { ST.pid, ST.enchDim, ST.cell.col, ST.cell.row, kind == "anvil" and "V" or "T", 0, 5 }, "|"))
     end
     if not ST.EnchBuild() then
         ST.enchKind, ST.kind, ST.cell = nil, nil, nil
@@ -1792,9 +1902,22 @@ function ST.EnchOpen(kind, col, row)
 end
 -- 关闭：台面格里的东西交回主人（物理帧补做，按键回调里跨模组不可靠）
 function ST.EnchClose()
-    if type(ST.cell) == "table" then
-        ST.enchClosePending = { col = ST.cell.col, row = ST.cell.row,
-            kind = ST.enchKind, pid = ST.pid, dim = ST.enchDim }
+    if type(ST.cell) == "table" and ST.pid ~= nil then
+        local queue = ST.enchCloseQueue
+        if type(queue) ~= "table" then queue = {}; ST.enchCloseQueue = queue end
+        local duplicate = false
+        for i = 1, #queue do
+            local job = queue[i]
+            if job.pid == ST.pid and job.col == ST.cell.col and job.row == ST.cell.row
+                and job.kind == ST.enchKind and (job.dim or 0) == (ST.enchDim or 0) then
+                duplicate = true
+                break
+            end
+        end
+        if not duplicate then
+            queue[#queue + 1] = { col = ST.cell.col, row = ST.cell.row,
+                kind = ST.enchKind, pid = ST.pid, dim = ST.enchDim or 0 }
+        end
     end
     ST.EnchDestroy()
     ST.enchKind = nil
@@ -1804,11 +1927,16 @@ function ST.EnchClose()
 end
 -- 物理帧：把关闭时没交出去的台面物品交给主人；背包满了就散落回方块旁
 function ST.EnchFlushClose()
-    local job = ST.enchClosePending
-    if type(job) ~= "table" then return end
+    local queue = ST.enchCloseQueue
+    if type(queue) ~= "table" or #queue == 0 then return end
+    local job = queue[1]
     if not job.pid or #mcf_container_pending(job.pid) > 0 then return end
-    ST.enchClosePending = nil
-    sendOrder(job.pid, job.col, job.row, job.kind == "anvil" and "V" or "T", 4, job.dim)
+    if sendOrder(job.pid, job.col, job.row, job.kind == "anvil" and "V" or "T", 4, job.dim) then
+        table.remove(queue, 1)
+    else
+        job.tries = (job.tries or 0) + 1
+        if job.tries >= 180 then table.remove(queue, 1) end
+    end
 end
 -- 显示帧：三档悬停换图（变化才重画，避免每帧刷十几个控件）
 function ST.EnchHoverSync()
@@ -1835,25 +1963,49 @@ function ST.EnchPullLevel()
     if level ~= nil then ST.enchLevel = math.floor(tonumber(level) or 0) end
 end
 -- ===== 方块被拆 =====
--- 方块删除时冻结台面内容，交给世界物理帧逐堆确认归还。
+-- 方块删除时冻结该方块上所有玩家的台面内容，交给世界物理帧逐堆确认归还。
 function ST.EnchOnBroken(name, col, row, seed, dim)
-    local r, key = Root(false), stationKey(col, row, dim)
-    if not r or not key then return 0 end
+    local r = Root(false)
+    local c, rw = tonumber(col), tonumber(row)
+    if not r or c == nil or rw == nil then return 0 end
     local kind = name == "anvil" and "anvil" or "table"
-    local rec = r[kind][key]
-    if not rec then return 0 end
     local queue, n = r.breakDrops or {}, 0
     r.breakDrops = queue
-    local function add(stack, slot)
-        if not stack or (stack.count or 0) <= 0 then return end
-        local token = "enchbrk_" .. key .. "_" .. tostring(seed or rec.revision or 0) .. "_" .. slot
-        queue[#queue + 1] = { dim = dim or 0, col = col, row = row, stack = stack, token = token }
-        n = n + stack.count
+    local all = r[kind] or {}
+    local function sameBlock(rec)
+        return type(rec) == "table" and tonumber(rec.col) == math.floor(c)
+            and tonumber(rec.row) == math.floor(rw)
+            and (dim == nil or (tonumber(rec.dim) or 0) == (tonumber(dim) or 0))
     end
-    if kind == "anvil" then add(rec.left, "L"); add(rec.right, "R")
-    else add(rec.item, "I"); add({item = "lapis_lazuli", count = rec.lapis or 0}, "P") end
-    r[kind][key] = nil
-    if r.dirty then r.dirty[key] = nil end
+    local hasOwner = false
+    for _, rec in pairs(all) do
+        if sameBlock(rec) and rec.owner ~= nil then hasOwner = true; break end
+    end
+    for key, rec in pairs(all) do
+        if sameBlock(rec) and not (hasOwner and rec.owner == nil) then
+            local function add(stack, slot)
+                local count = type(stack) == "table" and math.floor(tonumber(stack.count) or 0) or 0
+                if count <= 0 then return end
+                local token = "enchbrk_" .. tostring(key) .. "_"
+                    .. tostring(seed or rec.revision or 0) .. "_" .. slot
+                queue[#queue + 1] = { dim = dim or rec.dim or 0, col = c, row = rw,
+                    stack = stack, token = token }
+                n = n + count
+            end
+            if kind == "anvil" then
+                add(rec.left, "L"); add(rec.right, "R")
+            else
+                add(rec.item, "I")
+                add({ item = "lapis_lazuli", count = rec.lapis or 0 }, "P")
+            end
+            all[key] = nil
+            if type(r.dirty) == "table" then r.dirty[key] = nil end
+        elseif sameBlock(rec) and rec.owner == nil then
+-- 同一方块已有归名记录：旧共享记录只做清理，不再二次掉落
+            all[key] = nil
+            if type(r.dirty) == "table" then r.dirty[key] = nil end
+        end
+    end
     return n
 end
 function ST.EnchFlushBroken() -- 跨脚本失败的散落条目保留到下一物理帧

@@ -726,6 +726,10 @@ function ST.Update(frame)
         local okClose2, closeErr2 = MCF_Invoke(ST.EnchFlushClose)
         if not okClose2 then STLog("ench-close failed: " .. tostring(closeErr2)) end
     end
+    if type(ST.EnchFlushOrders) == "function" then
+        local okOrder, orderErr = MCF_Invoke(ST.EnchFlushOrders)
+        if not okOrder then STLog("ench-order failed: " .. tostring(orderErr)) end
+    end
     if ST.kind == "ench" and frame % 5 == 0 and type(ST.EnchPullLevel) == "function" then
         MCF_Invoke(ST.EnchPullLevel)
     end
@@ -780,6 +784,12 @@ function ST.Reset()
     ST.kind = nil
     ST.cell = nil
     ST.ender = nil
+    ST.enchKind = nil
+    ST.enchDim = nil
+    ST.enchQueue = nil
+    ST.enchCloseQueue = nil
+    ST.enchOrderRetry = nil
+    ST.enchHoverBtn = nil
     ST.selected = 1
     ST.page = 1
     ST.status = ""

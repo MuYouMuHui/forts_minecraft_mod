@@ -832,6 +832,13 @@ function MCF_InventoryTransaction(packet)
     if not ok then MCFLog.Err("Tx", function() return "  APPLY error seq=" .. seq .. " " .. tostring(accepted) end); accepted = false end
     rec.inventoryAccepted = accepted == true
     N.Acknowledge(pid, seq, accepted)
+    -- 房主拒绝后立即排一份权威快照，避免发送端继续带着分叉状态跑
+    if accepted ~= true and Grid.Api.IsSyncHost() and type(N.inv) == "table" then
+        local s = N.inv
+        s.requests = s.requests or {}
+        if not s.requests[pid] then s.requests[pid] = (N.frame or 0) + s.ttl end
+        MCFLog.Info("Inv", "host rejected seq=" .. tostring(seq) .. " pid=" .. tostring(pid) .. " queue snapshot")
+    end
     return accepted
 end
 -- 本端实体查找：只返回"本端真的在模拟"的那个人物。
@@ -866,6 +873,7 @@ function N.InvReset()
     local s = N.inv -- 本机收发状态
     s.recv, s.last, s.need, s.requests, s.asked, s.seen = {}, {}, {}, {}, {}, {}
     s.beacons, s.nextBeacon, s.out = {}, 0, nil
+    s.bootAsked, s.hostLogged = nil, nil
 end
 -- 世界号与主包方块同步采用同一世代。
 function N.InvSerial()
@@ -1027,6 +1035,20 @@ function N.InvResyncStep(frame)
     s.frame = frame
     for pid, b in pairs(s.recv) do if frame - b.stamp > s.ttl then s.recv[pid] = nil end end
     if not Grid.Api.IsSyncHost() then
+        -- 首次进入世界先主动拉一遍所有玩家快照，避免只等同摘要触发
+        if not s.bootAsked then
+            s.bootAsked = true
+            local n = 0
+            local root = type(data) == "table" and data.mcfPlayers or nil
+            for k, rec in pairs(root and root.byId or {}) do
+                local pid = N.Int(k, 1, 159999)
+                if pid and type(rec) == "table" and rec.retired ~= true then
+                    s.need[pid] = frame + s.ttl
+                    n = n + 1
+                end
+            end
+            if n > 0 then MCFLog.Info("Inv", "client boot full resync players=" .. n) end
+        end
         local selected = nil -- 本帧优先发送编号最小的修复请求
         for pid, expires in pairs(s.need) do
             if expires < frame then s.need[pid] = nil
@@ -1045,6 +1067,10 @@ function N.InvResyncStep(frame)
         end
         table.sort(s.beacons, function(a, b) return a > b end)
         s.nextBeacon = frame + s.interval
+        if #s.beacons > 0 and not s.hostLogged then
+            s.hostLogged = true
+            MCFLog.Info("Inv", "host digest active players=" .. #s.beacons)
+        end
     end
     local pid = s.beacons[#s.beacons] -- 每帧最多一个玩家摘要
     if pid then
