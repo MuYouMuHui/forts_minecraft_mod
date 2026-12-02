@@ -1434,6 +1434,75 @@ function ST.EnchSeedReroll(teamId) -- 兼容外部主动刷新请求；共同接
     if ST.EnchBroadcast("MCF_EnchSeed", team .. "|" .. seed) then return seed end
     return 0
 end
+-- 台面记录按玩家分桶，结算只在该玩家的那一端做：各端经验余额与背包空间并不相同，
+-- 各自重跑结算会让"台面清空"分叉，重进时按主机基线把已经交付的物品又读回来。
+local function LocalSide()
+    if type(GetLocalClientIndex) ~= "function" then return nil end
+    local n = tonumber(GetLocalClientIndex())
+    if n == nil then return nil end
+    return math.floor(n)
+end
+local function IsMine(pid)
+    local side = LocalSide()
+-- 拿不到本机客户端号：退回各端都结算的旧行为，宁可分叉也不要让台面整个不结算
+    if side == nil then return true end
+    local p = tonumber(pid)
+    if p == nil then return false end
+    return math.floor(p / 10000) == side
+end
+-- 清空结果按绝对值广播，其他端只照抄：T 带剩余物与青金石余量，V 带两格是否清空
+local function SendConsume(rec, kind, clearLeft, clearRight)
+    if type(rec) ~= "table" then return false end
+    local seg = { "A", math.floor(tonumber(rec.owner) or 0), math.floor(tonumber(rec.dim) or 0),
+        math.floor(tonumber(rec.col) or 0), math.floor(tonumber(rec.row) or 0), kind,
+        math.floor(tonumber(rec.revision) or 0) }
+    if kind == "T" then
+        local item, count = "", 0
+        if type(rec.item) == "table" and type(rec.item.item) == "string" and rec.item.item ~= "" then
+            item, count = rec.item.item, math.floor(tonumber(rec.item.count) or 0)
+        end
+        seg[#seg + 1] = item
+        seg[#seg + 1] = count
+        seg[#seg + 1] = math.floor(tonumber(rec.lapis) or 0)
+    else
+        seg[#seg + 1] = clearLeft == 1 and 1 or 0
+        seg[#seg + 1] = clearRight == 1 and 1 or 0
+    end
+    return ST.EnchBroadcast("MCF_EnchOrder", table.concat(seg, "|"))
+end
+-- 收到清空回执：只写台面，不结算。版本号不大于本机的包直接丢（幂等）
+local function ApplyConsume(seg)
+    local pid = math.floor(tonumber(seg[2]) or 0)
+    local dim = math.floor(tonumber(seg[3]) or 0)
+    local col = math.floor(tonumber(seg[4]) or 0)
+    local row = math.floor(tonumber(seg[5]) or 0)
+    local kind = seg[6]
+    local rev = math.floor(tonumber(seg[7]) or 0)
+    if pid <= 0 or rev <= 0 or (kind ~= "T" and kind ~= "V") then return false end
+    local r = Root(false)
+    if r == nil then return false end
+    local field = (kind == "T") and "table" or "anvil"
+    local key = stationKey(col, row, dim, pid)
+    local rec = key and r[field][key] or nil
+    if type(rec) ~= "table" then
+        local legacy = r[field][KeyOf(col, row)]
+        if type(legacy) == "table" and legacy.owner == nil then rec = legacy end
+    end
+    if type(rec) ~= "table" then return false end
+    if (tonumber(rec.revision) or 0) >= rev then return true end
+    if kind == "T" then
+        local item, count = seg[8] or "", math.floor(tonumber(seg[9]) or 0)
+        rec.item = (item ~= "" and count > 0) and { item = item, count = count } or nil
+        rec.lapis = math.floor(tonumber(seg[10]) or 0)
+    else
+        if tonumber(seg[8]) == 1 then rec.left = nil end
+        if tonumber(seg[9]) == 1 then rec.right = nil end
+    end
+    rec.offers = nil
+    rec.revision = rev
+    if (tonumber(r.seq) or 0) < rev then r.seq = rev end
+    return true
+end
 local function payAndDeliver(pid, rec, anvil, cost, output, op) -- 核心包一次确认费用与出货
     local token = string.format("ench_%d_%d_%d_%d_%d_%d_%d", pid, rec.dim or 0, rec.col, rec.row, rec.revision or 0,
         anvil and 1 or 0, op)
@@ -1461,6 +1530,7 @@ local function orderTable(pid, rec, option) -- 余额、词条和青金石均通
     rec.item, rec.lapis, rec.offers = extra, rec.lapis - pick.lapis, nil
     reroll(rec)
     bump(rec)
+    SendConsume(rec, "T")
 -- 书没消耗完：剩下的那摞还在台面上，按新台面重出一轮档位
     if extra ~= nil then ST.EnchDirty(rec) end
     return true
@@ -1472,6 +1542,7 @@ local function orderAnvil(pid, rec) -- 共同铁砧产物先验后交付
     if PackEnch(rec.left and rec.left.ench) ~= PackEnch(result.ench) then reroll(rec) end
     rec.left, rec.right = nil, nil
     bump(rec)
+    SendConsume(rec, "V", 1, 1)
     return true
 end
 local function returnInputs(pid, rec, anvil) -- 每个退还槽成功后才清空，失败物品留在台面
@@ -1484,6 +1555,7 @@ local function returnInputs(pid, rec, anvil) -- 每个退还槽成功后才清�
             if field == "lapis" then rec.lapis = 0 else rec[field] = nil end
             if field == "item" then rec.offers = nil end
             bump(rec)
+            SendConsume(rec, anvil and "V" or "T", field == "left" and 1 or 0, field == "right" and 1 or 0)
         end
     end
     return true
@@ -1491,6 +1563,11 @@ end
 local orderApplying = false
 function ST.EnchOrder(payload) -- 共同事件只接收位置、玩家、版本和选择
     if type(payload) ~= "string" then return false end
+    if string.sub(payload, 1, 2) == "A|" then
+        local seg = {}
+        for part in (payload .. "|"):gmatch("(.-)|") do seg[#seg + 1] = part end
+        return ApplyConsume(seg)
+    end
     local ps, dim, c, row, kind, rev, op = payload:match("^(%d+)|(%d+)|(%d+)|(%d+)|([TV])|(%d+)|(%d)$")
     local pid = tonumber(ps)
     if not pid or pid <= 0 or pid > 159999 then return false end
@@ -1512,6 +1589,8 @@ function ST.EnchOrder(payload) -- 共同事件只接收位置、玩家、版本�
         end
         return true
     end
+-- 非本人端不结算：等本人的清空回执到了照抄台面值
+    if not IsMine(pid) then return true end
     local rec = r and r[anvil and "anvil" or "table"][stationKey(c, row, tonumber(dim), pid)]
     if not rec and r then
         local legacy = r[anvil and "anvil" or "table"][KeyOf(c, row)]
@@ -1564,7 +1643,7 @@ end
 -- 旧版把附魔成品留在台面、关界面才归还，退局时归还队列会被清掉，重进就卡在台里。
 -- 进局后 10 秒内把本机玩家名下台面里遗留的成品还回背包（一次性补账）。
 -- 只认"已带词条"的台面物品：正常流程里它是产物，玩家不会主动往里放。
-function sweepStaleContents()
+sweepStaleContents = function()
     local frame = tonumber(ST.frame) or 0
     if ST.enchBootFrame == nil then ST.enchBootFrame = frame end
     if frame - ST.enchBootFrame > 250 then return end
@@ -1578,7 +1657,10 @@ function sweepStaleContents()
         local stale = owner ~= nil and math.floor(owner / 10000) == client
             and type(rec.item) == "table" and UnpackEnch(rec.item.ench) ~= nil
         if stale and sent[key] ~= (rec.revision or 0) then
-            if sendOrder(owner, rec.col, rec.row, "T", 4, rec.dim) then sent[key] = rec.revision or 0 end
+            -- 结算时成品已经进过背包，这条台面记录是重复物：只清台面，不再交付
+            rec.item, rec.offers, rec.lapis = nil, nil, 0
+            bump(rec)
+            if SendConsume(rec, "T") then sent[key] = rec.revision or 0 end
         end
     end
 end
