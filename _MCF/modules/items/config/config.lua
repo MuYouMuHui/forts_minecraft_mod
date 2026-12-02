@@ -12,6 +12,12 @@ MCFItems.Config = {
 -- world units (1 cell = 128 units by default; falls back to grid info)
     ItemSize = 53.0,
     ItemZ = -165,
+-- 每显示帧最多新建多少个掉落物控件（批量生成时给引擎留余量，避免整批被拒）
+    MaxViewCreatesPerFrame = 8,
+-- 每显示帧补建预算（RepairViews 用）
+    ViewRepairBudget = 8,
+-- 同一颗掉落物连续补建多少次后转入低频重试（每 500 帧一次，不再永久放弃）
+    ViewRepairMaxTries = 120,
 -- pick up radius in cells（玩家模块会显式传半径；这里只是兜底）
     PickupRadius = 2,
 -- 拾取时间限制（需求：重新加回 1 秒拾取间隔，并彻底堵住重复拾取）：

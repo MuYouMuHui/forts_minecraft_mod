@@ -184,7 +184,7 @@ function __MCF_SCOPE.Actors.DropAll(actor, keyPrefix)
 -- 也就是"任何掉落生成后 1 秒内谁都捡不起"，见 02_simulation 的 EffectivePickupDelay）
 -- 耐久跟着掉落走：整格丢出带上这一格的耐久；附魔同样随掉落保留
                 if __MCF_SCOPE.Actors.BroadcastDrop(item, count, x, y,
-                    prefix .. tostring(i) .. ":", j * unit * 5.0, up * unit * 1.4, 0, entry.dur, entry.ench) then
+                    prefix .. tostring(i) .. ":", j * unit * 5.0, up * unit * 1.4, 0, entry.dur, entry.ench, i) then
                     MCFPlayers.SetSlot(actor, i, "", 0)
                     if pid ~= nil then MCF_Invoke(__MCF_SCOPE.Actors.BroadcastSlot, pid, i) end
                     dropped = dropped + 1
@@ -276,34 +276,15 @@ function __MCF_SCOPE.Actors.BroadcastDrop(item, count, x, y, key, vx, vy, pickup
     local localOk = false
     if type(MCF_CallScript) == "function" then
         local okC, ret = MCF_Invoke(mcf_items_drop_from_player, item, count, x, y, dropKey, vx, vy, pickupDelay, 0.94, nil, durValue, ench)
-        localOk = okC
+        localOk = okC and ret ~= false
         if not okC then
             __MCF_SCOPE.Emit("drop spawn call failed: " .. tostring(ret))
         elseif ret == false then
             __MCF_SCOPE.Emit("drop spawn skipped (dedupe or bad args)")
         end
     end
--- 2) 同步事件：所有实例（含本机）按同一个 key 生成同一颗
--- 载荷对齐物品模块的 MCF_DropSpawn 分段（收端同一个解析器）：
--- item|count|x|y|key|vx|vy|dim|pickupDelay|drag[|dur]
-    if type(SendScriptEvent) == "function" then
-        local payload = table.concat({
-            item, tostring(count),
-            string.format("%d", math.floor(x + 0.5)),
-            string.format("%d", math.floor(y + 0.5)),
-            dropKey,
-            string.format("%d", math.floor(vx + 0.5)),
-            string.format("%d", math.floor(vy + 0.5)),
-            tostring(math.floor(tonumber(Blocks and Blocks.viewDim or 0) or 0)),
-            tostring(pickupDelay), "0.94",
-        }, "|")
-        if durValue ~= nil then
-            payload = payload .. "|" .. tostring(math.floor(durValue))
-        end
-        local ok = MCF_Invoke(SendScriptEvent, "MCF_PlayerDrop",
-            string.format("%q", payload), MCF_Target("_mcf_players"), true)
-        if ok then return true end
-    end
+-- 2) 旧的 MCF_PlayerDrop 转发通道已由原子事务替代（N.Install 里注册为 no-op），
+-- 这里不再重复发；本地调用失败就返回 false，让调用方把物品放回去。
     if localOk then return true end
     __MCF_SCOPE.Emit("drop: no sync channel available")
     return false
@@ -424,9 +405,10 @@ function __MCF_SCOPE.Actors.DropSelected(all)
     __MCF_SCOPE.State.pendingDrops[#__MCF_SCOPE.State.pendingDrops + 1] = {
         item = entry.item, count = count,
         x = dropX, y = dropY, vx = vx, vy = vy, key = dropKey,
--- 整格丢出时耐久 / 附魔跟着掉落走（部分丢出只剩堆叠类，耐久物品单件不会走这）
-        dur = (count >= have) and entry.dur or nil,
-        ench = (count >= have) and entry.ench or nil,
+        actor = actor, slot = slot,
+-- 耐久 / 附魔跟着掉出的这一份走（部分丢出时剩余堆叠仍保留原词条）
+        dur = entry.dur,
+        ench = entry.ench,
     }
     __MCF_SCOPE.Emit(string.format("drop: slot=%s item=%s count=%d have=%d key=%s",
         tostring(slot), tostring(entry.item), count, have, tostring(dropKey)))

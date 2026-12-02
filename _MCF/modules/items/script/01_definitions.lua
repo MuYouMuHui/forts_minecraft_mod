@@ -824,12 +824,26 @@ function __MCF_SCOPE.DeleteView(id)
     if type(stale) ~= "table" then stale = {}; __MCF_SCOPE.Items.stale = stale end
     stale[name] = 0
 end
+-- 每显示帧的控件创建预算：批量进出维度时避免一次塞给引擎过多请求。
+local function TakeViewBudget()
+    local items = __MCF_SCOPE.Items
+    local frame = tonumber(items.frameNo) or 0
+    if items.viewBudgetFrame ~= frame then
+        items.viewBudgetFrame = frame
+        items.viewBudgetUsed = 0
+    end
+    local cap = math.max(1, math.floor(tonumber(__MCF_SCOPE.Config.MaxViewCreatesPerFrame) or 8))
+    if (items.viewBudgetUsed or 0) >= cap then return false end
+    items.viewBudgetUsed = (items.viewBudgetUsed or 0) + 1
+    return true
+end
 function __MCF_SCOPE.CreateView(it)
     if type(AddSpriteControl) ~= "function" then return end
 -- 维度闸门：只在"这颗掉落物所属维度 == 本机当前视图维度"时才建控件。
 -- 不加这一道，主世界掉的东西会在下界视口里按同一套世界坐标画出来，
 -- 表现为"地图上飘着几颗捡不到的东西"。
     if __MCF_SCOPE.ItemDimOf(it) ~= __MCF_SCOPE.CurrentViewDim() then return end
+    if not TakeViewBudget() then return end
     local name = __MCF_SCOPE.ViewName(it.id)
     __MCF_SCOPE.WithControlFrame(1, function()
         MCF_Invoke(DeleteControl, "", name)

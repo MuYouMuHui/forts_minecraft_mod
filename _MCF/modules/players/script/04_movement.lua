@@ -17,6 +17,18 @@ local function HasEnch(ench)
     return type(ench) == "string" and ench ~= ""
 end
 local glintDiag = nil  -- 手持附魔判定上次的签名（只换物品时打一行日志）
+-- 丢弃请求没进事务时，把已经预先扣掉的物品放回去，避免"扣了没掉"。
+local function RestoreDrop(d)
+    local actor = d.actor or __MCF_SCOPE.State.controlled
+    if actor == nil then return false end
+    local slot = tonumber(d.slot)
+    local entry = slot and MCFPlayers.Slot(actor, slot) or nil
+    if slot ~= nil and entry == nil then
+        return MCFPlayers.SetSlot(actor, slot, d.item, d.count, d.dur, d.ench) == true
+    end
+    local got = MCFPlayers.AddItem(actor, d.item, d.count, d.dur, d.ench)
+    return (tonumber(got) or 0) >= (tonumber(d.count) or 0)
+end
 function __MCF_SCOPE.Actors.FlushPendingDrops()
     local list = __MCF_SCOPE.State.pendingDrops
     if type(list) ~= "table" or #list == 0 then return 0 end
@@ -26,9 +38,11 @@ function __MCF_SCOPE.Actors.FlushPendingDrops()
         local d = list[i]
         if type(d) == "table" and type(d.item) == "string" and d.item ~= "" then
             local ok = __MCF_SCOPE.Actors.BroadcastDrop(d.item, d.count, d.x, d.y,
-                d.key, d.vx, d.vy, nil, d.dur, d.ench)
+                d.key, d.vx, d.vy, nil, d.dur, d.ench, d.slot)
             if ok ~= true then
-                __MCF_SCOPE.Emit("drop: flush failed for " .. tostring(d.item))
+                local back = RestoreDrop(d)
+                __MCF_SCOPE.Emit("drop: flush failed for " .. tostring(d.item)
+                    .. " restored=" .. tostring(back))
             else
                 n = n + 1
             end

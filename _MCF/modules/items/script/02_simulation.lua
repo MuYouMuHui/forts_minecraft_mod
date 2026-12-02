@@ -708,6 +708,15 @@ function mcf_items_resync_broadcast()  -- 房主重发全部在场掉落物
     end
     return mcf_items_spawn_batch(events)
 end
+-- 某端掉落生成失败时向房主请求一次全量重发（限频 5 秒），按 key 去重。
+function MCF_DropResyncRequest(params)
+    if not __MCF_SCOPE.IsAuthority() then return false end
+    local frame = tonumber(type(data) == "table" and data.mcfFrame or nil) or 0
+    if frame - (tonumber(data.mcfDropResyncAt) or -9999) < 125 then return false end
+    data.mcfDropResyncAt = frame
+    mcf_items_resync_broadcast()
+    return true
+end
 -- 这颗掉落是不是这名玩家自己丢出来的。
 -- 判定丢出者：掉落 key 形如 "drop:<客户端号>:…"（第二段是客户端号
 -- 0..15）、"wb:<客户端号或playerId>:…"（工作台两种都可能出现）或

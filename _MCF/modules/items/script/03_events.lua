@@ -547,11 +547,19 @@ function __MCF_SCOPE.RepairViews(budget)
                 __MCF_SCOPE.Items.views[it.id] = name
                 __MCF_SCOPE.Items.PositionView(it, true)
             else
--- ② 真的没有才补建；同一颗最多试 120 次（约 2 秒），之后放弃，
--- 避免引擎始终拒绝时每帧狂删狂建。
-                local t = tonumber(tries[it.id]) or 0
-                if t < 120 then
+-- ② 真的没有才补建：连续失败到上限后转入低频重试（每 500 帧一次），
+-- 不永久放弃——只要共同账本里还有这颗，画面上迟早要补出来。
+                local maxTries = math.max(1, math.floor(tonumber(__MCF_SCOPE.Config.ViewRepairMaxTries) or 120))
+                local frameNo = tonumber(__MCF_SCOPE.Items.frameNo) or 0
+                local nextTry = __MCF_SCOPE.Items.repairNext
+                if type(nextTry) ~= "table" then nextTry = {}; __MCF_SCOPE.Items.repairNext = nextTry end
+                if frameNo >= (tonumber(nextTry[it.id]) or 0) then
+                    local t = tonumber(tries[it.id]) or 0
                     tries[it.id] = t + 1
+                    if t + 1 >= maxTries then
+                        tries[it.id] = 0
+                        nextTry[it.id] = frameNo + 500
+                    end
                     __MCF_SCOPE.CreateView(it)
                     n = n + 1
                 end
@@ -563,9 +571,11 @@ end
 -- 模组自己的显示帧回调（引擎若派发就直接生效）
 function MCFItems.OnDraw(timeDelta)
     if __MCF_SCOPE.MCFScriptDisabled() then return end
-    MCF_Invoke(__MCF_SCOPE.RepairViews, 4)
+    local budget = tonumber(__MCF_SCOPE.Config.ViewRepairBudget) or 4
+    MCF_Invoke(__MCF_SCOPE.RepairViews, budget)
 end
 -- 框架入口：_MCF 的 OnDraw 也会调这个，两条通道走同一份补建逻辑
 function mcf_items_on_draw()
-    return __MCF_SCOPE.RepairViews(4)
+    local budget = tonumber(__MCF_SCOPE.Config.ViewRepairBudget) or 4
+    return __MCF_SCOPE.RepairViews(budget)
 end

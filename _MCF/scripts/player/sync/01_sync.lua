@@ -7,6 +7,18 @@ local function WorldCall(name, ...) -- 跨脚本调用不是网络传输
     if type(MCF_CallScript) ~= "function" then return nil end
     return MCF_CallScript(MCF_Target("_mcf_functions"), -1, name, { ... }, nil)
 end
+-- 附魔段只做结构校验：各端词条表可能随模组版本不同，不能据此拒绝整笔事务。
+local function ValidEnchText(text)
+    if text == nil or text == "" then return true end
+    if #text > 240 or text:find("[^%w_%+:%%]") then return false end
+    for pair in text:gmatch("[^%+]+") do
+        local id, level = pair:match("^([%w_]+):(%d+)$")
+        if not id or #id > 40 then return false end
+        local n = tonumber(level)
+        if not n or n < 1 or n > 255 then return false end
+    end
+    return true
+end
 local SID = MCF_SID  -- 主包加载器（装载期捕获，其他模组再次引导不会改写）
 N.shared = false  -- 当前是否处于共同事件内
 N.localData = nil  -- 本地预测副本 不参与引擎 data 序列化
@@ -318,7 +330,8 @@ function N.Refresh()  -- 物理帧开始刷新共同生命值 同时保留尚未
 end
 -- 本机物品丢弃和对应的槽位变更共用一笔事务。
 -- ench（可选）：丢弃带附魔物品时随掉落保留词条（包串或数字等级表）。
-function N.QueueDrop(item, count, x, y, key, vx, vy, pickupDelay, dur, drag, ench)
+-- slot（可选）：来源槽位；给了就只提交该槽位，避免其它槽位冲突拖累整笔丢弃。
+function N.QueueDrop(item, count, x, y, key, vx, vy, pickupDelay, dur, drag, ench, slot)
     local actor = MCFActors.GetControlled()
     if not actor or not N.Alive(actor.playerId) or type(item) ~= "string" or #item > 80
         or not item:match("^[%w_]+$") or not N.Int(count, 1, 65535) then return false end
@@ -326,7 +339,10 @@ function N.QueueDrop(item, count, x, y, key, vx, vy, pickupDelay, dur, drag, enc
     if not x or not y or x ~= x or y ~= y or math.abs(x) > 10000000 or math.abs(y) > 10000000 then return false end
     local pid = tostring(actor.playerId)
     local queue = N.drops[pid] or {}
-    if #queue >= 128 then return false end
+    if #queue >= 64 then
+        if MCFLog then MCFLog.Count("drop_queue_full", 1, "Warn") end
+        return false
+    end
     local line = { "D", item, math.floor(count), string.format("%.3f", x), string.format("%.3f", y),
         string.format("%.3f", tonumber(vx) or 0), string.format("%.3f", tonumber(vy) or 0),
         tonumber(pickupDelay) or 0, tonumber(drag) or 0.94 }
@@ -339,6 +355,14 @@ function N.QueueDrop(item, count, x, y, key, vx, vy, pickupDelay, dur, drag, enc
         line[#line + 1] = pack
     end
     line.localKey = key
+    slot = tonumber(slot)
+    if slot ~= nil then
+        slot = math.floor(slot)
+        if slot < 1 or slot > (P.SLOT_COUNT or 36) then slot = nil end
+    end
+    line.localSlot = slot
+    line.localItem = item
+    line.localCount = math.floor(count)
     N.drops[pid], queue[#queue + 1] = queue, line
     return true
 end
@@ -353,9 +377,39 @@ function mcf_items_cancel_pending_drop(key)
     return false
 end
 function N.Build(pid, rec, common)  -- 构建具有旧值校验的原子物品事务
+    local drops = N.drops[pid] or {}  -- 本机等待提交的掉落请求
+-- 丢弃只提交来源槽位：疯狂丢弃时，别的槽位/容器的旧值冲突不该拖垮整笔丢弃。
+    local dropOnly, dropSlots = #drops > 0, {}
+    for i = 1, #drops do
+        local s = tonumber(drops[i].localSlot)
+        if s ~= nil then dropSlots["S:" .. s] = true else dropOnly = false end
+    end
+    if dropOnly then
+        local keep, restored = {}, false
+        for i = 1, #drops do
+            local line = drops[i]
+            local s = tonumber(line.localSlot)
+            local old = s and common.slots and common.slots[s]
+            if s and old and old.item == line.localItem
+                and (tonumber(old.count) or 0) >= (tonumber(line.localCount) or 0) then
+                keep[#keep + 1] = line
+            else
+-- 来源格已经对不上：撤销本机预扣，避免后面变成一笔“只扣不生成”的普通事务。
+                if s then rec.slots[s] = old and N.Copy(old) or nil; restored = true end
+                if MCFLog then MCFLog.Count("drop_stale", 1, "Warn") end
+            end
+        end
+        if restored then N.Aggregate(rec) end
+        drops, dropSlots = keep, {}
+        for i = 1, #drops do dropSlots["S:" .. tonumber(drops[i].localSlot)] = true end
+        N.drops[pid] = #drops > 0 and drops or nil
+        if #drops == 0 then dropOnly = false end
+    end
     local lines = { "R," .. tostring(tonumber(common.inventoryRevision) or 0) }  -- 事务版本头
     local operations = 0  -- 有效修改数量
+    local wrote = {}  -- 已写入的槽位
     N.Fields(rec, function(kind, field, index)  -- 固定顺序收集所有改变的槽位
+        if dropOnly and not dropSlots[kind .. ":" .. index] then return end
         local old = common[field] and common[field][index]  -- 最新共同槽位
         local new = rec[field] and rec[field][index]  -- 本机目标槽位
 -- 耐久也是槽位状态：弓 / 弩这类本机消耗要能进事务（0 段 = 无耐久）
@@ -368,26 +422,44 @@ function N.Build(pid, rec, common)  -- 构建具有旧值校验的原子物品�
             local oi, oc = N.Stack(old)  -- 共同物品名及数量
             local ni, nc = N.Stack(new)  -- 目标物品名及数量
             local line = table.concat({ kind, tostring(index), oi, tostring(oc), ni, tostring(nc) }, ",")
-            if oldDur ~= nil or newDur ~= nil or oldEnch ~= "" or newEnch ~= "" then
+-- 丢弃整格时不校验也不写来源槽的附魔：只核对物品/数量；部分丢出仍带附魔以保留剩余堆叠。
+            local dropSlot = dropOnly and dropSlots[kind .. ":" .. index] == true
+            local dropClear = dropSlot and (ni == "" or nc == 0)
+            if oldDur ~= nil or newDur ~= nil or ((oldEnch ~= "" or newEnch ~= "") and not dropClear) then
                 line = line .. "," .. tostring(oldDur or 0) .. "," .. tostring(newDur or 0)
-                if oldEnch ~= "" or newEnch ~= "" then
+                if not dropClear and (oldEnch ~= "" or newEnch ~= "") then
                     line = line .. "," .. oldEnch .. "," .. newEnch
                 end
             end
             lines[#lines + 1] = line
+            wrote[kind .. ":" .. index] = true
             operations = operations + 1
         end
     end)
-    local container = WorldCall("mcf_container_pending", tonumber(pid))  -- 本地容器预测变化
-    if type(container) == "table" then
-        for index = 1, #container do  -- 记录需要一同提交的箱子或熔炉修改
-            lines[#lines + 1] = container[index]
-            operations = operations + 1
+    local container = nil
+    if not dropOnly then
+        container = WorldCall("mcf_container_pending", tonumber(pid))  -- 本地容器预测变化
+        if type(container) == "table" then
+            for index = 1, #container do  -- 记录需要一同提交的箱子或熔炉修改
+                lines[#lines + 1] = container[index]
+                operations = operations + 1
+            end
         end
     end
-    local drops = N.drops[pid] or {}  -- 本机等待提交的掉落请求
-    for index = 1, #drops do lines[#lines + 1] = table.concat(drops[index], ","); operations = operations + 1 end  -- 固定队列顺序
-    if operations == 0 then return nil end
+    for index = 1, #drops do  -- 固定队列顺序
+        local line = drops[index]
+        local s = tonumber(line.localSlot)
+        if s == nil or wrote["S:" .. s] then
+            lines[#lines + 1] = table.concat(line, ",")
+            operations = operations + 1
+        elseif MCFLog then
+            MCFLog.Count("drop_stale", 1, "Warn")
+        end
+    end
+    if operations == 0 then
+        N.drops[pid] = nil
+        return nil
+    end
     local body = table.concat(lines, ";")  -- 事务正文
 -- 日志精简：不再逐事务打 build 全文（一局几千行），
 -- 排查回滚/拒绝时看 REJECT 行里自带的槽位对照就够。
@@ -399,6 +471,12 @@ function N.Pump(frame)  -- 仅在物理帧发送有界事务片段
     N.CaptureCursors()
     N.Refresh()
     if type(SendScriptEvent) ~= "function" then return end
+-- 本端有掉落生成失败时，向房主请求一次全量重发（限频 5 秒）。
+    if (N.dropSpawnFail or 0) > 0 and (tonumber(frame) or N.frame or 0) - (N.dropResyncFrame or -9999) >= 125 then
+        N.dropSpawnFail = 0
+        N.dropResyncFrame = tonumber(frame) or N.frame or 0
+        SendScriptEvent("MCF_DropResyncRequest", "", MCF_Target("_mcf_items"), true)
+    end
 -- 击杀死亡确认广播（防不同步）：命中事件帧里排队的绝对死亡
 -- 确认在这里统一发出（本模组自己的物理帧是干净的发送时机）。
 -- 接收端 MCF_PlayerVitalsKilled 按死亡帧幂等强制死亡，漏掉命中事件的
@@ -529,10 +607,8 @@ function N.Apply(pid, body, seq)  -- 在共同事件内先验证全部操作 再
 -- 第 11 段可选 = 附魔包串（附魔掉落保留词条）；第 10 段耐久可以写 0 占位
             if #values == 11 then
                 if not N.Int(values[10], 0, math.max(1, math.min(65535, P.MaxDurOf(values[2])))) then return false end
-                if type(MCF_ENCH) ~= "table" or type(MCF_ENCH.ValidPack) ~= "function"
-                    or not MCF_ENCH.ValidPack(values[2], values[11]) then return false end
+                if not ValidEnchText(values[11]) then return false end
             end
-            accountLegacy(legacy, values[2], values[11], count)
             drops[#drops + 1] = values
         else
             local field, index = PlayerField(kind, values[2])  -- 目标玩家槽位
@@ -553,9 +629,8 @@ function N.Apply(pid, body, seq)  -- 在共同事件内先验证全部操作 再
             end
             if (#values ~= 6 and #values ~= 8 and #values ~= 10) or not field or index == nil or (#values ~= 6 and (oldDur == nil or newDur == nil))
                 or not N.ValidStack(values[3], oldCount) or not N.ValidStack(values[5], newCount) then TxReject("tx_bad_slot_line"); return false end
--- 附魔段合法性：新附魔过词条注册表校验（等级上限 / 分组 / 互斥）
-            if #values == 10 and (type(MCF_ENCH) ~= "table" or type(MCF_ENCH.ValidPack) ~= "function"
-                or (newEnch ~= "" and not MCF_ENCH.ValidPack(values[5], newEnch))) then
+-- 附魔段合法性：只做结构校验（各端词条表可能不同，不能据此拒绝整笔事务）
+            if #values == 10 and (not ValidEnchText(oldEnch) or not ValidEnchText(newEnch)) then
                 TxReject("tx_slot_ench_pack")
                 return false
             end
@@ -634,11 +709,21 @@ function N.Apply(pid, body, seq)  -- 在共同事件内先验证全部操作 再
         if delta > 0 then TxReject("tx_ench_slot"); return false end
     end
     local prefix = "tx:" .. pid .. ":" .. seq .. ":" -- 此世界内稳定的掉落身份
+    local dropSkip = nil
     if #drops > 0 then
         if type(MCFItems) ~= "table" or type(MCFItems.CanSpawn) ~= "function" or type(MCFItems.Spawn) ~= "function" then return false end
+        local st = type(data) == "table" and data.mcfItems or nil
         for i = 1, #drops do
             local drop = drops[i] -- 全部掉落先预检，随后无中断地提交
-            if not MCFItems.CanSpawn(drop[2], tonumber(drop[4]), tonumber(drop[5]), prefix .. i) then return false end
+            if not MCFItems.CanSpawn(drop[2], tonumber(drop[4]), tonumber(drop[5]), prefix .. i) then
+-- 重发/重复事务：这颗已经在账本里就不再生一次，也不因此废掉整笔背包扣减。
+                if st and type(st.byKey) == "table" and st.byKey[prefix .. i] ~= nil then
+                    dropSkip = dropSkip or {}
+                    dropSkip[i] = true
+                else
+                    return false
+                end
+            end
         end
     end
     if #containers > 0 and WorldCall("mcf_container_apply", containers, tonumber(pid), seq, frame, Grid.Api.WorldSerial(), caps, rec.teamId) ~= true then
@@ -683,8 +768,15 @@ function N.Apply(pid, body, seq)  -- 在共同事件内先验证全部操作 再
         rec.offhandFrame = tonumber(type(data) == "table" and data.mcfFrame or nil) or 0
     end
     for index = 1, #drops do  -- 固定顺序生成与扣除绑定的掉落
-        local drop = drops[index]  -- 当前掉落参数
-        MCFItems.Spawn(drop[2], tonumber(drop[3]), tonumber(drop[4]), tonumber(drop[5]), prefix .. index, tonumber(drop[6]), tonumber(drop[7]), tonumber(drop[8]), tonumber(drop[9]), tonumber(rec.worldIndex) or 0, tonumber(drop[10]), drop[11])
+        if dropSkip == nil or not dropSkip[index] then
+            local drop = drops[index]  -- 当前掉落参数
+            local spawned = MCFItems.Spawn(drop[2], tonumber(drop[3]), tonumber(drop[4]), tonumber(drop[5]), prefix .. index, tonumber(drop[6]), tonumber(drop[7]), tonumber(drop[8]), tonumber(drop[9]), tonumber(rec.worldIndex) or 0, tonumber(drop[10]), drop[11])
+-- 生成失败（控件被拒 / 本端账本异常）时留痕，并向房主请求一次全量重发。
+            if not spawned then
+                N.dropSpawnFail = (N.dropSpawnFail or 0) + 1
+                if MCFLog then MCFLog.Count("drop_spawn_fail", 1, "Warn") end
+            end
+        end
     end
     N.BumpInventory(rec)
     N.Aggregate(rec)
