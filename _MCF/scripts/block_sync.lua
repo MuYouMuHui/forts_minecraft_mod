@@ -8,6 +8,14 @@ Sync.CFG = { interval = 75, recentMax = 256, recentPerFrame = 2, recentTTL = 250
 local function Frame()
     return math.floor(tonumber(data and data.mcfFrame) or 0)
 end
+-- 把一条改动记录的坐标归一成数字并写回；无法归一返回 false
+local function Coords(e)
+    if type(e) ~= "table" then return false end
+    local dim, col, row = tonumber(e.dim) or 0, tonumber(e.col), tonumber(e.row)  -- 维度 / 列 / 行
+    if col == nil or row == nil then return false end
+    e.dim, e.col, e.row = dim, col, row
+    return true
+end
 -- 引擎恢复的改动表是持久存储，收发状态只保存在本机。
 local function Shared()
     data = data or {}
@@ -54,9 +62,10 @@ local function Ready(dim)
 end
 -- 只读目标维度的实格，不把本机预测当成已提交结果。
 function Sync.NameAt(dim, col, row)
-    if not Ready(dim) or not Layout.InRange(col, row) then return nil end
+    local d, c, r = tonumber(dim) or 0, tonumber(col), tonumber(row)  -- 归一后的维度 / 列 / 行
+    if c == nil or r == nil or not Ready(d) or not Layout.InRange(c, r) then return nil end
     local previous = Blocks.SetPredictBlind(true) -- 查询完成后恢复本机视图
-    local ok, value = pcall(Blocks.WithViewDim, dim, Blocks.NameAt, col, row)
+    local ok, value = pcall(Blocks.WithViewDim, d, Blocks.NameAt, c, r)
     Blocks.SetPredictBlind(previous)
     if ok then return value or "" end
     return nil
@@ -81,6 +90,7 @@ local function ApplyOne(e, repair, quiet)
 end
 -- 对账只写目标格，不重播注册器、掉落、支撑连锁与拆床事件。
 local function Apply(e, repair, quiet)
+    if not Coords(e) then return false end
     local wasBlind, wasApplying, wasRepair = Blocks.SetPredictBlind(true), Sync.applying, Blocks.syncRepair -- 上层作用域
     Sync.applying, Blocks.syncRepair = true, repair == true
     local ok, result = pcall(Blocks.WithViewDim, e.dim, ApplyOne, e, repair, quiet) -- 保证上下文成对恢复
@@ -115,6 +125,7 @@ local function Retry(e, repair)
 end
 -- 实时编辑先进入世界历史，布局未就绪时保留绝对目标。
 local function Live(e)
+    if not Coords(e) then return false end
     if not Layout.InRange(e.col, e.row) and Layout.IsReady() then return false end
     local edit = Sync.Remember(e.dim, e.col, e.row, e.name, false) -- 本次共同编辑
     local ok = Apply(edit, false, false) -- 同帧应用结果
@@ -162,7 +173,8 @@ function Sync.RecordBatch(cells)
     for i = 1, #cells do
         local c = cells[i] -- 本批改动
         local col, row, name = c[1] or c.col, c[2] or c.row, c[3] or c.name or "" -- 格子绝对值
-        if Layout.InRange(col, row) then
+        col, row = tonumber(col), tonumber(row) -- 坐标归一
+        if col ~= nil and row ~= nil and Layout.InRange(col, row) then
             if (Grid.Actions and Grid.Actions.shared) or type(SendScriptEvent) ~= "function" then
                 Sync.Remember(dim, col, row, name)
             else
@@ -450,7 +462,9 @@ local function StepRetry(frame)
     for _ = 1, budget do
         local item = table.remove(Sync.retryQueue, 1) -- 轮转避免未注册扩展块饿死其他格
         local e, current = item.edit, Shared()[item.key] -- 在途值与最近绝对值
-        if current and (current.name ~= e.name or current.playerLeaf ~= e.playerLeaf) then
+        if current ~= nil and not Coords(current) then
+            FinishRetry(item.key, false) -- 坐标不可用的记录不留在队列里空转
+        elseif current and (current.name ~= e.name or current.playerLeaf ~= e.playerLeaf) then
             FinishRetry(item.key, Sync.NameAt(current.dim, current.col, current.row) == current.name)
         elseif frame > item.expires then
             FinishRetry(item.key, false)

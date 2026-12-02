@@ -384,6 +384,8 @@ Blocks.config.FluidSourceRescanFrames = 0
 -- 沙子 / 铁砧坠落（scripts/blocks/gravity.lua）：主机权威，按格结算。
 -- 下方无方块就继续下落，落地时按累计格数扣血；铁砧额外播落地音效。
 Blocks.config.GravityEnabled = true
+-- 会自然下落的方块：false = 悬空也停住（沙子 / 铁砧默认关闭）
+Blocks.config.GravityBlocks = { sand = false, anvil = false }
 -- 每下落一格的间隔（物理帧）：4 ≈ 0.16 秒/格
 Blocks.config.GravityTickFrames = 4
 -- 每下落一格的伤害（点血量）

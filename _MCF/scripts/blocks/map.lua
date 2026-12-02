@@ -268,10 +268,14 @@ function Blocks.SyncLayout()
 end
 -- 格子 -> 索引（调用前先 Blocks.SyncLayout 一次，热循环里别每格调）
 function Blocks.Index(col, row)
+    if type(col) ~= "number" then col = tonumber(col) or col end  -- 数字串按数字算
+    if type(row) ~= "number" then row = tonumber(row) or row end
     return col * Blocks.stride + row + 1
 end
 -- 带范围检查的格子索引：越界返回 nil
 function Blocks.IndexSafe(col, row)
+    if type(col) ~= "number" then col = tonumber(col) end
+    if type(row) ~= "number" then row = tonumber(row) end
     if col == nil or row == nil then return nil end
     local stride = Blocks.stride
     if stride == 0 then return nil end

@@ -1,12 +1,18 @@
--- blocks/gravity.lua —— 沙子 / 铁砧的自由下落。
+-- blocks/gravity.lua —— 方块自然下落（名单见 config 的 GravityBlocks）。
 -- 主机权威：只有房主推进本机坠落表；每落一格用 BlockSync 的绝对写入 + 记账，
 -- 全端按同一份编辑表收敛。落地时广播一次结算（伤害 / 铁砧落地音效）。
 Grid.Gravity = Grid.Gravity or {}
 local G = Grid.Gravity
 local GridGrid = Grid.Grid
 local Config = Blocks.config
--- 会下落的方块名
-local FALLING = { sand = true, anvil = true }
+-- 名单来自 config 的 GravityBlocks：只有 true 的方块才下落
+local FALLING = {}
+if type(Config) == "table" and type(Config.GravityBlocks) == "table" then
+    local name, on
+    for name, on in pairs(Config.GravityBlocks) do
+        if on == true then FALLING[name] = true end
+    end
+end
 -- 坠落表只活在本机内存：key -> { dim, col, row, name, fall, nextFrame }
 local fallers = {}
 local scanDim, scanCol = 1, 0
@@ -43,14 +49,18 @@ end
 
 local function AddFall(dim, col, row, name)
     if FALLING[name] ~= true then return false end
+    dim, col, row = tonumber(dim) or 0, tonumber(col), tonumber(row)  -- 坐标归一，坠落表只存数字
+    if col == nil or row == nil then return false end
     local key = Key(dim, col, row)
     if fallers[key] ~= nil then return false end
     fallers[key] = { dim = dim, col = col, row = row, name = name, fall = 0, nextFrame = 0 }
     return true
 end
 
--- 这一格的方块是否会掉：方块本身是沙 / 铁砧，且下方没有方块
+-- 这一格的方块是否会掉：在名单里且下方没有方块
 local function Consider(col, row)
+    col, row = tonumber(col), tonumber(row)  -- 写入钩子可能带字符串格号，先归一
+    if col == nil or row == nil then return end
     if not GridGrid.InRange(col, row) then return end
     local name = Blocks.NameAt(col, row)
     if name == nil or FALLING[name] ~= true then return end

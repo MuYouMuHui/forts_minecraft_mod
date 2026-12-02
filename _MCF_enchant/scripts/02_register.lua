@@ -147,13 +147,13 @@ local function RegisterTrident()
     local ret = B.CallRaw("_mcf", "mcf_register_item", { spec })
     return type(ret) == "table" and ret.ok == true
 end
--- 三个设备方块：附魔台 / 铁砧 / 书架（掉落自身，可被普通工具挖掉）
--- description：三台设备的玩法说明。★ 必须写在注册 spec 里 —— 这几件没有
--- 物品配置表条目，items 模块的 RegisterItem 只认配置表 + spec 两处来源
--- （spec 这条路是这次补上的，否则提示框里只有标题一行、没有简介）。
+-- 三个设备方块：附魔台 / 铁砧 / 书架（掉落自身）
+-- material / tool / tier 逐块声明：附魔台与铁砧走镐子口径，书架仍是斧头口径
+-- description 必须写在 spec 里：这几件没有物品配置表条目，只认这一处来源
 local BLOCK_SPECS = {
     { name = "enchanting_table", label = "附魔台", labelEn = "Enchanting Table",
       labelRu = "Стол зачарований", hardness = 5.0, resistance = 1200.0,
+      material = "stone", tool = "pickaxe", tier = 1,
       sprite = "MCFE_BLOCK_ENCHANTING_TABLE",
       description = "右键放入装备与青金石，消耗经验等级随机附魔。"
           .. "周围 2 格内的书架越多，可选的词条等级越高（上限 15 个）。",
@@ -162,7 +162,9 @@ local BLOCK_SPECS = {
       descriptionRu = "ПКМ: положите предмет и лазурит, затем потратьте уровни опыта"
           .. " на случайные чары. Чем больше книжных полок в радиусе 2 клеток, тем выше уровень (до 15)." },
     { name = "anvil", label = "铁砧", labelEn = "Anvil", labelRu = "Наковальня",
-      hardness = 5.0, resistance = 1200.0, sprite = "MCFE_BLOCK_ANVIL",
+      hardness = 5.0, resistance = 1200.0,
+      material = "stone", tool = "pickaxe", tier = 1,
+      sprite = "MCFE_BLOCK_ANVIL",
       description = "左格放装备、右格放附魔书或同类装备：附魔书添加词条，"
           .. "同类装备合并词条并修复耐久。每次消耗经验等级。",
       descriptionEn = "Gear on the left, an enchanted book or a matching item on the right:"
@@ -172,7 +174,9 @@ local BLOCK_SPECS = {
           .. " книга добавляет чары, такой же предмет объединяет чары и чинит прочность."
           .. " Каждое использование стоит уровней опыта." },
     { name = "bookshelf", label = "书架", labelEn = "Bookshelf", labelRu = "Книжная полка",
-      hardness = 1.5, resistance = 1.5, sprite = "MCFE_BLOCK_BOOKSHELF",
+      hardness = 1.5, resistance = 1.5,
+      material = "wood", tool = "axe", tier = 0,
+      sprite = "MCFE_BLOCK_BOOKSHELF",
       description = "摆在附魔台周围可提升附魔等级，半径 2 格内最多计入 15 个。",
       descriptionEn = "Place around an enchanting table to raise enchantment levels;"
           .. " up to 15 count within a 2-cell radius.",
@@ -199,9 +203,9 @@ local function RegisterBlocks()
                 sprite = spec.sprite,
                 hardness = spec.hardness,
                 resistance = spec.resistance,
-                material = "wood",
-                tool = "axe",
-                tier = 0,
+                material = spec.material,
+                tool = spec.tool,
+                tier = spec.tier,
                 solid = true,
                 drop = spec.name,
             } })
