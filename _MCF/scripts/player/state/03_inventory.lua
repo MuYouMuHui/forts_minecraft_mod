@@ -161,6 +161,7 @@ end
 -- 副手槽（单格）：data.mcfPlayers.byId[key].offhand[1] = { item=, count=, dur=, ench= }
 -- 只读快照：{ item=, count=, frame=, dur=, ench= }；空槽返回 item="" count=0 frame=0
 function __MCF_SCOPE.P.Offhand(actorOrId)
+    if __MCF_SCOPE.P.OffhandDisabled() then return { item = "", count = 0, frame = 0 } end
     local rec = __MCF_SCOPE.P.RawRecord(actorOrId)
     if type(rec) ~= "table" then return { item = "", count = 0, frame = 0 } end
     local entry = type(rec.offhand) == "table" and rec.offhand[1] or nil
@@ -180,6 +181,7 @@ function __MCF_SCOPE.P.Offhand(actorOrId)
 end
 -- 副手槽变更帧：只读，空槽返回 0
 function __MCF_SCOPE.P.OffhandChangedFrame(actorOrId)
+    if __MCF_SCOPE.P.OffhandDisabled() then return 0 end
     local rec = __MCF_SCOPE.P.RawRecord(actorOrId)
     if type(rec) ~= "table" then return 0 end
     return math.floor(tonumber(rec.offhandFrame) or 0)
@@ -189,6 +191,7 @@ end
 -- dur / ench 可选：副手也是"能拿工具"的槽位，拿起 / 放下必须把耐久与附魔一起搬，
 -- 否则副手来回放一下工具附魔就被清掉（同物品且没带 = 沿用旧值）。
 function __MCF_SCOPE.P.SetOffhand(actorOrId, item, count, dur, ench)
+    if __MCF_SCOPE.P.OffhandDisabled() then return false end
     local rec = __MCF_SCOPE.P.RawRecord(actorOrId)
     if rec == nil then
         local id = actorOrId
@@ -281,7 +284,7 @@ function __MCF_SCOPE.P.ConsumeItem(playerId, item, count, preferredSlot)
         end
     end
     if need <= 0 then return count end
-    if type(rec.offhand) == "table" then
+    if not __MCF_SCOPE.P.OffhandDisabled() and type(rec.offhand) == "table" then
         local entry = rec.offhand[1]
         if type(entry) == "table" and entry.item == item then
             local have = math.floor(tonumber(entry.count) or 0)

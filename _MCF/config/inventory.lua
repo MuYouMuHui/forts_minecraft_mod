@@ -27,6 +27,8 @@ do
 -- 副手槽（1 个）：背包贴图里玩家模型右下角那格（图标左上角，原版像素）
     I.offhandOriginX = 77
     I.offhandOriginY = 62
+-- 副手总开关：true = 禁用玩家副手（不显示槽位，不参与写入 / 消耗 / 渲染）
+    I.offhandDisabled = true
     I.craftCells = {
         { x = 98,  y = 18 },
         { x = 116, y = 18 },

@@ -60,6 +60,19 @@ function __MCF_SCOPE.UI.Build(actor)
         end
         return false
     end
+-- 副手槽关闭：背景贴图自带的小格用面板底色盖住
+    if s.offhandSlots == false then
+        local fi = 1  -- 贴图小格的 1px 外框
+        local sx, sy = __MCF_SCOPE.OffhandSlotOrigin()
+        local okCover = MCF_Invoke(AddSpriteControl, __MCF_SCOPE.ROOT, "MCFP_OFFHAND_COVER",
+            "MCFP_TIP_SOLID", ANCHOR_TOP_LEFT,
+            { x = s.stepX * ux, y = s.stepY * uy, z = 0 },
+            { x = (sx - fi) * ux, y = (sy - fi) * uy, z = 1 }, false)
+        if okCover then
+            MCF_Invoke(SetControlColour, __MCF_SCOPE.ROOT, "MCFP_OFFHAND_COVER",
+                __MCF_SCOPE.ToColour(198, 198, 198, 255))
+        end
+    end
 -- 标题（锚点 + 偏移统一换算；默认 top_center + y=4 = 水平居中、距顶 4 像素）
     if s.title ~= "" then
         local titleText = s.title
@@ -857,6 +870,8 @@ end
 -- 鼠标是否落在副手槽上；是返回 true
 function __MCF_SCOPE.OffhandSlotAtPoint(mx, my)
     if __MCF_SCOPE.UI.settings.offhandSlots == false then return nil end
+    if type(__MCF_SCOPE.P.OffhandDisabled) == "function"
+        and __MCF_SCOPE.P.OffhandDisabled() then return nil end
     if not __MCF_SCOPE.PanelContains(mx, my) then return nil end
     local x, y, w, h = __MCF_SCOPE.OffhandSlotRect()
     if mx >= x and mx < x + w and my >= y and my < y + h then return true end

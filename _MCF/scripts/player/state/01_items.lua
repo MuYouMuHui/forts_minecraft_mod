@@ -2,6 +2,12 @@
 local __MCF_SCOPE = MCFModules.player_records -- 本机模块上下文
 MCFPlayers = MCFPlayers or {}
 __MCF_SCOPE.P = MCFPlayers
+-- 副手总开关（config/inventory.lua 的 offhandDisabled）
+function __MCF_SCOPE.P.OffhandDisabled()
+    local settings = type(MCFActors) == "table" and MCFActors.Settings or nil
+    local inv = type(settings) == "table" and settings.Inventory or nil
+    return type(inv) == "table" and inv.offhandDisabled == true
+end
 -- 背包格数：跟随 config.lua 的 Settings.Inventory（默认 3x9 + 9 = 36）。
 -- 上限 256 是防御值，正常配置不会碰到。
 __MCF_SCOPE.P.MAX_STACK = 64

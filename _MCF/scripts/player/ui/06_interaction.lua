@@ -151,6 +151,7 @@ function __MCF_SCOPE.ClickOffhandSlot(button, shiftDown)
     local actor = __MCF_SCOPE.CurrentActor()
     if actor == nil or not __MCF_SCOPE.ActorAlive(actor) then return false end
     local P = __MCF_SCOPE.P
+    if type(P.OffhandDisabled) == "function" and P.OffhandDisabled() then return false end
     if type(P.Offhand) ~= "function" or type(P.SetOffhand) ~= "function" then return false end
     local okInfo, info = MCF_Invoke(P.Offhand, actor)
     local entry = nil
@@ -489,6 +490,11 @@ function __MCF_SCOPE.UI.HandleMouse(key, down, shiftDown)
         elseif armorIdx ~= nil then
 -- 护具槽：穿上 / 脱下
             __MCF_SCOPE.ClickArmorSlot(armorIdx, key, shiftDown == true)
+-- Shift+左键点过的护具槽登记到本次拖动，避免拖动循环重复处理
+            if key == "mouse left" and shiftDown == true
+                and type(__MCF_SCOPE.UI.shiftDone) == "table" then
+                __MCF_SCOPE.UI.shiftDone["armor" .. tostring(armorIdx)] = true
+            end
         elseif offhandHit ~= nil then
 -- 副手槽：放入 / 取出
             __MCF_SCOPE.ClickOffhandSlot(key, shiftDown == true)
@@ -573,8 +579,8 @@ local function ForEachSweptPoint(x0, y0, x1, y1, fn)
         fn(x0 + dx * t, y0 + dy * t)
     end
 end
--- Shift+左键按住拖动：沿轨迹采样，把扫过的背包格逐格快速转移
---（主栏 <-> 快捷栏 / 可穿护具，QuickMove 按各格自身语义定方向）。
+-- Shift+左键按住拖动：沿轨迹采样，把扫过的背包格逐格快速转移，
+-- 扫过护具槽则直接卸下（主栏 <-> 快捷栏 / 可穿护具，QuickMove 按各格自身语义定方向）。
 -- 返回是否有搬动，调用方据此刷新界面
 function __MCF_SCOPE.UI.ShiftDragAt(actor, mx, my)
     local UI = __MCF_SCOPE.UI
@@ -584,6 +590,18 @@ function __MCF_SCOPE.UI.ShiftDragAt(actor, mx, my)
     local budget = SHIFT_DRAG_MOVE_BUDGET
     ForEachSweptPoint(UI.shiftMx, UI.shiftMy, mx, my, function(sx, sy)
         if budget <= 0 then return end
+-- 护具槽：Shift+左键扫过即卸下，每槽一次
+        local armorIdx = __MCF_SCOPE.ArmorSlotAtPoint(sx, sy)
+        if armorIdx ~= nil then
+            local key = "armor" .. tostring(armorIdx)
+            if UI.shiftDone[key] then return end
+            UI.shiftDone[key] = true
+            if __MCF_SCOPE.ClickArmorSlot(armorIdx, "mouse left", true) then
+                moved = true
+                budget = budget - 1
+            end
+            return
+        end
         local slot = __MCF_SCOPE.SlotAtPoint(sx, sy)
         if slot == nil or UI.shiftDone[slot] then return end
         UI.shiftDone[slot] = true
