@@ -1100,7 +1100,6 @@ local function GearGlintSeries(item)
     if item == "trident" then return "MCF_GLINT_TRIDENT" end
     if item == "shield" then return "MCF_GLINT_SHIELD" end
     if item == "mace" then return "MCF_GLINT_MACE" end
-    if item == "fishing_rod" then return "MCF_GLINT_FISHING_ROD" end
     if item == "shears" then return "MCF_GLINT_SHEARS" end
     local suffixes = {
         { "_pickaxe", "PICKAXE" }, { "_axe", "AXE" }, { "_shovel", "SHOVEL" },
@@ -1381,7 +1380,10 @@ function ST.EnchDirty(rec) -- 将一次台面输入变化交给世界物理帧
     r.dirty[stationKey(rec.col, rec.row, rec.dim, owner)] = true
     rec.offers = nil
 end
+-- 开局回收旧版卡在台里的附魔成品（函数体在 sendOrder 之后定义）
+local sweepStaleContents
 function ST.EnchPrepare() -- 回放和重进沿用已有档位，仅刷新脏记录
+    sweepStaleContents()
     local r = Root(true)
     local frame = tonumber(ST.frame) or 0
     if not enchantRules and (next(r.table) or next(r.anvil)) and (not nextRulesFrame or frame >= nextRulesFrame or frame < nextRulesFrame - 25) then
@@ -1453,10 +1455,14 @@ local function orderTable(pid, rec, option) -- 余额、词条和青金石均通
         if not MCF_ENCH.Validate(rec.item.item, ench) then return false end
         stack = { item = rec.item.item, count = rec.item.count, dur = rec.item.dur, ench = ench }
     end
-    if not payAndDeliver(pid, rec, false, pick.levels, extra, option) then return false end
-    rec.item, rec.lapis, rec.offers = stack, rec.lapis - pick.lapis, nil
+-- 成品直接进背包（背包满就落在台子旁），台面只留没消耗完的书：
+-- 结果留在台里等玩家取，关界面 / 退局一旦丢掉归还队列，重进就会卡在台里。
+    if not payAndDeliver(pid, rec, false, pick.levels, stack, option) then return false end
+    rec.item, rec.lapis, rec.offers = extra, rec.lapis - pick.lapis, nil
     reroll(rec)
     bump(rec)
+-- 书没消耗完：剩下的那摞还在台面上，按新台面重出一轮档位
+    if extra ~= nil then ST.EnchDirty(rec) end
     return true
 end
 local function orderAnvil(pid, rec) -- 共同铁砧产物先验后交付
@@ -1555,11 +1561,34 @@ local function sendOrder(pid, col, row, kind, op, dim) -- 待槽位差量确认�
     if not rec or not pid then return false end
     return ST.EnchBroadcast("MCF_EnchOrder", table.concat({pid, dim or ST.enchDim or 0, col, row, kind, rec.revision or 0, op}, "|"))
 end
+-- 旧版把附魔成品留在台面、关界面才归还，退局时归还队列会被清掉，重进就卡在台里。
+-- 进局后 10 秒内把本机玩家名下台面里遗留的成品还回背包（一次性补账）。
+-- 只认"已带词条"的台面物品：正常流程里它是产物，玩家不会主动往里放。
+function sweepStaleContents()
+    local frame = tonumber(ST.frame) or 0
+    if ST.enchBootFrame == nil then ST.enchBootFrame = frame end
+    if frame - ST.enchBootFrame > 250 then return end
+    local r = Root(false)
+    if not r or type(r.table) ~= "table" then return end
+    local client = type(GetLocalClientIndex) == "function" and GetLocalClientIndex() or 0
+    local sent = ST.enchSwept
+    if type(sent) ~= "table" then sent = {}; ST.enchSwept = sent end
+    for key, rec in MCF_SortedPairs(r.table) do
+        local owner = tonumber(type(rec) == "table" and rec.owner)
+        local stale = owner ~= nil and math.floor(owner / 10000) == client
+            and type(rec.item) == "table" and UnpackEnch(rec.item.ench) ~= nil
+        if stale and sent[key] ~= (rec.revision or 0) then
+            if sendOrder(owner, rec.col, rec.row, "T", 4, rec.dim) then sent[key] = rec.revision or 0 end
+        end
+    end
+end
 function ST.EnchApply(option) -- 旧 UI 签名转入共同事件
     return ST.cell and sendOrder(ST.pid, ST.cell.col, ST.cell.row, "T", option)
 end
-function ST.EnchTake() -- 旧铁砧入口转入共同事件
-    return ST.cell and sendOrder(ST.pid, ST.cell.col, ST.cell.row, "V", 0)
+function ST.EnchTake() -- 结果格取货：铁砧取成品，附魔台取回台面物品
+    if not ST.cell then return false end
+    local anvil = ST.enchKind == "anvil"
+    return sendOrder(ST.pid, ST.cell.col, ST.cell.row, anvil and "V" or "T", anvil and 0 or 4)
 end
 function ST.EnchFlushQueue() -- 等待同一界面的槽位事务确认再购买
     local q = ST.enchQueue

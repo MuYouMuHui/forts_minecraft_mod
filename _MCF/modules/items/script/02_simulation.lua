@@ -393,7 +393,7 @@ function __MCF_SCOPE.BuildSpawnPayload(item, count, x, y, key, vx, vy, delay, dr
     return body
 end
 -- 生成载荷保留维度、延迟、耐久与附魔；长载荷分片，短载荷沿用单包。
-local dropPartBytes, dropMaxParts = 56, 8 -- 掉落分片预算
+local dropPartBytes, dropMaxParts = 56, 16 -- 掉落分片预算（长载荷：工具耐久 + 词条）
 -- 排队前预检全部载荷，避免只发送半条记录。
 function __MCF_SCOPE.QueueSpawnBroadcast(item, count, x, y, key, vx, vy, delay, drag, what, dim, dur, ench)
     local body = __MCF_SCOPE.BuildSpawnPayload(item, count, x, y, key, vx, vy, delay, drag, dim, dur, ench) -- 完整生成记录
@@ -448,7 +448,10 @@ end
 -- 本机来源只发送意图，收到共同事件后生成。
 function MCFItems.SpawnBroadcast(item, count, x, y, key, vx, vy, pickupDelay, drag, dim, dur, ench)
     local state = data and data.mcfItems or {} -- 只读共同掉落索引
-    if not __MCF_SCOPE.Items.CanSpawn(item, tonumber(x), tonumber(y), key, state) then return false, nil end
+    if not __MCF_SCOPE.Items.CanSpawn(item, tonumber(x), tonumber(y), key, state) then
+        local dup = key ~= nil and key ~= "" and type(state.byKey) == "table" and state.byKey[key] ~= nil
+        return dup == true, nil
+    end
     dim = tonumber(dim) or __MCF_SCOPE.CurrentViewDim()
     local quant = __MCF_SCOPE.SpawnNum -- 稳定小数编码
     x, y = tonumber(quant(x, 2)), tonumber(quant(y, 2))
@@ -456,11 +459,13 @@ function MCFItems.SpawnBroadcast(item, count, x, y, key, vx, vy, pickupDelay, dr
     vy = tonumber(quant(vy or __MCF_SCOPE.UpSign() * (tonumber(__MCF_SCOPE.Config.SpawnPopSpeed) or 118), 1))
     pickupDelay = pickupDelay and tonumber(quant(pickupDelay, 2, true)) or nil
     drag = drag and tonumber(quant(drag, 3, true)) or nil
-    if type(SendScriptEvent) == "function" then
-        if not key or key == "" then return false end
-        return __MCF_SCOPE.QueueSpawnBroadcast(item, count, x, y, key, vx, vy, pickupDelay, drag, "spawn", dim, dur, ench)
-    end
-    return __MCF_SCOPE.Items.Spawn(item, count, x, y, key, vx, vy, pickupDelay, drag, dim, dur, ench)
+-- 本机先落地：事件丢失也不会出现"扣了背包却没掉东西"
+    local spawned = __MCF_SCOPE.Items.Spawn(item, count, x, y, key, vx, vy, pickupDelay, drag, dim, dur, ench)
+    if type(SendScriptEvent) ~= "function" or not key or key == "" then return spawned == true end
+-- 一次丢弃 = 一次广播：入队后立刻发出，不等下一帧的批量预算
+    local queued = __MCF_SCOPE.QueueSpawnBroadcast(item, count, x, y, key, vx, vy, pickupDelay, drag, "spawn", dim, dur, ench)
+    if queued then __MCF_SCOPE.Items.FlushOutbox() end
+    return spawned == true or queued == true
 end
 -- 跨脚本本机入口仅排队，由主包物理帧发送。
 function mcf_items_spawn_later(item, count, x, y, key, dim, dur, ench)
@@ -529,7 +534,7 @@ function MCF_DropSpawn(params)
     if not Grid.Api.IsSyncPacket(params) then return false end
     local w, f, h, body = params:match("^(%d+)|(%d+)|(%d+)|(.+)$")
     local stamp, frame = tonumber(f), tonumber(data.mcfFrame) or 0
-    if tonumber(w) ~= Grid.Api.WorldSerial() or not stamp or stamp > frame + 1 or frame - stamp > spawnTTL
+    if tonumber(w) ~= Grid.Api.WorldSerial() or not stamp or stamp > frame + 25 or frame - stamp > spawnTTL
         or Grid.Api.SyncHash(body) ~= tonumber(h) then return false end
     return __MCF_SCOPE.SpawnFromPayload(body, "event")
 end
@@ -539,7 +544,7 @@ function MCF_DropSpawnPart(packet)
     local w, f, c, s, p, n, h, text = packet:match("^(%d+)|(%d+)|(%d+)|(%d+)|(%d+)|(%d+)|(%d+)|(.*)$") -- 片段信封
     local world, stamp, part, total, hash = tonumber(w), tonumber(f), tonumber(p), tonumber(n), tonumber(h) -- 包边界
     local frame = tonumber(data.mcfFrame) or 0 -- 当前共同帧
-    if world ~= Grid.Api.WorldSerial() or not stamp or frame - stamp > spawnTTL or stamp > frame + 1
+    if world ~= Grid.Api.WorldSerial() or not stamp or frame - stamp > spawnTTL or stamp > frame + 25
         or not part or not total or part < 1 or part > total or total > dropMaxParts
         or #text == 0 or #text > dropPartBytes or (part < total and #text ~= dropPartBytes) then return false end
     if not fragments or fragments ~= data.mcfDropFragments or fragments.world ~= world then return false end

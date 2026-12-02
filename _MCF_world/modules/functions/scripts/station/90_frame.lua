@@ -788,6 +788,8 @@ function ST.Reset()
     ST.enchDim = nil
     ST.enchQueue = nil
     ST.enchCloseQueue = nil
+    ST.enchBootFrame = nil  -- 新一局重新做一次台面遗留回收
+    ST.enchSwept = nil
     ST.enchOrderRetry = nil
     ST.enchHoverBtn = nil
     ST.selected = 1

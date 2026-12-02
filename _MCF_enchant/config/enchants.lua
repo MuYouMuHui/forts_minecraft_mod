@@ -3,7 +3,7 @@
 -- 本文件只描述"哪些词条出书"以及三台设备 / 三叉戟的可调参数。
 -- 同时给全局与 return 值：dofile 的返回值在某些装载阶段拿不到，两边都认。
 MCF_ENCHANT_CONFIG = {
-    -- 附魔书清单（43 条，分组顺序与 sid.lua 的 Register 一致）
+    -- 附魔书清单（39 条，分组顺序与 sid.lua 的 Register 一致）
     -- 物品 id = BookItemPrefix .. id，图标 = MCF_ICON_BOOK_<大写 id>
     Books = {
         { id = "sharpness" },
@@ -19,7 +19,6 @@ MCF_ENCHANT_CONFIG = {
         { id = "fortune" },
         { id = "unbreaking" },
         { id = "mending" },
-        { id = "vanishing_curse" },
         { id = "power" },
         { id = "punch" },
         { id = "flame" },
@@ -43,12 +42,9 @@ MCF_ENCHANT_CONFIG = {
         { id = "frost_walker" },
         { id = "soul_speed" },
         { id = "swift_sneak" },
-        { id = "binding_curse" },
         { id = "density" },
         { id = "breach" },
         { id = "wind_burst" },
-        { id = "lure" },
-        { id = "luck_of_the_sea" },
     },
     BookItemPrefix = "ench_book_",
     -- 附魔台：书架按切比雪夫距离计数（含斜角，不含台子自身格）

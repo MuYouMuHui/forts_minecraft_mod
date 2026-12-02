@@ -338,7 +338,6 @@ local function GearGlintSeries(item)
     if item == "trident" then return "MCF_GLINT_TRIDENT" end
     if item == "shield" then return "MCF_GLINT_SHIELD" end
     if item == "mace" then return "MCF_GLINT_MACE" end
-    if item == "fishing_rod" then return "MCF_GLINT_FISHING_ROD" end
     if item == "shears" then return "MCF_GLINT_SHEARS" end
     local suffixes = {
         { "_pickaxe", "PICKAXE" }, { "_axe", "AXE" }, { "_shovel", "SHOVEL" },

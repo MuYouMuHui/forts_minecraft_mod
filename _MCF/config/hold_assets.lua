@@ -344,7 +344,6 @@ MCFActors.Settings.HoldAssets = {
     ["ench_book_fortune"] = true,
     ["ench_book_unbreaking"] = true,
     ["ench_book_mending"] = true,
-    ["ench_book_vanishing_curse"] = true,
     ["ench_book_power"] = true,
     ["ench_book_punch"] = true,
     ["ench_book_flame"] = true,
@@ -368,12 +367,9 @@ MCFActors.Settings.HoldAssets = {
     ["ench_book_frost_walker"] = true,
     ["ench_book_soul_speed"] = true,
     ["ench_book_swift_sneak"] = true,
-    ["ench_book_binding_curse"] = true,
     ["ench_book_density"] = true,
     ["ench_book_breach"] = true,
     ["ench_book_wind_burst"] = true,
-    ["ench_book_lure"] = true,
-    ["ench_book_luck_of_the_sea"] = true,
 }
 
 -- 药水与酿造材料（modules/potions 生成，勿手改）

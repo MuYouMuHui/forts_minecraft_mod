@@ -370,12 +370,20 @@ function N.QueueDrop(item, count, x, y, key, vx, vy, pickupDelay, dur, drag, enc
     return true
 end
 -- 容器本机操作回写失败时，撤销尚未入网的掉落。
+-- 丢弃已改成即时生成，撤销要连带把刚生成的那一颗按 key 移出账本（进墓碑，防再发）。
 function mcf_items_cancel_pending_drop(key)
+    if type(key) ~= "string" or key == "" then return false end
     local actor = MCFActors.GetControlled()
     local queue = actor and N.drops[tostring(actor.playerId)]
-    if type(key) ~= "string" or key == "" or not queue then return false end
-    for i = #queue, 1, -1 do
-        if queue[i].localKey == key then table.remove(queue, i); return true end
+    if type(queue) == "table" then
+        for i = #queue, 1, -1 do
+            if queue[i].localKey == key then table.remove(queue, i); return true end
+        end
+    end
+    local state = data and data.mcfItems
+    local id = type(state) == "table" and type(state.byKey) == "table" and state.byKey[key]
+    if id ~= nil and type(MCFItems) == "table" and type(MCFItems.Remove) == "function" then
+        return MCFItems.Remove(id) == true
     end
     return false
 end
@@ -1076,85 +1084,4 @@ function MCF_InvPlayerStateChunk(packet)
         return true
     end
     return false
-end
--- 每个物理帧固定发送预算，快照和轮询互不饥饿。
-function N.InvResyncStep(frame)
-    local serial, s = N.InvSerial(), N.inv -- 当前世界与本机传输状态
-    if serial < 1 or not Grid.Api.SyncMultiplayer() then return end
-    if s.serial ~= serial or (s.frame and frame < s.frame) then N.InvReset(); s.serial = serial end
-    s.frame = frame
-    for pid, b in pairs(s.recv) do if frame - b.stamp > s.ttl then s.recv[pid] = nil end end
-    if not Grid.Api.IsSyncHost() then
-        -- 首次进入世界先主动拉一遍所有玩家快照，避免只等同摘要触发
-        if not s.bootAsked then
-            s.bootAsked = true
-            local n = 0
-            local root = type(data) == "table" and data.mcfPlayers or nil
-            for k, rec in pairs(root and root.byId or {}) do
-                local pid = N.Int(k, 1, 159999)
-                if pid and type(rec) == "table" and rec.retired ~= true then
-                    s.need[pid] = frame + s.ttl
-                    n = n + 1
-                end
-            end
-            if n > 0 then MCFLog.Info("Inv", "client boot full resync players=" .. n) end
-        end
-        local selected = nil -- 本帧优先发送编号最小的修复请求
-        for pid, expires in pairs(s.need) do
-            if expires < frame then s.need[pid] = nil
-            elseif (not selected or pid < selected) and (s.asked[pid] or 0) <= frame then selected = pid end
-        end
-        if selected and InvSend("MCF_InvPlayerResyncRequest", serial .. "|" .. selected) then
-            s.need[selected], s.asked[selected] = nil, frame + s.requestInterval
-        end
-        return
-    end
-    if frame >= s.nextBeacon and #s.beacons == 0 then
-        local root = data.mcfPlayers -- 玩家共同记录根
-        for k, rec in pairs(root and root.byId or {}) do
-            local pid = N.Int(k, 1, 159999) -- 已登记的有效玩家
-            if pid and type(rec) == "table" and rec.retired ~= true then s.beacons[#s.beacons + 1] = pid end
-        end
-        table.sort(s.beacons, function(a, b) return a > b end)
-        s.nextBeacon = frame + s.interval
-        if #s.beacons > 0 and not s.hostLogged then
-            s.hostLogged = true
-            MCFLog.Info("Inv", "host digest active players=" .. #s.beacons)
-        end
-    end
-    local pid = s.beacons[#s.beacons] -- 每帧最多一个玩家摘要
-    if pid then
-        s.beacons[#s.beacons] = nil
-        local rec = N.Canonical(pid) -- 房主共同记录
-        local body = rec and N.InvPack(rec) -- 固定顺序快照
-        if body then
-            InvSend("MCF_InvDigest", table.concat({ serial, frame, pid, rec.actionGeneration or 0, InvDigestValue(body) }, "|"))
-        end
-    end
-    if not s.out then
-        local target = nil -- 有界等待队列中最早到期的玩家
-        for p, expires in pairs(s.requests) do
-            if expires < frame then s.requests[p] = nil
-            elseif not target or expires < s.requests[target] or (expires == s.requests[target] and p < target) then target = p end
-        end
-        if target then
-            s.requests[target] = nil
-            local rec = N.Canonical(target) -- 最新权威记录
-            local body = rec and N.InvPack(rec) -- 冻结本次修复正文
-            if body and #body <= s.bodyBytes * s.maxParts then
-                s.out = { pid = target, stamp = frame, body = body, hash = Grid.Api.SyncHash(body),
-                    part = 1, total = math.ceil(#body / s.bodyBytes) }
-            end
-        end
-    end
-    local out = s.out -- 当前待发送快照
-    if not out then return end
-    if frame - out.stamp > s.ttl then s.out = nil; return end
-    for _ = 1, s.sendPerFrame do
-        local chunk = out.body:sub((out.part - 1) * s.bodyBytes + 1, out.part * s.bodyBytes) -- 定长字节片
-        local packet = table.concat({ serial, out.stamp, out.pid, out.part, out.total, out.hash, chunk }, "|") -- 带轮次与校验值
-        if not InvSend("MCF_InvPlayerStateChunk", packet) then break end
-        out.part = out.part + 1
-        if out.part > out.total then s.out = nil; break end
-    end
 end

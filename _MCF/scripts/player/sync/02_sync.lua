@@ -320,13 +320,21 @@ function N.Install()
 -- N.QueueDrop 里 drag 是内部参数（默认 0.94），不能直接暴露在公开签名上，
 -- 否则调用方按公开口径传的第 10 参（附魔）会落进 drag 位被当成非法值丢掉。
 -- 第 11 参 slot（可选）：来源槽位，用于把丢弃事务收敛到单格。
+-- 丢弃不再走背包事务：旧值校验失败会整单回滚，物品就彻底消失了
+-- 每次丢弃直接生成并广播一次，本机先落地，其它端按 key 去重
     MCFActors.BroadcastDrop = function(item, count, x, y, key, vx, vy, pickupDelay, dur, ench, slot)
+        if type(MCFItems) == "table" and type(MCFItems.SpawnBroadcast) == "function" then
+            return MCFItems.SpawnBroadcast(item, count, x, y, key, vx, vy, pickupDelay, 0.94, nil, dur, ench) == true
+        end
         return N.QueueDrop(item, count, x, y, key, vx, vy, pickupDelay, dur, nil, ench, slot)
     end
 -- mcf_items_drop_from_player 保留物品模块文档口径 (…, pickupDelay, drag, dim, dur)：
 -- 不能直接 = N.QueueDrop —— 11 参与 10 参错一位，dim 会落进 dur 位（下界掉落
 -- 会变成"耐久=1"的残品），真实耐久反而被丢掉。这里显式重排后再进事务。
     mcf_items_drop_from_player = function(item, count, x, y, key, vx, vy, pickupDelay, drag, dim, dur, ench, slot)
+        if type(MCFItems) == "table" and type(MCFItems.SpawnBroadcast) == "function" then
+            return MCFItems.SpawnBroadcast(item, count, x, y, key, vx, vy, pickupDelay, drag, dim, dur, ench) == true
+        end
         return N.QueueDrop(item, count, x, y, key, vx, vy, pickupDelay, dur, drag, ench, slot)
     end
     local oldStep = P.Vitals.Step  -- 原始生命物理帧推进函数
@@ -369,7 +377,6 @@ function N.Install()
         oldUpdate(frame)
         N.NormalizeWool(frame)  -- 每 25 帧：本机背包非队伍色羊毛 -> 队伍色（随 Pump 提交）
         N.Pump(frame)
-        N.InvResyncStep(frame)
     end
     local handlers = { "MCF_PlayerVitalsHit", "MCF_PlayerVitalsEat", "MCF_PlayerVitalsRevive", "MCF_PlayerAnnounce", "MCF_PlayerPark", "MCF_PlayerGone", "MCF_PlayerRetire" }  -- 需要共同玩家存储的同步事件
     for index = 1, #handlers do  -- 为每个既有同步事件建立独立闭包

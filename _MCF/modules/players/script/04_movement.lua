@@ -222,10 +222,6 @@ function __MCF_SCOPE.Actors.Tick(nowSec)
             and type(Grid.BedWarsLimits.EnforceTntLimit) == "function" then
             MCF_Invoke(Grid.BedWarsLimits.EnforceTntLimit, controlled, tick)
         end
--- 背包脏格同步：每 10 帧对一次账（每次最多发 8 格）
-        if tick % 10 == 0 then
-            MCF_Invoke(__MCF_SCOPE.Actors.SyncInventorySlots, false)
-        end
 -- 玩家实体快照落盘：位置 / 朝向 / 动作 / 手持 / 快捷栏索引
         if tick % __MCF_SCOPE.SAVE_EVERY == 0 and MCFPlayers ~= nil and MCFPlayers.Save ~= nil then
             local saveFrame = __MCF_SCOPE.State.sharedFrame or tick

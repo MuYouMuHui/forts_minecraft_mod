@@ -104,53 +104,6 @@ function __MCF_SCOPE.Actors.BroadcastArmor(playerId, slot)
     MCF_Invoke(SendScriptEvent, "MCF_PlayerArmorSet",
         string.format("%q", payload), MCF_Target("_mcf_players"), true)
 end
--- 背包脏格同步：把本机背包里"变过的格"逐格广播出去
-function __MCF_SCOPE.Actors.SyncInventorySlots(force)
-    local ctl = __MCF_SCOPE.State.controlled
-    if ctl == nil then return 0 end
-    if MCFPlayers == nil or type(MCFPlayers.Slot) ~= "function" then return 0 end
-    local pid = ctl.playerId or ctl.id
-    if pid == nil then return 0 end
-    local total = math.floor(tonumber(MCFPlayers.SLOT_COUNT) or 36)
-    if total <= 0 or total > 64 then total = 36 end
-    local sig = __MCF_SCOPE.State.invSig
-    if type(sig) ~= "table" or __MCF_SCOPE.State.invSigPid ~= pid then
-        sig = {}
-        __MCF_SCOPE.State.invSig = sig
-        __MCF_SCOPE.State.invSigPid = pid
-        force = true
-    end
-    local pending = __MCF_SCOPE.State.invPending
-    if type(pending) ~= "table" then
-        pending = {}
-        __MCF_SCOPE.State.invPending = pending
-    end
-    for i = 1, total do
-        local entry = MCFPlayers.Slot(pid, i)
-        local s = ""
-        if type(entry) == "table" and entry.item ~= nil and entry.item ~= "" then
-            s = tostring(entry.item) .. ":"
-                .. tostring(math.floor(tonumber(entry.count) or 0))
-        end
-        if sig[i] ~= s then
-            sig[i] = s
-            pending[i] = true
-        end
-    end
-    if force then
-        for i = 1, total do pending[i] = true end
-    end
-    local sent = 0
-    for i = 1, total do
-        if sent >= 8 then break end
-        if pending[i] == true then
-            pending[i] = nil
-            MCF_Invoke(__MCF_SCOPE.Actors.BroadcastSlot, pid, i)
-            sent = sent + 1
-        end
-    end
-    return sent
-end
 -- 消失诅咒：死亡时销毁，不生成掉落物。
 local function HasVanishingCurse(ench)
     local e = ench

@@ -236,10 +236,21 @@ function SY.SubmitShot(spec)
     local charge = tonumber(spec.charge) or 0
     if charge < 0 then charge = 0 elseif charge > 1 then charge = 1 end
     local gen = SY.OwnerGeneration(pid)
-    SY.seq = (tonumber(SY.seq) or 0) + 1
-    if SY.seq > 16000000 then SY.seq = 1 end
-    local seq = SY.seq
-    local key = tostring(pid) .. ":" .. tostring(seq)
+-- ★ 序号必须跳过共同表里已占用的键：脚本重载会把本机计数归零（重进对局 / 换图），
+--   而 data.mcfRanged.shots 是整局共用的去重表 —— 重号会让收端把这一发当成重复包丢掉。
+--   只读 data：本函数可能在按键回调里跑，不能顺手补建共享表。
+    local seen = nil
+    if type(data) == "table" and type(data.mcfRanged) == "table" then
+        seen = data.mcfRanged.shots
+    end
+    local seq, key
+    for _ = 1, 4096 do
+        SY.seq = (tonumber(SY.seq) or 0) + 1
+        if SY.seq > 16000000 then SY.seq = 1 end
+        seq = SY.seq
+        key = tostring(pid) .. ":" .. tostring(seq)
+        if type(seen) ~= "table" or seen[key] == nil then break end
+    end
 -- 载荷（前 13 段定长，之后是可选尾段）：
 --   格式号|世界号|玩家编号|队伍|生命代数|序号|箭矢下标|qx|qy|qvx|qvy|蓄力‰|维度
     local payload = string.format("%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d",
@@ -392,7 +403,11 @@ function SY.OnShotCurrent(seg, params)
     end
     local key = tostring(pid) .. ":" .. tostring(seq)
     local frame = Frame()
-    if ShotSeen(key, frame) then return false end
+    if ShotSeen(key, frame) then
+-- 重复包：本机若还挂着同键预览，一并撤掉 —— 真实记录已经在，预览不该继续画
+        SY.DropPreview(key)
+        return false
+    end
     local cell = CellSize()
     local colour, base, kind, loyalty, impaling, piercing = nil, nil, nil, 0, 0, 0
     for i = 14, #seg do

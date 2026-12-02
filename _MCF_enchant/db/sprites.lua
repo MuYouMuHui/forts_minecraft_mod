@@ -48,17 +48,16 @@ local BOOK_IDS = {
     "sharpness", "smite", "bane_of_arthropods", "knockback", "fire_aspect",
     "looting", "sweeping", "lunge",
     "efficiency", "silk_touch", "fortune",
-    "unbreaking", "mending", "vanishing_curse",
+    "unbreaking", "mending",
     "power", "punch", "flame", "infinity",
     "quick_charge", "piercing", "multishot",
     "loyalty", "impaling", "channeling", "riptide",
     "protection", "fire_protection", "projectile_protection", "blast_protection",
     "feather_falling", "thorns", "respiration", "aqua_affinity",
-    "depth_strider", "frost_walker", "soul_speed", "swift_sneak", "binding_curse",
+    "depth_strider", "frost_walker", "soul_speed", "swift_sneak",
     "density", "breach", "wind_burst",
-    "lure", "luck_of_the_sea",
 }
--- 物品图标：三叉戟 + 43 本附魔书
+-- 物品图标：三叉戟 + 39 本附魔书
 RegisterSprite("MCF_ICON_TRIDENT", "/ui/item/trident.png")
 local bookCount, bookOk = #BOOK_IDS, 0
 local i
@@ -129,7 +128,7 @@ local GLINT_TYPES = {
     "SWORD", "PICKAXE", "AXE", "SHOVEL", "HOE", "SPEAR",
     "HELMET", "CHESTPLATE", "LEGGINGS", "BOOTS",
     "BOW", "CROSSBOW", "TRIDENT", "SHIELD", "MACE",
-    "FISHING_ROD", "SHEARS",
+    "SHEARS",
 }
 for i = 1, #GLINT_TYPES do
     glintOk = glintOk + RegisterGlintSeries("MCF_GLINT_" .. GLINT_TYPES[i], nil,
