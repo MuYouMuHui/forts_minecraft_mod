@@ -1,5 +1,14 @@
 -- records：与同组脚本共用显式局部依赖。
 local __MCF_SCOPE = MCFModules.player_records -- 本机模块上下文
+-- 词条包串 -> 数字等级表（附魔模块不可用时退回配置里的原值）
+local function EnchValueOf(pack, fallback)
+    if pack == nil then return nil end
+    if type(MCF_ENCH) == "table" and type(MCF_ENCH.Unpack) == "function" then
+        local ok, value = pcall(MCF_ENCH.Unpack, pack)
+        if ok and type(value) == "table" then return value end
+    end
+    return (type(fallback) == "table") and fallback or nil
+end
 function __MCF_SCOPE.FillItemList(rec, items)  -- 把规范化后的物品列表按槽位填进记录
     if type(rec) ~= "table" or type(rec.slots) ~= "table" then return end
     if type(items) ~= "table" or #items == 0 then return end
@@ -11,6 +20,9 @@ function __MCF_SCOPE.FillItemList(rec, items)  -- 把规范化后的物品列表
         local spec = items[k]
         local remaining = spec.count
         local maxStack = __MCF_SCOPE.P.MaxStackOf(spec.item)
+-- 带词条 / 指定耐久的条目只与同词条同耐久的堆合并，不会并进白板堆
+        local pack = __MCF_SCOPE.P.EnchPackOf(spec.ench)
+        local specDur = tonumber(spec.dur)
 -- 需求 2026-11-22（修复"捡东西不堆叠"）：先**全背包合并**同类未满堆（快捷栏→主体），
 -- 再按**快捷栏→主体**的顺序开新堆。旧写法"逐段混合空槽与合并"会让快捷栏的
 -- 空槽先抢走物品，背包主体里已有的半堆永远合不上去，观感就是"单独放在一边"。
@@ -22,12 +34,21 @@ function __MCF_SCOPE.FillItemList(rec, items)  -- 把规范化后的物品列表
                 if remaining <= 0 then break end
                 local entry = rec.slots[i]
                 if type(entry) == "table" and entry.item == spec.item then
-                    local cur = math.floor(tonumber(entry.count) or 0)
-                    local space = maxStack - cur
-                    if space > 0 then
-                        local put = math.min(space, remaining)
-                        entry.count = cur + put
-                        remaining = remaining - put
+                    local same = true
+                    if pack ~= nil then
+                        same = (__MCF_SCOPE.P.EnchPackOf(entry.ench) == pack)
+                    end
+                    if specDur ~= nil then
+                        same = same and (tonumber(entry.dur) == specDur)
+                    end
+                    if same then
+                        local cur = math.floor(tonumber(entry.count) or 0)
+                        local space = maxStack - cur
+                        if space > 0 then
+                            local put = math.min(space, remaining)
+                            entry.count = cur + put
+                            remaining = remaining - put
+                        end
                     end
                 end
             end
@@ -40,7 +61,10 @@ function __MCF_SCOPE.FillItemList(rec, items)  -- 把规范化后的物品列表
                 if remaining <= 0 then break end
                 if rec.slots[i] == nil then
                     local put = math.min(maxStack, remaining)
-                    rec.slots[i] = { item = spec.item, count = put }
+                    local entry = { item = spec.item, count = put }
+                    if specDur ~= nil then entry.dur = specDur end
+                    entry.ench = EnchValueOf(pack, spec.ench)
+                    rec.slots[i] = entry
                     remaining = remaining - put
                 end
             end
@@ -100,19 +124,25 @@ function __MCF_SCOPE.StartBonusSignature(items)
         local spec = items[i]
         if type(spec) == "table" and type(spec.item) == "string" then
             parts[#parts + 1] = spec.item .. ":" .. tostring(math.floor(tonumber(spec.count) or 0))
+                .. ":" .. tostring(__MCF_SCOPE.P.EnchPackOf(spec.ench) or "")
         end
     end
     return table.concat(parts, ",")
 end
 -- 统计某条记录里某物品的总数量（只数背包槽位；护甲/快捷栏都在 slots 里）
-local function CountInSlots(rec, item)
+-- pack 非空时只数同词条的堆，白板件不算已发
+local function CountInSlots(rec, item, pack)
     local total = 0
     if type(rec.slots) ~= "table" then return 0 end
     local n = tonumber(__MCF_SCOPE.P.SLOT_COUNT) or 0
     for i = 1, n do
         local entry = rec.slots[i]
         if type(entry) == "table" and entry.item == item then
-            total = total + (tonumber(entry.count) or 0)
+            local same = true
+            if pack ~= nil then
+                same = (__MCF_SCOPE.P.EnchPackOf(entry.ench) == pack)
+            end
+            if same then total = total + (tonumber(entry.count) or 0) end
         end
     end
     return total
@@ -126,13 +156,15 @@ TopUpItemList = function(rec, items)
         local spec = items[i]
         if type(spec) == "table" and type(spec.item) == "string" then
             local want = math.floor(tonumber(spec.count) or 0)
-            local have = CountInSlots(rec, spec.item)
+            local pack = __MCF_SCOPE.P.EnchPackOf(spec.ench)
+            local have = CountInSlots(rec, spec.item, pack)
             local missing = want - have
             if missing > 0 then
 -- 复用 FillItemList 的填槽规则（先快捷栏、再背包主体、按 MaxStackOf 堆叠）
                 local before = have
-                __MCF_SCOPE.FillItemList(rec, { { item = spec.item, count = missing } })
-                added = added + (CountInSlots(rec, spec.item) - before)
+                __MCF_SCOPE.FillItemList(rec, { {
+                    item = spec.item, count = missing, dur = spec.dur, ench = spec.ench } })
+                added = added + (CountInSlots(rec, spec.item, pack) - before)
             end
         end
     end

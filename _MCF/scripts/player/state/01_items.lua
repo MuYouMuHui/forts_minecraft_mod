@@ -475,29 +475,47 @@ function __MCF_SCOPE.P.ArmorSlotLabel(slot)  -- 护甲槽名（按语言）
     return MCFPlayers.LangPick(zh, en or zh)
 end
 -- 开局物品（Settings.Inventory.startItems + BonusStartItems）
--- 格式：{ "物品名", 数量 } 或 { item = "物品名", count = 数量 }
+-- 格式：{ "物品名", 数量 } 或 { item =, count =, dur =, ench = }
 -- 返回规范化后的数组；配置写错就返回空表，不会影响模组启动。
--- 规范化一张物品表：混写格式统一成 { item=, count= }，非法项直接丢弃
-function __MCF_SCOPE.NormalizeItemList(list)  -- 混写格式统一成 { item=, count= }
+-- 附魔数据原样保留（数字等级表或包串），由填槽 / 补差逻辑负责比对。
+function __MCF_SCOPE.NormalizeItemList(list)  -- 混写格式统一成 { item=, count=, dur=, ench= }
     local out = {}
     if type(list) ~= "table" then return out end
     for i = 1, #list do
         local entry = list[i]
-        local item, count = nil, 1
+        local item, count, dur, ench = nil, 1, nil, nil
         if type(entry) == "string" then
             item = entry
         elseif type(entry) == "table" then
             item = entry.item or entry[1]
             count = tonumber(entry.count or entry[2]) or 1
+            dur = tonumber(entry.dur)
+            ench = entry.ench
         end
         if type(item) == "string" and item ~= "" then
             count = math.floor(count)
             if count >= 1 then
-                out[#out + 1] = { item = item, count = count }
+                local spec = { item = item, count = count }
+                if dur ~= nil and dur > 0 then spec.dur = math.floor(dur) end
+                if type(ench) == "string" then
+                    if ench ~= "" then spec.ench = ench end
+                elseif type(ench) == "table" and next(ench) ~= nil then
+                    spec.ench = ench
+                end
+                out[#out + 1] = spec
             end
         end
     end
     return out
+end
+-- 附魔数据打包成包串（无附魔返回 nil），用于同词条判定
+function __MCF_SCOPE.P.EnchPackOf(ench)
+    if ench == nil or ench == "" then return nil end
+    if type(MCF_ENCH) == "table" and type(MCF_ENCH.Pack) == "function" then
+        local ok, pack = pcall(MCF_ENCH.Pack, ench)
+        if ok then return pack end
+    end
+    return (type(ench) == "string") and ench or nil
 end
 -- 条件开局包（config/inventory.lua 的 BonusStartItems）：
 -- · BonusStartItemsMod 非空 -> 必须装了那个模组（ModActive）才发；

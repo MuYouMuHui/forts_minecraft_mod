@@ -32,7 +32,20 @@ end
 function __MCF_SCOPE.ActorMT:PlaceAttachments(nowSec, facing, sup, unit, ox, oy)
     local pose = self.pose
     local parts = self.skin.parts
-    for slot, spec in pairs(self.attachments) do
+-- 叠层排到最后再摆：部件重建后引擎按创建先后决定同层深度，
+-- 叠层晚于护具创建才能稳定压在护具上面
+    local order, glintOrder = {}, {}
+    for slot in pairs(self.attachments) do
+        if string.sub(slot, 1, 6) == "glint_" then
+            glintOrder[#glintOrder + 1] = slot
+        else
+            order[#order + 1] = slot
+        end
+    end
+    for i = 1, #glintOrder do order[#order + 1] = glintOrder[i] end
+    for oi = 1, #order do
+        local slot = order[oi]
+        local spec = self.attachments[slot]
         local bone = spec.bone
         local ps = pose[bone]
         local def = parts[bone]
@@ -245,8 +258,17 @@ function __MCF_SCOPE.ActorMT:PlaceAttachments(nowSec, facing, sup, unit, ox, oy)
             if type(effect) == "string" and effect ~= "" then
                 local slotKey = "att:" .. slot
                 local forceRespawn = (self.bornNow ~= nil and self.bornNow[bone] == true)
--- 叠层不跟身体部件强制重建：nowSec 粒度过粗时 bornNow 会连续为真，每帧重开特效会让帧序列永远停在第一帧
-                if string.sub(slot, 1, 6) == "glint_" then forceRespawn = false end
+-- 叠层只在所挂部件换过特效（id 变了）时重建一次：
+-- 用 id 而不是 born，续命会刷新 born，但不会换 id；
+-- 部件重建后不重建叠层，又会被引擎按创建先后压到护具下面。
+                local isGlint = (string.sub(slot, 1, 6) == "glint_")
+                local partId = nil
+                local partEntry = self.slots[bone]
+                if partEntry ~= nil then partId = partEntry.id end
+                if isGlint then
+                    self.glintPart = self.glintPart or {}
+                    forceRespawn = (partId ~= nil and self.glintPart[slot] ~= partId)
+                end
 -- 手持件的世界锚点（贴图中心，含镜像/朝向修正后的最终位置）：
 -- 外部表现层直接读它对准手持物（scripts/fishing_rod.lua 的鱼线起点），
 -- 不用在层外再猜一遍手臂几何。
@@ -271,6 +293,7 @@ function __MCF_SCOPE.ActorMT:PlaceAttachments(nowSec, facing, sup, unit, ox, oy)
                 end
                 local ok = self:PlacePart(slotKey, nil, effect,
                     wx, wy, wux, wuy, nowSec, forceRespawn, attZ)
+                if ok and isGlint then self.glintPart[slot] = partId end
                 if not ok and effect ~= effMain then
                     self.mirrorMissing[effect] = true
 -- mirrorDir = false：退回原图时方向也不能取反（见 AttachmentDir 的说明）
@@ -480,6 +503,7 @@ function __MCF_SCOPE.ActorMT:SetSkin(skinId)
     end
     self.mirrorMissing = {}
     self.mirrorWarned = false
+    self.glintPart = {}
     self.poseValid = false
     self.headWorld = nil
     self.headSnap = true

@@ -570,10 +570,12 @@ function __MCF_SCOPE.ActorMT:RefreshAttachments()
     ArmorPiece("armor_body", "body", chestMat, nil,
         "armor_body", nil, "chest")
 -- 左右手臂各一份（层级由 ArmorZArmL / ArmorZArmR 决定：前臂袖套在最上层）
+-- 叠层同样分左右：右臂的层深和左臂差 0.5，共用一份特效文件时
+-- 一旦显式 z 丢失（联机同步路径）右臂会落回左臂层深，被身体盖住
     ArmorPiece("armor_armL", "armL", chestMat, nil,
         "armor_arm", nil, "chest")
     ArmorPiece("armor_armR", "armR", chestMat, nil,
-        "armor_arm", nil, "chest")
+        "armor_armR", nil, "chest")
     ArmorPiece("armor_legL", "legL", legMat, "leggings",
         "armor_leggings", nil, "legs")
     ArmorPiece("armor_legR", "legR", legMat, "leggings",
