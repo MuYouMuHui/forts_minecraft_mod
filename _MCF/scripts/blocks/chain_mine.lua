@@ -1,4 +1,4 @@
--- scripts/blocks/chain_mine.lua —— 连锁破坏：确定性 BFS 收集 + 共同结算（需求 2026-11-22 / 2026-11-23）
+﻿-- scripts/blocks/chain_mine.lua —— 连锁破坏：确定性 BFS 收集 + 共同结算（需求 2026-11-22 / 2026-11-23）
 -- 链路：详情投票"连锁破坏"开启（data.mcfChainMine）→ 按住 F 显示白框预览
 -- （本文件 CM.Draw，渲染帧调用）→ 按住 F 把指向的方块**真正挖碎**（03_mining 的
 -- 完成帧在普通"B"破坏请求后紧跟一条"C"请求）→ scripts/actions_sync.lua 的
@@ -205,6 +205,15 @@ function CM.Execute(record, pid, slot, col, row, name, generation, sequence)
     local definition = nil
     if entry ~= nil then definition = ActorCall("mcf_items_define", { entry.item }, nil) end  -- 手持物品定义
     local tool = definition and definition.tool or nil  -- 与普通破坏同口径：只影响速度与掉落过滤
+-- 连锁也复用玩家手持词条：时运 / 精准采集按同一份共同记录结算。
+    local heldEnch = nil
+    if type(entry) == "table" and entry.ench ~= nil then
+        heldEnch = entry.ench
+        if type(heldEnch) == "string" and type(MCF_ENCH) == "table"
+            and type(MCF_ENCH.Unpack) == "function" then
+            heldEnch = MCF_ENCH.Unpack(heldEnch)
+        end
+    end
 -- 工具规则终审：矿石必须镐子；原木空手或斧头（其它工具 / 物品一律不连锁）
     if not CM.ToolAllowed(targetDef, entry ~= nil and entry.item or "", tool) then return false end
 -- 起始格已经破坏，剩余连锁上限 = 总上限 - 1（起点那格已由普通挖掘结算）
@@ -230,7 +239,7 @@ function CM.Execute(record, pid, slot, col, row, name, generation, sequence)
                 Grid.Actions.shared = true
                 Grid.Actions.dropSeed = dropSeed
             end
-            local removed = Blocks.Remove(cell.col, cell.row, false, "player", tool)  -- 掉落/植物连根/钩子全复用
+            local removed = Blocks.Remove(cell.col, cell.row, false, "player", tool, heldEnch)  -- 掉落/植物连根/钩子全复用
             if Grid.Actions ~= nil then
                 Grid.Actions.shared = sharedSaved
                 Grid.Actions.dropSeed = seedSaved

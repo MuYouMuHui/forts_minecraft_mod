@@ -130,6 +130,16 @@ function __MCF_SCOPE.Actors.ApplyPendingXpGrant()
     local req = __MCF_SCOPE.State.pendingXpGrant
     if req == nil then return end
     __MCF_SCOPE.State.pendingXpGrant = nil
+-- 输入回调不能跨脚本，权限改到物理帧校验：仅调试模组 / 沙盒放行。
+    local allowed = false
+    if type(McfDebugKeysAllowed) == "function" then
+        local okD, value = MCF_Invoke(McfDebugKeysAllowed)
+        allowed = (okD and value == true)
+    end
+    if not allowed then
+        __MCF_SCOPE.Emit("alt+e blocked")
+        return
+    end
     if type(MCF_CallScript) ~= "function" or type(MCF_Target) ~= "function" then return end
     local ok, ret = MCF_Invoke(MCF_CallScript, MCF_Target("_mcf"), __MCF_SCOPE.TeamAny(),
         "MCF_XP_GrantLevels", { req }, nil)

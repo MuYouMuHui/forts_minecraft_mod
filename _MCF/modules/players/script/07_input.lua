@@ -1,4 +1,4 @@
--- input：与同组脚本共用显式局部依赖。
+﻿-- input：与同组脚本共用显式局部依赖。
 local __MCF_SCOPE = MCFModules.player_runtime -- 本机模块上下文
 function mcf_players_hotkey_state()  -- 快捷键面板用：返回当前角色操控状态
     local controlled = (__MCF_SCOPE.State.controlled ~= nil)
@@ -151,6 +151,15 @@ function __MCF_SCOPE.Actors.SyncInventorySlots(force)
     end
     return sent
 end
+-- 消失诅咒：死亡时销毁，不生成掉落物。
+local function HasVanishingCurse(ench)
+    local e = ench
+    if type(e) == "string" and type(MCF_ENCH) == "table"
+        and type(MCF_ENCH.Unpack) == "function" then
+        e = MCF_ENCH.Unpack(e)
+    end
+    return type(e) == "table" and math.floor(tonumber(e.vanishing_curse) or 0) > 0 or false
+end
 -- 掉落全部物品（死亡掉落，也可以被别的模组当工具函数调）
 function __MCF_SCOPE.Actors.DropAll(actor, keyPrefix)
     if type(actor) ~= "table" then return 0 end
@@ -177,6 +186,11 @@ function __MCF_SCOPE.Actors.DropAll(actor, keyPrefix)
             local item = tostring(entry.item or "")
             local count = math.floor(tonumber(entry.count) or 0)
             if item ~= "" and count > 0 then
+-- 消失诅咒：清槽 + 广播，不生成掉落物。
+                if HasVanishingCurse(entry.ench) then
+                    MCFPlayers.SetSlot(actor, i, "", 0)
+                    if pid ~= nil then MCF_Invoke(__MCF_SCOPE.Actors.BroadcastSlot, pid, i) end
+                else
                 local j = ((i * 37) % 11) / 10 - 0.5
                 local x = ax + j * unit * 1.2
                 local y = ay + up * unit * 0.35
@@ -188,6 +202,7 @@ function __MCF_SCOPE.Actors.DropAll(actor, keyPrefix)
                     MCFPlayers.SetSlot(actor, i, "", 0)
                     if pid ~= nil then MCF_Invoke(__MCF_SCOPE.Actors.BroadcastSlot, pid, i) end
                     dropped = dropped + 1
+                end
                 end
             end
         end
@@ -217,7 +232,12 @@ function __MCF_SCOPE.Actors.DropAll(actor, keyPrefix)
                 if type(MCFPlayers.WornEnch) == "function" then
                     wornEnchValue = MCFPlayers.WornEnch(actor, slot)
                 end
-                if __MCF_SCOPE.Actors.BroadcastDrop(item, 1, x, y,
+-- 消失诅咒：护具直接销毁，不生成掉落物。
+                if HasVanishingCurse(wornEnchValue) then
+                    MCFPlayers.SetWorn(actor, slot, nil)
+                    if pid ~= nil then MCF_Invoke(__MCF_SCOPE.Actors.BroadcastArmor, pid, slot) end
+                    armorCleared = true
+                elseif __MCF_SCOPE.Actors.BroadcastDrop(item, 1, x, y,
                     prefix .. slot .. ":", j * unit * 5.0, up * unit * 1.4, 0, wornDurValue,
                     wornEnchValue) then
                     MCFPlayers.SetWorn(actor, slot, nil)

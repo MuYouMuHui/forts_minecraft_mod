@@ -1,4 +1,4 @@
--- scripts/throwables.lua —— 可投掷物品
+﻿-- scripts/throwables.lua —— 可投掷物品
 -- 末影珍珠（ender_pearl）：右键投出，命中地形/人物后把**投掷者**传送到命中点；
 -- 火焰弹（fire_charge）：右键丢出，命中位置爆炸（伤害/击退/破坏可配，见爆炸系统）；
 -- TNT（tnt）：饥饿游戏右键扔出点燃的 TNT，落地停留，引信到点爆炸。
@@ -490,6 +490,20 @@ local function TridentHitPlayer(rec, hit, frame)
         local bonus = lv * (tonumber(TridentCfg().ImpalingBonus) or 2.5)
         rec.damage = (tonumber(rec.damage) or 0) + bonus
     end
+-- 引雷（channeling）：命中时追加雷击伤害。MCF 没有天气系统，
+-- 因此不要求雷雨，直接按词条等级结算；用一次性标记避免多端重复加伤。
+    local ench = (type(rec.ench) == "table") and rec.ench or nil
+    local channelingLv = ench and math.floor(tonumber(ench.channeling) or 0) or 0
+    if channelingLv > 0 and hit ~= nil and rec.channelingApplied ~= true then
+        rec.channelingApplied = true
+        rec.damage = (tonumber(rec.damage) or 0) + 5 * math.min(1, channelingLv)
+    end
+-- 激流（riptide）：水下投掷的顺势突进，追加固定伤害并标记。
+    local riptideLv = ench and math.floor(tonumber(ench.riptide) or 0) or 0
+    if riptideLv > 0 and hit ~= nil and rec.riptideApplied ~= true then
+        rec.riptideApplied = true
+        rec.damage = (tonumber(rec.damage) or 0) + 1.5 * math.min(3, riptideLv)
+    end
     if (tonumber(rec.loyalty) or 0) > 0 then
         -- 忠诚：命中后不回飞就地消失，改为进入回收态继续存在
         -- （pierce = true 让物理层别在这一帧销毁这只射弹）
@@ -518,6 +532,9 @@ local function TridentStep(rec, frame)
     end
     if type(rec2) ~= "table" or tonumber(rec2.x) == nil then return end
     local speed = tonumber(TridentCfg().LoyaltyReturnSpeed) or 26
+-- 忠诚等级越高回程越快：每级 +15%，3 级约 1.45 倍。
+    local loyaltyLv = math.floor(tonumber(rec.loyalty) or 0)
+    if loyaltyLv > 0 then speed = speed * (1 + 0.15 * math.min(3, loyaltyLv)) end
     local cell = 128
     if type(Grid) == "table" and type(Grid.Grid) == "table" then
         cell = tonumber(Grid.Grid.cellSize) or 128
@@ -586,6 +603,9 @@ local function TridentThrow(actor, ctx)
     end
     local loyalty = ench and (ench.loyalty or 0) or 0
     local impaling = ench and (ench.impaling or 0) or 0
+-- 激流：投掷速度随等级提高，命中端再追加一次突进伤害。
+    local riptide = ench and (ench.riptide or 0) or 0
+    if riptide > 0 then speed = speed * (1 + 0.10 * math.min(3, riptide)) end
 -- ★ 实体由共同发射事件创建（所有端同一帧、同一轨迹）。
 --   耐久 / 附魔只有发射端知道：走 spec.extra 只贴在本机那一条记录上（不进载荷）。
     local okShot = MCF_Invoke(R.Sync.SubmitShot, {

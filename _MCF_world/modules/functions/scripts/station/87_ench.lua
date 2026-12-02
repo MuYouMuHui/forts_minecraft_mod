@@ -1436,7 +1436,7 @@ local function payAndDeliver(pid, rec, anvil, cost, output, op) -- 核心包一�
     local token = string.format("ench_%d_%d_%d_%d_%d_%d_%d", pid, rec.dim or 0, rec.col, rec.row, rec.revision or 0,
         anvil and 1 or 0, op)
     local spec = { pid = pid, dim = rec.dim or 0, col = rec.col, row = rec.row, cost = cost, token = token,
-        block = anvil and "anvil" or "enchanting_table", output = output }
+        block = anvil and "anvil" or "enchanting_table", output = output, op = op }
     return MCF_CallScript(MCF_Target("_mcf"), -1, "mcf_enchant_checkout", { spec }, nil) == true
 end
 local function orderTable(pid, rec, option) -- 余额、词条和青金石均通过后提交档位

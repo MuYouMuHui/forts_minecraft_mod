@@ -1,4 +1,4 @@
--- movement：与同组脚本共用显式局部依赖。
+﻿-- movement：与同组脚本共用显式局部依赖。
 local __MCF_SCOPE = MCFModules.player_runtime -- 本机模块上下文
 -- F5: 重进同步闸门的放行上限（帧）：同步闸门（首次重放收敛 / 握手了结）
 -- 一直不开时的兜底超时，取首次握手预算窗口 20 次 × 150 帧 = 3000，
@@ -374,6 +374,20 @@ function __MCF_SCOPE.Actors.Tick(nowSec)
         end
         actor.blockActive = blockActive
 -- 告诉框架手上是什么：挖掘速度 / 掉落判定 都靠它
+-- 手持词条：从当前选中格共同记录直接解包，避免依赖 Vitals 内部函数是否暴露。
+        local heldEnch = nil
+        if actor == controlled and MCFPlayers ~= nil and type(MCFPlayers.Slot) == "function" then
+            local slot = __MCF_SCOPE.Actors.SelectedBagSlot(actor)
+            local entry = slot and MCFPlayers.Slot(actor, slot) or nil
+            if type(entry) == "table" then
+                local e = entry.ench
+                if type(e) == "string" and type(MCF_ENCH) == "table"
+                    and type(MCF_ENCH.Unpack) == "function" then
+                    e = MCF_ENCH.Unpack(e)
+                end
+                if type(e) == "table" then heldEnch = e end
+            end
+        end
         local frameworkTool = heldTool
         if frameworkTool == nil and heldKind == "sword" then
             frameworkTool = "sword"
@@ -385,7 +399,7 @@ function __MCF_SCOPE.Actors.Tick(nowSec)
             __MCF_SCOPE.State.heldTool = frameworkTool
             __MCF_SCOPE.State.heldTier = heldTier or 0
             MCF_Invoke(__MCF_SCOPE.CallFramework, "mcf_api_SetHeldBlock", heldItem,
-                frameworkTool or "", heldTier or 0)
+                frameworkTool or "", heldTier or 0, heldEnch)
         end
 -- 护具遮罩：背包可能被别的端改，每 10 帧重算一次
         if tick % 10 == 0 and MCFPlayers ~= nil
@@ -412,12 +426,14 @@ function __MCF_SCOPE.Actors.Tick(nowSec)
                     end
                 end
             end
--- 手持附魔判定留痕：只在物品 / 槽位 / 附魔类型变化时打一行，便于对照日志
+-- 手持附魔判定留痕：只在物品 / 槽位 / 附魔类型变化时打一行，便于对照日志。
+-- 该判定每帧都会重算，手持附魔书 / 切换槽位时会连续刷屏，默认关闭；
+-- 需要排查 glint 时把 MCF_GLINT_DEBUG 设为 true。
             local sig = table.concat({ tostring(heldItem), tostring(slot),
                 tostring(type(entry) == "table" and entry.item or nil),
                 tostring(type(entry) == "table" and type(entry.ench) or nil),
                 tostring(heldGlint) }, "|")
-            if type(Log) == "function" and sig ~= glintDiag then
+            if MCF_GLINT_DEBUG == true and type(Log) == "function" and sig ~= glintDiag then
                 glintDiag = sig
                 Log("[MCF.Actors] glint held " .. sig)
             end

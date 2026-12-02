@@ -1,4 +1,4 @@
-local __MCF_SCOPE = MCFModules.blocks_mining -- 本机模块上下文
+﻿local __MCF_SCOPE = MCFModules.blocks_mining -- 本机模块上下文
 -- 前置分片声明的共用依赖
 local Config = __MCF_SCOPE.Config
 local Util = __MCF_SCOPE.Util
@@ -42,9 +42,15 @@ function Blocks.Mining.Frame(timeDelta)
 -- 手持方块 / 工具 / 等级变了：作废当前进度。
 -- 必须在算进度之前清，保证换工具后的第一个显示帧从 0 重新计时；
 -- 否则旧进度会被新工具的倍率放大，表现为"切一下就瞬挖"。
+    local effLv = 0
+    if type(Blocks.Mining.heldEnch) == "table" then
+        effLv = math.floor(tonumber(Blocks.Mining.heldEnch.efficiency) or 0)
+        if effLv < 0 then effLv = 0 elseif effLv > 5 then effLv = 5 end
+    end
     local toolSig = tostring(Blocks.Mining.heldBlock or "") .. "|"
         .. tostring(Blocks.Mining.heldTool or "") .. "|"
-        .. tostring(math.floor(tonumber(Blocks.Mining.heldTier) or 0))
+        .. tostring(math.floor(tonumber(Blocks.Mining.heldTier) or 0)) .. "|"
+        .. tostring(effLv)
     if Blocks.Mining.toolSig ~= nil and Blocks.Mining.toolSig ~= toolSig then
         Blocks.Mining.ClearProgress()
     end
@@ -145,6 +151,8 @@ function Blocks.Mining.Frame(timeDelta)
             Blocks.Mining.heldTool, Blocks.Mining.heldTier)
         if Util.IsFinite(mult) and mult > 0 then speed = speed * mult end
     end
+-- 效率：每级 +25% 挖掘速度（5 级约 2.25 倍），与工具类型倍率相乘。
+    if effLv > 0 then speed = speed * (1 + 0.25 * effLv) end
 if now ~= nil and Blocks.Mining.startedAt == nil then
         Blocks.Mining.startedAt = now
 -- 记下开始挖的是什么方块：中途被换掉就作废（见上面的 target_changed）
@@ -512,6 +520,7 @@ function Blocks.Mining.Reset()
     Blocks.Mining.mineType = nil
 -- 手持签名：换局后第一帧重新建立，不把上一局的值带进来
     Blocks.Mining.toolSig = nil
+    Blocks.Mining.heldEnch = nil
     DeleteOverlay()
 -- 换局时把别人留下的裂纹也清干净（控件不跨局残留）
     ClearRemoteOverlays()

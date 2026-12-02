@@ -1,4 +1,4 @@
--- records：与同组脚本共用显式局部依赖。
+﻿-- records：与同组脚本共用显式局部依赖。
 local __MCF_SCOPE = MCFModules.player_records -- 本机模块上下文
 -- 词条包串 -> 数字等级表（附魔模块不可用时退回配置里的原值）
 local function EnchValueOf(pack, fallback)
@@ -797,6 +797,24 @@ function __MCF_SCOPE.P.SetSlotEnch(actorOrId, index, ench)
 end
 -- 扣一件背包槽物品的耐久（本机预测写 / 共同事件都可用，随物品事务同步到各端）：
 -- amount 至少扣 1，归零清槽；无耐久定义的物品不动。返回是否生效。
+-- 耐久（unbreaking）：本地预测链也按概率跳过耐久损失。
+-- 这里只影响本机预测；最终共同记录仍由 shared_damage_item 的统一结算覆盖。
+local function __MCF_UnbreakingLoss(entry, amount)
+    local ench = EnchValue(entry and entry.ench)
+    local lv = math.floor(tonumber(ench and ench.unbreaking) or 0)
+    if lv <= 0 then return amount end
+    if lv > 3 then lv = 3 end
+    local out = 0
+    for i = 1, amount do
+        local r = 1
+        if type(GetRandomFloatLocal) == "function" then
+            local ok, v = MCF_Invoke(GetRandomFloatLocal, 0, 1)
+            if ok and type(v) == "number" and v == v then r = v end
+        end
+        if r >= (1 / (lv + 1)) then out = out + 1 end
+    end
+    return out
+end
 function __MCF_SCOPE.P.DamageSlotDur(actorOrId, index, amount)
 -- 起床战争局禁用耐久系统：本机预测路径（弓 / 弩 / 钓鱼竿 / 打火石）一并跳过
     if __MCF_SCOPE.P.DurabilityDisabled() == true then return false end
@@ -805,7 +823,10 @@ function __MCF_SCOPE.P.DamageSlotDur(actorOrId, index, amount)
     local maxDur = __MCF_SCOPE.P.MaxDurOf(entry.item)
     if (maxDur or 0) <= 0 then return false end
     local dur = math.floor(tonumber(entry.dur) or maxDur)
-    dur = dur - math.max(1, math.floor(tonumber(amount) or 1))
+    amount = math.max(1, math.floor(tonumber(amount) or 1))
+    amount = __MCF_UnbreakingLoss(entry, amount)
+    if amount <= 0 then return true end
+    dur = dur - amount
     if dur <= 0 then
         return __MCF_SCOPE.P.SetSlot(actorOrId, index, nil, 0)
     end

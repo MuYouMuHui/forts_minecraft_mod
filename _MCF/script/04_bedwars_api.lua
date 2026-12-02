@@ -1,4 +1,4 @@
--- 两种村民交易共享出站节流和入站序号水位。
+﻿-- 两种村民交易共享出站节流和入站序号水位。
 Grid.ShopTrade = { cooldown = 2, lifetime = 125 }
 local Trade = Grid.ShopTrade -- 共同交易校验接口
 -- 本机发出的点击不修改背包，序号沿共同水位续接。
@@ -378,6 +378,65 @@ function MCF_BW_AddExp(params)
     return Grid.BedWarsExp.Credit(tonumber(pidS), tonumber(amountS), tonumber(levelS),
         tonumber(xS) or 0, tonumber(yS) or 0, token)
 end
+-- 经验修补：拿到经验后，用经验池修复带 mending 的背包 / 护具。
+-- 原版口径 1 点经验修 2 点耐久；这里只消耗 d.mcfXP 的经验点，不动等级。
+local function MCF_MendingRepair(pid, amount)
+    if type(MCFPlayers) ~= "table" or type(MCFPlayers.MaxDurOf) ~= "function" then return end
+    if type(MCFPlayers.DurabilityDisabled) == "function"
+        and MCFPlayers.DurabilityDisabled() == true then return end
+    local rec = MCFNet.Canonical(pid)
+    if type(rec) ~= "table" then return end
+    local d = EnsureTables()
+    local pool = math.floor(tonumber(d.mcfXP and d.mcfXP[pid]) or 0)
+    if pool <= 0 then return end
+    local remaining = pool
+    local changed = false
+    local function EnchOf(value)
+        local e = value
+        if type(e) == "string" and type(MCF_ENCH) == "table"
+            and type(MCF_ENCH.Unpack) == "function" then
+            e = MCF_ENCH.Unpack(e)
+        end
+        return type(e) == "table" and e or nil
+    end
+    local total = math.floor(tonumber(MCFPlayers.SLOT_COUNT) or 36)
+    for slot = 1, total do
+        local entry = MCFPlayers.Slot(pid, slot)
+        if type(entry) == "table" and type(entry.item) == "string" and entry.item ~= "" then
+            local ench = EnchOf(entry.ench)
+            if ench and math.floor(tonumber(ench.mending) or 0) > 0 then
+                local maxDur = math.floor(tonumber(MCFPlayers.MaxDurOf(entry.item)) or 0)
+                local dur = math.floor(tonumber(entry.dur) or maxDur)
+                local deficit = maxDur - dur
+                if maxDur > 0 and deficit > 0 and remaining > 0 then
+                    local repair = math.min(deficit, remaining * 2)
+                    local cost = math.ceil(repair / 2)
+                    remaining = math.max(0, remaining - cost)
+                    if MCFPlayers.SetSlotDur(pid, slot, dur + repair) then changed = true end
+                end
+            end
+        end
+    end
+    for slot = 1, 4 do
+        local item = rec.worn and rec.worn[slot] or nil
+        if type(item) == "string" and item ~= "" then
+            local ench = EnchOf(rec.wornEnch and rec.wornEnch[slot])
+            if ench and math.floor(tonumber(ench.mending) or 0) > 0 then
+                local maxDur = math.floor(tonumber(MCFPlayers.MaxDurOf(item)) or 0)
+                local dur = math.floor(tonumber(rec.wornDur and rec.wornDur[slot]) or maxDur)
+                local deficit = maxDur - dur
+                if maxDur > 0 and deficit > 0 and remaining > 0 then
+                    local repair = math.min(deficit, remaining * 2)
+                    local cost = math.ceil(repair / 2)
+                    remaining = math.max(0, remaining - cost)
+                    if MCFPlayers.SetWornDur(pid, slot, dur + repair) then changed = true end
+                end
+            end
+        end
+    end
+    if remaining ~= pool then d.mcfXP[pid] = remaining end
+    if changed then MCFNet.BumpInventory(rec) end
+end
 -- 同一共同动作直接入账；旧事件格式由上面的接收器适配。
 function Grid.BedWarsExp.Credit(pid, amount, level, x, y, token)
     if type(pid) ~= "number" or pid <= 0 or type(amount) ~= "number" or amount < 1
@@ -409,6 +468,8 @@ function Grid.BedWarsExp.Credit(pid, amount, level, x, y, token)
     end
     d.mcfXP[pid] = math.floor(tonumber(d.mcfXP[pid]) or 0) + math.floor(amount)
     d.mcfTotalXP[pid] = math.floor(tonumber(d.mcfTotalXP[pid]) or 0) + math.floor(amount)
+-- 经验修补：用刚入账的经验修一次带 mending 的装备。
+    MCF_MendingRepair(pid, math.floor(amount))
     -- 等级直加：铁 +1 / 金 +10 / 钻石 +100 / 绿宝石 +200。
     -- 这里只按发送端给的 level 加，LevelGain=false 时退回"按阈值推导"的老算法。
     local cfg = (type(Grid) == "table") and Grid.ExpConfig or nil
@@ -486,12 +547,31 @@ local function settleEnchantment(spec) -- 先验证余额和出货位置，再�
         end
     elseif not pay() then return false end
     receipts[pid] = token
+-- 附魔台成功音效在玩家位置；铁砧成功音效在铁砧方块所在格。
+-- op 1..3 = 附魔台档位；op 0 = 铁砧合成 / 修复；其余（4..6）是取回材料，不播。
+-- ★ settleEnchantment 只在发起结算的那个客户端执行，其他客户端根本不会
+--   走到这里；直接调用 Grid.Sound.* 只有发起端能听到。改为把音效请求发进
+--   共同事件队列，由根脚本 MCF_EnchantSuccess / MCF_AnvilSuccess 在每个
+--   客户端各播一次（坐标从共同记录 / 方块格读取，各端一致）。
+    local op = tonumber(spec.op)
+    if type(Grid.Api) == "table" and type(Grid.Api.SendEventLater) == "function" then
+        if spec.block == "enchanting_table" and op ~= nil and op >= 1 and op <= 3 then
+            MCF_Invoke(Grid.Api.SendEventLater, "MCF_EnchantSuccess",
+                tostring(pid), MCF_Target("_mcf"))
+        elseif spec.block == "anvil" and op == 0 then
+            local packet = string.format("%d|%d|%d",
+                math.floor(tonumber(spec.dim) or 0), spec.col, spec.row)
+            MCF_Invoke(Grid.Api.SendEventLater, "MCF_AnvilSuccess",
+                packet, MCF_Target("_mcf"))
+        end
+    end
     return true
 end
 function mcf_enchant_checkout(spec) -- 世界事务的核心侧入口
     if type(spec) ~= "table" or type(spec.token) ~= "string" or not spec.token:match("^[%w_]+$")
         or not MCFNet.Int(spec.pid, 1, 159999) or not MCFNet.Int(spec.cost, 0, 1000)
         or not MCFNet.Int(spec.col, 0, 1000000) or not MCFNet.Int(spec.row, 0, 1000000)
+        or (spec.op ~= nil and not MCFNet.Int(spec.op, 0, 6))
         or (spec.block ~= "enchanting_table" and spec.block ~= "anvil") then return false end
     return MCFNet.SharedCall(settleEnchantment, spec)
 end

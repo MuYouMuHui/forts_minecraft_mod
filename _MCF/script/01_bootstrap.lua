@@ -1,4 +1,4 @@
--- bootstrap：与同组脚本共用显式局部依赖。
+﻿-- bootstrap：与同组脚本共用显式局部依赖。
 local __MCF_SCOPE = MCFModules.core_entry -- 本机模块上下文
 -- [[_MCF]] Forts Minecraft —— 框架入口（规则已并入）。
 dofile("scripts/forts.lua")
@@ -94,6 +94,7 @@ __MCF_SCOPE.SID.Load("scripts/blocks/chest_break.lua")  -- 箱子被破坏时吐
 __MCF_SCOPE.SID.Load("scripts/blocks/bucket.lua")  -- 桶：对水/岩浆右键收集与倾倒
 __MCF_SCOPE.SID.Load("scripts/blocks/bottle.lua")  -- 玻璃瓶：对水方块右键装水成水瓶
 __MCF_SCOPE.SID.Load("scripts/blocks/fluid.lua")  -- 液体流动模拟（MC 式扩散/断源消退）
+__MCF_SCOPE.SID.Load("scripts/blocks/gravity.lua")  -- 沙子 / 铁砧下落（主机权威 + 落地结算）
 __MCF_SCOPE.SID.Load("scripts/selection.lua")  -- 鼠标方块选框（黑色 / 彩色切换）
 -- 快捷键绑定真源：必须在所有读按键的脚本（selection / debugdump / input）之前装载。
 -- 它只提供"这个键是不是某个动作"和修饰键状态，不改任何游戏数据。
@@ -766,7 +767,7 @@ function mcf_api_SetMiningActor(x, y)
     end
     return false
 end
-function mcf_api_SetHeldBlock(name, tool, tier)
+function mcf_api_SetHeldBlock(name, tool, tier, ench)
     if Blocks.Mining == nil then return false end
     if type(name) ~= "string" then name = "" end
     Blocks.Mining.heldBlock = name
@@ -784,6 +785,13 @@ function mcf_api_SetHeldBlock(name, tool, tier)
     end
     if lv > maxTier then lv = maxTier end
     Blocks.Mining.heldTier = lv
+-- 手持词条：效率 / 精准采集 / 时运 都从这里取；打包字符串当场解成表。
+    local e = ench
+    if type(e) == "string" and type(MCF_ENCH) == "table"
+        and type(MCF_ENCH.Unpack) == "function" then
+        e = MCF_ENCH.Unpack(e)
+    end
+    Blocks.Mining.heldEnch = (type(e) == "table") and e or nil
     return true
 end
 -- 鼠标指着的这一格现在能不能挖：

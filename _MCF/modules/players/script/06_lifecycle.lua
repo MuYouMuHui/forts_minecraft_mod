@@ -759,9 +759,13 @@ function MCFActors.OnKey(key, down)
         return true
     end
 -- Alt+E：调试快进 —— 一次 +100 级经验（附魔台 / 铁砧按等级结算，方便直接试）。
--- 只入队：跨脚本调用在输入回调里会被引擎丢弃，真正加级在 Actors.Tick 里做。
-    if down == true and KB ~= nil and KB.altDown == true
-        and (BindHit("bag") or key == __MCF_SCOPE.Config.keyInventory) then
+-- 只入队：跨脚本调用在输入回调里会被引擎丢弃，真正加级和权限校验都在物理帧做。
+-- 未授权时也吞掉组合键，不落到背包分支。
+    local altCombo = false
+    if down == true and KB ~= nil and KB.altDown == true then
+        altCombo = (BindHit("bag") or key == __MCF_SCOPE.Config.keyInventory) and true or false
+    end
+    if altCombo then
         local pid = tonumber(__MCF_SCOPE.State.localPlayerId)
         if pid ~= nil then
             __MCF_SCOPE.State.pendingXpGrant = string.format("%d|100", math.floor(pid))

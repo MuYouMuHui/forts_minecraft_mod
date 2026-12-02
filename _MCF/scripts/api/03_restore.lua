@@ -111,6 +111,10 @@ function Grid.Api.OnUpdate(frame)
     if Grid.Fluid ~= nil and type(Grid.Fluid.Update) == "function" then
         MCF_Invoke(Grid.Fluid.Update, frame)
     end
+-- 沙子 / 铁砧下落：液体之后推进，方块刚被放置 / 挖空的那一帧就能开始掉
+    if Grid.Gravity ~= nil and type(Grid.Gravity.Update) == "function" then
+        MCF_Invoke(Grid.Gravity.Update, frame)
+    end
 -- 世界重同步：重进/中途加入的端就绪后向房主要一份全量补发（自愈兜底）
     Grid.Api.ResyncStep(frame)
 -- 发育保护：保护窗口镜像给 _MCF_actors + 保护期倒计时 HUD
@@ -809,6 +813,9 @@ local function DimKeyLog(text)
     DimEmit(text, true)
 end
 local function DimKeyTrace(tag, text)
+-- 键位诊断默认关闭：每次按键 / 每个修饰键组合都会写一行，控制台会被
+-- [MCF.Dim] key=... 刷满。需要排查维度快捷键时把 MCF_DIM_DEBUG 设为 true。
+    if MCF_DIM_DEBUG ~= true then return end
     if DimKeySeen[tag] == true then return end
     DimKeySeen[tag] = true
     DimKeyLog(text)

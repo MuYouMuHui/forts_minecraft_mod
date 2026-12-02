@@ -1,4 +1,4 @@
-local __MCF_SCOPE = MCFModules.player_sync -- 本机模块上下文
+﻿local __MCF_SCOPE = MCFModules.player_sync -- 本机模块上下文
 -- 前置分片声明的共用依赖
 local N = __MCF_SCOPE.N
 local P = __MCF_SCOPE.P
@@ -6,6 +6,15 @@ local SID = __MCF_SCOPE.SID
 local TxLog = __MCF_SCOPE.TxLog
 local Split = __MCF_SCOPE.Split
 local ActorOf = __MCF_SCOPE.ActorOf
+-- 消失诅咒：死亡时直接销毁，不进入掉落 / 保留池。
+local function HasVanishingCurse(ench)
+    local e = ench
+    if type(e) == "string" and type(MCF_ENCH) == "table"
+        and type(MCF_ENCH.Unpack) == "function" then
+        e = MCF_ENCH.Unpack(e)
+    end
+    return type(e) == "table" and math.floor(tonumber(e.vanishing_curse) or 0) > 0 or false
+end
 function N.DropDeath(rec, frame)  -- 在共同死亡入口清空背包 合成格 护甲和鼠标缓存并生成一次掉落（起床战争例外：护甲栏保留）
     if type(rec) ~= "table" then return end
     local f = math.floor(tonumber(frame) or 0) -- 死亡事件的共同时间
@@ -69,6 +78,7 @@ function N.DropDeath(rec, frame)  -- 在共同死亡入口清空背包 合成格
         local stored = false -- 掉落已进入共同账本
         if mode == "clear" then dropCount = 0 end
         local keepCount = 0  -- 留在背包里的数量（只有半掉档才有）
+        local vanishing = (count > 0) and HasVanishingCurse(dropEnch) or false
         if count > 0 and mode == "half" then
 -- 半掉：每格先掉一半（向下取整）；奇数多出来的那一个用引擎**确定性**随机
 -- GetRandomInteger 掷硬币决定掉不掉 —— 本函数跑在共同死亡入口，
@@ -83,6 +93,11 @@ function N.DropDeath(rec, frame)  -- 在共同死亡入口清空背包 合成格
                 end
             end
             keepCount = count - dropCount
+        end
+-- 消失诅咒：无论 all / half / clear，带诅咒的整格直接消失（不复制、不掉落）。
+        if vanishing then
+            dropCount = 0
+            keepCount = 0
         end
         if dropCount > 0 then
             local key = "death:" .. tostring(rec.id) .. ":" .. tostring(f) .. ":" .. tostring(slotCount) -- 共同死亡与槽位身份

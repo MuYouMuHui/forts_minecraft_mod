@@ -322,7 +322,10 @@ function N.Refresh()  -- 物理帧开始刷新共同生命值 同时保留尚未
                 if N.pending[key] == nil then
                     local base = N.baselines[key]  -- 上一次确认的物品基线
                     if base == nil then N.baselines[key] = N.Snapshot(common)
-                    elseif (tonumber(common.inventoryRevision) or 0) ~= base.inventoryRevision then N.Rebase(key, base, true) end
+-- 有待提交的丢弃时不回滚预测：丢弃事务会按接收端当前值单独校验来源格，
+-- 这里若按旧基线 Rebase，会把已经预扣的丢弃预测判成冲突并清空队列。
+                    elseif (tonumber(common.inventoryRevision) or 0) ~= base.inventoryRevision
+                        and N.drops[key] == nil then N.Rebase(key, base, true) end
                 end
             end
         end
@@ -377,19 +380,24 @@ function mcf_items_cancel_pending_drop(key)
     return false
 end
 function N.Build(pid, rec, common)  -- 构建具有旧值校验的原子物品事务
+    local actualCommon = N.Canonical(pid) or common  -- 接收端当前值：丢弃以它为准，旧基线可能滞后
     local drops = N.drops[pid] or {}  -- 本机等待提交的掉落请求
 -- 丢弃只提交来源槽位：疯狂丢弃时，别的槽位/容器的旧值冲突不该拖垮整笔丢弃。
-    local dropOnly, dropSlots = #drops > 0, {}
+    local dropOnly, dropSlots, dropCounts, dropItems = #drops > 0, {}, {}, {}
     for i = 1, #drops do
         local s = tonumber(drops[i].localSlot)
-        if s ~= nil then dropSlots["S:" .. s] = true else dropOnly = false end
+        if s ~= nil then
+            dropSlots["S:" .. s] = true
+            dropCounts[s] = (dropCounts[s] or 0) + (tonumber(drops[i].localCount) or 0)
+            dropItems[s] = drops[i].localItem
+        else dropOnly = false end
     end
     if dropOnly then
         local keep, restored = {}, false
         for i = 1, #drops do
             local line = drops[i]
             local s = tonumber(line.localSlot)
-            local old = s and common.slots and common.slots[s]
+            local old = s and actualCommon.slots and actualCommon.slots[s]
             if s and old and old.item == line.localItem
                 and (tonumber(old.count) or 0) >= (tonumber(line.localCount) or 0) then
                 keep[#keep + 1] = line
@@ -400,17 +408,23 @@ function N.Build(pid, rec, common)  -- 构建具有旧值校验的原子物品�
             end
         end
         if restored then N.Aggregate(rec) end
-        drops, dropSlots = keep, {}
-        for i = 1, #drops do dropSlots["S:" .. tonumber(drops[i].localSlot)] = true end
+        drops, dropSlots, dropCounts, dropItems = keep, {}, {}, {}
+        for i = 1, #drops do
+            local s = tonumber(drops[i].localSlot)
+            dropSlots["S:" .. s] = true
+            dropCounts[s] = (dropCounts[s] or 0) + (tonumber(drops[i].localCount) or 0)
+            dropItems[s] = drops[i].localItem
+        end
         N.drops[pid] = #drops > 0 and drops or nil
         if #drops == 0 then dropOnly = false end
     end
-    local lines = { "R," .. tostring(tonumber(common.inventoryRevision) or 0) }  -- 事务版本头
+    local lines = { "R," .. tostring(tonumber(actualCommon.inventoryRevision) or 0) }  -- 事务版本头以接收端当前值为准
     local operations = 0  -- 有效修改数量
     local wrote = {}  -- 已写入的槽位
     N.Fields(rec, function(kind, field, index)  -- 固定顺序收集所有改变的槽位
-        if dropOnly and not dropSlots[kind .. ":" .. index] then return end
-        local old = common[field] and common[field][index]  -- 最新共同槽位
+        local sourceDrop = dropSlots[kind .. ":" .. index] == true
+        if dropOnly and not sourceDrop then return end
+        local old = common[field] and common[field][index]  -- 上一次确认的共同槽位
         local new = rec[field] and rec[field][index]  -- 本机目标槽位
 -- 耐久也是槽位状态：弓 / 弩这类本机消耗要能进事务（0 段 = 无耐久）
 -- 附魔同样按规范值比对（铁砧 / 附魔台只改附魔也要触发行写入）
@@ -418,16 +432,52 @@ function N.Build(pid, rec, common)  -- 构建具有旧值校验的原子物品�
         local newDur = N.SlotDurValue(rec, field, index)
         local oldEnch = N.SlotEnchValue(common, field, index) or ""
         local newEnch = N.SlotEnchValue(rec, field, index) or ""
-        if not N.Equal(old, new) or oldDur ~= newDur or oldEnch ~= newEnch then
-            local oi, oc = N.Stack(old)  -- 共同物品名及数量
-            local ni, nc = N.Stack(new)  -- 目标物品名及数量
+        local actualEntry = actualCommon[field] and actualCommon[field][index]
+        local actualDur = N.SlotDurValue(actualCommon, field, index)
+        local actualEnch = N.SlotEnchValue(actualCommon, field, index) or ""
+        local baseDur, baseEnch = oldDur, oldEnch  -- 基线里是否本来就带了耐久 / 附魔
+-- 旧物品 / 数量仍以基线做并发校验；但耐久 / 附魔可能被共同结算单独改过，
+-- 物品没变时用接收端当前值补旧段，避免 tx_slot_dur / tx_slot_ench 整笔拒绝。
+        if N.Equal(old, actualEntry) then
+            oldDur = actualDur
+            oldEnch = actualEnch
+        end
+        local oi, oc = N.Stack(old)  -- 共同物品名及数量
+        local ni, nc = N.Stack(new)  -- 目标物品名及数量
+        if N.Equal(new, actualEntry) then
+            if baseDur == nil and newDur == nil then newDur = actualDur end
+            if baseEnch == "" and newEnch == "" then newEnch = actualEnch end
+        end
+        local forced = false
+-- 丢弃来源格以接收端当前值为旧值：旧基线里的附魔 / 数量可能已经滞后，
+-- 直接拿它去校验会被整笔拒绝。按当前堆叠减去本帧丢弃量，重算剩余格。
+        if sourceDrop then
+            local ai, ac = N.Stack(actualEntry)
+            local expectItem = dropItems[index] or oi
+            if ai ~= "" and (ai == oi or ai == expectItem) then
+                local dropCount = math.floor(tonumber(dropCounts[index]) or 0)
+                local remain = math.max(0, math.floor(tonumber(ac) or 0) - dropCount)
+                forced = true
+                old, oi, oc = actualEntry, ai, ac
+                oldDur = N.SlotDurValue(actualCommon, field, index)
+                oldEnch = N.SlotEnchValue(actualCommon, field, index) or ""
+                if remain > 0 then
+                    ni, nc = ai, remain
+                    newDur, newEnch = oldDur, oldEnch
+                else
+                    ni, nc = "", 0
+                    newDur, newEnch = nil, ""
+                end
+            end
+        end
+        if forced or not N.Equal(old, new) or oldDur ~= newDur or oldEnch ~= newEnch then
             local line = table.concat({ kind, tostring(index), oi, tostring(oc), ni, tostring(nc) }, ",")
--- 丢弃整格时不校验也不写来源槽的附魔：只核对物品/数量；部分丢出仍带附魔以保留剩余堆叠。
-            local dropSlot = dropOnly and dropSlots[kind .. ":" .. index] == true
-            local dropClear = dropSlot and (ni == "" or nc == 0)
-            if oldDur ~= nil or newDur ~= nil or ((oldEnch ~= "" or newEnch ~= "") and not dropClear) then
+-- 丢弃整格也要带旧附魔段：接收端按旧值校验，缺少这段会被 tx_slot_ench 拒绝。
+-- 新附魔为空表示清空来源格；部分丢出则保留剩余堆叠的词条。
+            local hasEnch = oldEnch ~= "" or newEnch ~= ""
+            if oldDur ~= nil or newDur ~= nil or hasEnch then
                 line = line .. "," .. tostring(oldDur or 0) .. "," .. tostring(newDur or 0)
-                if not dropClear and (oldEnch ~= "" or newEnch ~= "") then
+                if hasEnch then
                     line = line .. "," .. oldEnch .. "," .. newEnch
                 end
             end

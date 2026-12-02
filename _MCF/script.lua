@@ -101,6 +101,40 @@ function MCF_BottleFill(params)
     local ok, played = MCF_Invoke(Grid.Sound.BottleFillAtPid, pid)
     return ok and played == true
 end
+-- 附魔台成功音效广播：params = "pid"。settleEnchantment 只在发起端执行，
+-- 其他客户端不会走到那段结算代码，所以必须由发起端发共同事件，各端各播一次。
+function MCF_EnchantSuccess(params)
+    if type(Grid) ~= "table" or type(Grid.Sound) ~= "table" then return false end
+    if type(Grid.Sound.EnchantAtPid) ~= "function" then return false end
+    local pid = tonumber(tostring(params or ""):match("^(%d+)$"))
+    if pid == nil or pid <= 0 then return false end
+    local ok, played = MCF_Invoke(Grid.Sound.EnchantAtPid, pid)
+    return ok and played == true
+end
+-- 铁砧成功音效广播：params = "dim|col|row"，按铁砧所在格播放。
+function MCF_AnvilSuccess(params)
+    if type(Grid) ~= "table" or type(Grid.Sound) ~= "table" then return false end
+    if type(Grid.Sound.AnvilUseAt) ~= "function" then return false end
+    local d, c, r = tostring(params or ""):match("^(%-?%d+)|(%-?%d+)|(%-?%d+)$")
+    if d == nil or c == nil or r == nil then return false end
+    local ok, played = MCF_Invoke(Grid.Sound.AnvilUseAt,
+        tonumber(d), tonumber(c), tonumber(r))
+    return ok and played == true
+end
+-- 沙子 / 铁砧下落：params = "dim|col|row|name"（下移一格）
+function MCF_GravityMove(params)
+    if type(Grid) ~= "table" or type(Grid.Gravity) ~= "table" then return false end
+    if type(Grid.Gravity.OnMove) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(Grid.Gravity.OnMove, params)
+    return ok and applied == true
+end
+-- 沙子 / 铁砧落地：params = "dim|col|row|fall|name"
+function MCF_GravityLand(params)
+    if type(Grid) ~= "table" or type(Grid.Gravity) ~= "table" then return false end
+    if type(Grid.Gravity.OnLand) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(Grid.Gravity.OnLand, params)
+    return ok and applied == true
+end
 -- 酿造台格子同步：载荷 = "col|row|slot|count|item|extra|client"
 -- 引擎只认根脚本里的全局函数，所以入口必须留在这里；真正的应用在世界侧，
 -- 经一个 CallScript 转交（data.mcfBrewing 在世界侧那份 data 上）。

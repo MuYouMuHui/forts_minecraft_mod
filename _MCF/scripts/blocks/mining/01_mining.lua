@@ -1,4 +1,4 @@
-local __MCF_SCOPE = MCFModules.blocks_mining -- 本机模块上下文
+﻿local __MCF_SCOPE = MCFModules.blocks_mining -- 本机模块上下文
 -- blocks/mining.lua —— 挖掘（调试版：按住鼠标左键持续挖，暂不掉落物）
 Blocks.Mining = {}
 local Config = Blocks.config
@@ -310,6 +310,7 @@ Blocks.Mining.actorY = nil
 Blocks.Mining.heldBlock = ""
 Blocks.Mining.heldTool = nil
 Blocks.Mining.heldTier = 0
+Blocks.Mining.heldEnch = nil
 -- 当前目标能不能掉落（HUD / 提示用）
 Blocks.Mining.lastHarvestOk = true
 function Blocks.Mining.SetActorPos(x, y)

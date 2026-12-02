@@ -1,4 +1,4 @@
---  ranged/07_sync.lua —— 射弹的网络同步
+﻿--  ranged/07_sync.lua —— 射弹的网络同步
 -- ★ 本版的核心口径（同步规范 v3.2 §5.3 / §7.6）：
 --   1) 射弹实体**只由共同发射事件 MCF_ArrowShot 创建**，发射端也不例外。
 --      发射端本地建一份、远端各建一份的老写法会让各端 data.mcfRanged
@@ -259,6 +259,13 @@ function SY.SubmitShot(spec)
     if loyalty > 0 or impaling > 0 then
         payload = payload .. string.format("|t%d:%d", loyalty, impaling)
     end
+-- 穿透（piercing）必须进共同载荷：否则只有发射端的记录会穿透，
+-- 其他端的物理层在第一目标处就销毁弩箭，表现和结算全部对不上。
+    local piercing = math.floor(tonumber(spec.piercing) or 0)
+    if piercing > 0 then
+        if piercing > 4 then piercing = 4 end
+        payload = payload .. "|p" .. tostring(piercing)
+    end
     if #payload > 160 then
         PJ.Warn("shotlen", "shot payload too long: " .. #payload)
         return false
@@ -323,6 +330,11 @@ function SY.Build(o)
     if o.loyalty ~= nil and (o.loyalty > 0 or (o.impaling or 0) > 0) then
         rec.returnOwner, rec.loyalty, rec.impaling = o.owner, o.loyalty, o.impaling
     end
+-- 穿透层数：所有端由同一份载荷写入，物理层用 pierceLeft 决定何时销毁。
+    if (tonumber(o.piercing) or 0) > 0 then
+        rec.pierce = true
+        rec.pierceLeft = math.floor(tonumber(o.piercing))
+    end
 -- 发射端独有字段（耐久 / 附魔）只在发射端这一份记录上生效，远端记录不带
     local extras = SY.localExtras[o.key]
     if type(extras) == "table" and type(extras.data) == "table" then
@@ -381,7 +393,7 @@ function SY.OnShotCurrent(seg, params)
     local frame = Frame()
     if ShotSeen(key, frame) then return false end
     local cell = CellSize()
-    local colour, base, kind, loyalty, impaling = nil, nil, nil, 0, 0
+    local colour, base, kind, loyalty, impaling, piercing = nil, nil, nil, 0, 0, 0
     for i = 14, #seg do
         local s = seg[i]
         if type(s) == "string" and #s > 1 then
@@ -398,6 +410,9 @@ function SY.OnShotCurrent(seg, params)
                 loyalty = math.floor(tonumber(lo) or 0)
                 impaling = math.floor(tonumber(im) or 0)
                 if loyalty > 3 or impaling > 5 then loyalty, impaling = 0, 0 end
+            elseif tag == "p" then
+                piercing = math.floor(tonumber(rest) or 0)
+                if piercing < 0 or piercing > 4 then piercing = 0 end
             end
         end
     end
@@ -407,7 +422,7 @@ function SY.OnShotCurrent(seg, params)
         vx = UnQ(qvx, cell), vy = UnQ(qvy, cell),
         charge = charge / 1000, dim = dim,
         colour = colour, potionBase = base, potionKind = kind,
-        loyalty = loyalty, impaling = impaling,
+        loyalty = loyalty, impaling = impaling, piercing = piercing,
     })
     if rec == nil then
 -- 建不出来（上限 / 定义没注册）：把去重键撤掉，别让"重发一次就能成功"的包被当重复丢掉

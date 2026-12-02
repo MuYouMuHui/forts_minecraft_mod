@@ -381,6 +381,19 @@ Blocks.config.FluidQuenchSourceBlock = "obsidian"
 -- 直接改方块表时才填个正数（比如 600 = 每 24 秒扫一遍全图）。
 -- event-driven fluid: blocks are pushed in on place/break instead of polling per frame
 Blocks.config.FluidSourceRescanFrames = 0
+-- 沙子 / 铁砧坠落（scripts/blocks/gravity.lua）：主机权威，按格结算。
+-- 下方无方块就继续下落，落地时按累计格数扣血；铁砧额外播落地音效。
+Blocks.config.GravityEnabled = true
+-- 每下落一格的间隔（物理帧）：4 ≈ 0.16 秒/格
+Blocks.config.GravityTickFrames = 4
+-- 每下落一格的伤害（点血量）
+Blocks.config.GravityDamagePerCell = 3
+-- 落地时会造成伤害的方块；不想要某种方块压人就把它改成 false
+Blocks.config.GravityDamageBlocks = { sand = true, anvil = true }
+-- 每物理帧最多推进多少块，防止大面积塌方时卡帧
+Blocks.config.GravityBudgetPerTick = 80
+-- 每帧补扫的列数（自愈用：漏掉的悬空块最多一列一列补起来）
+Blocks.config.GravityScanColumnsPerFrame = 1
 -- 临时复活点（scripts/blocks/bed_spawn.lua）：
 -- 玩家右键自己够得着的床即把该床登记成本人的临时复活点，死亡复活时优先在
 -- 床面复活；床被破坏 / 移除后登记自动失效，回退到统一出生点。

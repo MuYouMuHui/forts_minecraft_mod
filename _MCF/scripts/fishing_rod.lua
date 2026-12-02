@@ -1,4 +1,4 @@
--- scripts/fishing_rod.lua —— 钓鱼竿
+﻿-- scripts/fishing_rod.lua —— 钓鱼竿
 -- 右键抛出鱼饵（fishing_bobber 投射物）：落地停留（原版式），再次右键收回；
 -- 鱼饵勾中玩家后再次右键把对方朝自己拉过来一段距离（原版口径：不掉血纯位移）。
 -- ★ 勾射弹（2026-11）：鱼饵碰到点燃 TNT / 火焰弹 / 风弹 / 箭矢等射弹也会勾上
@@ -689,7 +689,12 @@ local function UseRod(ctx)
     elseif bobber.hookedProjId ~= nil then
         done = PullHookedProj(actor, pid, ctx, bobber, cfg)
     else
-        done = ReelIn(ctx, bobber, true)
+-- 静置够久才结算渔获；没到咬钩窗口仍然只是普通收线。
+        if T.TryCatch(actor, pid, bobber, cfg) == true then
+            done = ReelIn(ctx, bobber, false)
+        else
+            done = ReelIn(ctx, bobber, true)
+        end
     end
     if done == true then
         ArmCooldown(pid, "fishing_rod", cooldown)
@@ -707,6 +712,69 @@ end
 -- 250 帧窗口去重；vy 按世界纵轴符号换算（倒置地图也能朝"上"拉）。
 local pullSeen = {}   -- "pid:serial" -> 应用时的 frame
 local PULL_DEDUP_WINDOW = 250
+-- 钓鱼收获：lure 缩短等待，luck_of_the_sea 提高宝藏概率。
+-- MCF 没有独立的水体判定/鱼群实体，这里用"浮标静置时间"作为咬钩窗口：
+-- 静置达到 (50 - 10*lure) 帧后收竿，才可能获得渔获；否则只是普通收线。
+local CATCH_FISH = { "cod", "salmon", "tropical_fish", "pufferfish" }
+local CATCH_TREASURE = { "emerald", "bow", "book", "fishing_rod" }
+local function RodEnch(actor)
+    if type(MCFPlayers) ~= "table" or type(MCFPlayers.Slot) ~= "function" then return nil end
+    local slot = nil
+    if type(MCFActors) == "table" and type(MCFActors.SelectedBagSlot) == "function" then
+        local okS, v = MCF_Invoke(MCFActors.SelectedBagSlot, actor)
+        if okS then slot = v end
+    end
+    if slot == nil then return nil end
+    local entry = MCFPlayers.Slot(actor, slot)
+    if type(entry) ~= "table" then return nil end
+    local e = entry.ench
+    if type(e) == "string" and type(MCF_ENCH) == "table" and type(MCF_ENCH.Unpack) == "function" then
+        e = MCF_ENCH.Unpack(e)
+    end
+    return type(e) == "table" and e or nil
+end
+local function RodPick(list, lo, hi)
+    if type(GetRandomIntegerLocal) ~= "function" then return list[lo] end
+    local ok, v = MCF_Invoke(GetRandomIntegerLocal, lo, hi)
+    if ok and type(v) == "number" and v == v then
+        return list[math.max(lo, math.min(hi, math.floor(v)))]
+    end
+    return list[lo]
+end
+function T.TryCatch(actor, pid, bobber, cfg)
+    if bobber == nil or bobber.resting ~= true then return false end
+    if bobber.hookedPid ~= nil or bobber.hookedProjId ~= nil then return false end
+    local born = tonumber(bobber.born) or 0
+    local waited = FrameNow() - born
+    local ench = RodEnch(actor) or {}
+    local lureLv = math.floor(tonumber(ench.lure) or 0)
+    if lureLv < 0 then lureLv = 0 elseif lureLv > 3 then lureLv = 3 end
+    local luckLv = math.floor(tonumber(ench.luck_of_the_sea) or 0)
+    if luckLv < 0 then luckLv = 0 elseif luckLv > 3 then luckLv = 3 end
+    local waitFrames = math.max(10, 50 - 10 * lureLv)
+    if waited < waitFrames then return false end
+-- 宝藏概率：基础 6%，每级 +3%，封顶 18%；其余为鱼。
+    local treasureChance = math.min(0.18, 0.06 + 0.03 * luckLv)
+    local roll = 0.5
+    if type(GetRandomFloatLocal) == "function" then
+        local okR, rv = MCF_Invoke(GetRandomFloatLocal, 0, 1)
+        if okR and type(rv) == "number" and rv == rv then roll = rv end
+    end
+    local item
+    if roll < treasureChance then
+        item = RodPick(CATCH_TREASURE, 1, #CATCH_TREASURE)
+    else
+        item = RodPick(CATCH_FISH, 1, #CATCH_FISH)
+    end
+    if type(MCFPlayers) ~= "table" or type(MCFPlayers.AddItem) ~= "function" then return false end
+    local okAdd, added = MCF_Invoke(MCFPlayers.AddItem, actor, item, 1, nil, nil, true)
+    if not okAdd or (tonumber(added) or 0) <= 0 then return false end
+    if type(Grid) == "table" and type(Grid.Sound) == "table"
+        and type(Grid.Sound.World) == "function" then
+        MCF_Invoke(Grid.Sound.World, "xpCollect", bobber.x, bobber.y, 0)
+    end
+    return true
+end
 function T.OnPullShared(params)
     if type(params) ~= "string" then return false end
     local sS, pS, dS, tS, vxS, vyS = params:match(

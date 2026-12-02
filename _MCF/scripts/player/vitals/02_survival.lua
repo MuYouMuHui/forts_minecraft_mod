@@ -1,4 +1,4 @@
--- survival：与同组脚本共用显式局部依赖。
+﻿-- survival：与同组脚本共用显式局部依赖。
 local __MCF_SCOPE = MCFModules.vitals -- 本机模块上下文
 -- 本局是否起床战争（需求：床战锁定饱食度满格）。
 -- 与 scripts/bedwars/deathexp.lua 同款判定 —— 玩家/物品/世界在同一个
@@ -706,6 +706,8 @@ local PLAYER_ATTACK_SOURCES = {
     melee = true,
     sweep = true,
     arrow = true,
+-- 重锤破甲：仍是玩家攻击，击退走玩家倍率；破甲本身由 ARMOR_BYPASS_SOURCES 处理。
+    breach = true,
 }
 -- 同步消息：挨打 / 吃东西
 -- 参数串格式（和别的模组一致，全部是纯 ASCII 数字）：
@@ -740,6 +742,14 @@ function __MCF_SCOPE.V.OnHit(params, frame, hitAttacker)  -- hitAttacker（可�
     if kbLvText ~= nil then
         source = "melee"
         kbEnchantLv = math.max(0, math.min(2, math.floor(tonumber(kbLvText) or 0)))
+    end
+-- 弓的冲击（punch）附魔：来源写进 arrow_punchN，接收端拆成 arrow + 击退等级，
+-- 和近战击退附魔共用同一条玩家击退倍率链。
+    local punchLvText = type(source) == "string" and source:match("^arrow_punch(%d+)$") or nil
+    if punchLvText ~= nil then
+        source = "arrow"
+        kbEnchantLv = math.max(kbEnchantLv,
+            math.min(2, math.floor(tonumber(punchLvText) or 0)))
     end
     pid = tonumber(pid)
     seq = tonumber(seq)

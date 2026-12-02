@@ -1,4 +1,4 @@
-local N = MCFNet  -- 共同事务入口
+﻿local N = MCFNet  -- 共同事务入口
 local P = MCFPlayers  -- 玩家记录接口
 local V = P.Vitals  -- 生命系统
 local A = MCFActors  -- 本地人物操控接口
@@ -181,6 +181,30 @@ function mcf_players_shared_consume(pid, slot, item, generation)  -- 共同放�
 end
 -- 物品断裂音（表现层）：读 config/sound.lua 的 C.Player.itemBreak，
 -- 空表 / 未配置 = 静默。各端在同一个共同事件里各自播，位置取共同记录。
+-- 词条统一解包：共同记录里 ench 可能是 table 或 sid.lua 的打包字符串。
+local function SharedEnch(entry)
+    local e = entry and entry.ench
+    if type(e) == "string" and type(MCF_ENCH) == "table"
+        and type(MCF_ENCH.Unpack) == "function" then
+        e = MCF_ENCH.Unpack(e)
+    end
+    return type(e) == "table" and e or nil
+end
+local function SharedUnbreakingLoss(entry, amount)
+    local ench = SharedEnch(entry)
+    local lv = math.floor(tonumber(ench and ench.unbreaking) or 0)
+    if lv <= 0 then return amount end
+    if lv > 3 then lv = 3 end
+    local out = 0
+    for i = 1, amount do
+        local skip = false
+        if type(MCFRandPool) == "table" and type(MCFRandPool.TakeInt) == "function" then
+            skip = MCFRandPool.TakeInt(1, lv + 1) > 1
+        end
+        if not skip then out = out + 1 end
+    end
+    return out
+end
 local function PlayItemBreakSound(rec)
     if type(Grid) ~= "table" or type(Grid.Sound) ~= "table"
         or type(Grid.Sound.PlayAt) ~= "function" then return false end
@@ -207,7 +231,10 @@ function mcf_players_shared_damage_item(pid, slot, item, generation, amount)
     local maxDur = P.MaxDurOf(item)  -- 耐久上限（无耐久定义的物品不扣）
     if (maxDur or 0) <= 0 then return false end
     local dur = math.floor(tonumber(entry.dur) or maxDur)  -- 当前耐久（没写按满算）
-    dur = dur - math.max(1, math.floor(tonumber(amount) or 1))
+-- 耐久：共同事件内全端按同一 MCFRandPool 流抽取，避免各端扣出不同耐久。
+    amount = SharedUnbreakingLoss(entry, math.max(1, math.floor(tonumber(amount) or 1)))
+    if amount <= 0 then return true end
+    dur = dur - amount
     if dur <= 0 then
         N.SharedCall(P.SetSlot, pid, slot, nil, 0)  -- 归零销毁：整格清空
         PlayItemBreakSound(rec)
@@ -229,7 +256,11 @@ function mcf_players_shared_damage_worn(pid, slot, amount)
     local maxDur = P.MaxDurOf(item)  -- 耐久上限（无耐久定义的护具不扣）
     if (maxDur or 0) <= 0 then return false end
     local dur = math.floor(tonumber(rec.wornDur and rec.wornDur[slot]) or maxDur)
-    dur = dur - math.max(1, math.floor(tonumber(amount) or 1))
+-- 护具耐久同样吃耐久词条（共同记录 wornEnch 是表或打包串）。
+    local wornEntry = { ench = rec.wornEnch and rec.wornEnch[slot] or nil }
+    amount = SharedUnbreakingLoss(wornEntry, math.max(1, math.floor(tonumber(amount) or 1)))
+    if amount <= 0 then return true end
+    dur = dur - amount
     if dur <= 0 then
         N.SharedCall(P.SetWorn, pid, slot, nil)  -- 归零脱下
         PlayItemBreakSound(rec)
@@ -424,7 +455,7 @@ local DEATH_SOURCE_TEXT = {
     Chinese = {
         fall = "摔落", lava = "岩浆", magma = "岩浆", fire = "火焰",
         void = "虚空", zone = "毒圈", drown = "窒息", squeeze = "挤压",
-        starve = "饥饿", explosion = "爆炸",
+        starve = "饥饿", explosion = "爆炸", anvil_fall = "坠落的铁砧", sand_fall = "坠落的沙子",
 -- 药水致死：自己喝下 / 被喷溅药水波及
         potion_damage = "瞬间伤害药水", potion_poison = "中毒",
         potion = "药水",
@@ -435,6 +466,7 @@ local DEATH_SOURCE_TEXT = {
         fall = "fall damage", lava = "lava", magma = "lava", fire = "fire",
         void = "the void", zone = "the border", drown = "suffocation",
         squeeze = "suffocation", starve = "starvation", explosion = "an explosion",
+        anvil_fall = "a falling anvil", sand_fall = "falling sand",
         potion_damage = "a potion of harming", potion_poison = "poison",
         potion = "a potion",
         mob = "a mob", buff = "a status effect",
@@ -442,7 +474,7 @@ local DEATH_SOURCE_TEXT = {
     Russian = {
         fall = "падение с высоты", lava = "лава", magma = "лава", fire = "огонь",
         void = "пустота", zone = "граница", drown = "удушье", squeeze = "удушье",
-        starve = "голод", explosion = "взрыв",
+        starve = "голод", explosion = "взрыв", anvil_fall = "падающая наковальня", sand_fall = "падающий песок",
         potion_damage = "зелье урона", potion_poison = "отравление",
         potion = "зелье",
         mob = "существо", buff = "эффект",
@@ -585,7 +617,8 @@ function V.OnHit(params, frame)  -- 在共同结算前阻止死亡攻击和不�
         if thp ~= nil and thp <= 0 then return false end
     end
     if generation ~= (sender.actionGeneration or 0) then return false end
-    local melee = source == "melee" or source == "sweep" or source == "knockback"
+    local meleeEnch = (type(source) == "string" and source:match("^melee_kb(%d+)$") ~= nil)
+    local melee = source == "melee" or source == "sweep" or source == "knockback" or meleeEnch
     if melee and (tonumber(sender.worldIndex) or 0) ~= (tonumber(target.worldIndex) or 0) then return false end
     target.hitRequests = target.hitRequests or {}
     local key = tostring(attacker)  -- 当前攻击者的独立去重键
@@ -633,6 +666,9 @@ function V.OnHit(params, frame)  -- 在共同结算前阻止死亡攻击和不�
     if type(shieldCfg) == "table" and shieldCfg.Enabled ~= false then
 -- 只有"可格挡来源"才谈得上格挡成功（摔伤/窒息不该砸出盾牌声、也不该减击退）
         local src = tostring(source or "")
+-- 击退附魔把来源写成 melee_kbN；盾牌白名单按基类 melee 查，
+-- 否则这一下会绕过格挡音 / 击退削减。
+        if src:match("^melee_kb%d+$") ~= nil then src = "melee" end
 -- ★ 火焰弹的来源变体（"explosion_fire"，见 explosion.lua）在盾牌表里按基类查：
 -- 表里哪天写上 explosion = true，火焰弹与 TNT 一起被挡，
 -- 不会因为多了个后缀就悄悄绕过盾牌。

@@ -1,4 +1,4 @@
--- 玩家世界操作只在共同事件中落地 本地挖掘进度和鼠标选择不写共享世界
+﻿-- 玩家世界操作只在共同事件中落地 本地挖掘进度和鼠标选择不写共享世界
 Grid.Actions = {}  -- 方块操作请求与共同验证接口
 local Actions = Grid.Actions  -- 方块操作模块引用
 local Mining = Blocks.Mining  -- 原有挖掘交互模块
@@ -355,12 +355,21 @@ local function ApplyBlockAction(params)  -- 所有实例共同验证生命代数
 -- Ignite.flint。这里不再改判 —— 左键照常走下面的破坏分支（挖掉 TNT 掉物品）。
         local definition = entry and ActorCall("mcf_items_define", { entry.item }, nil) or nil  -- 由实际持有物品查询工具类型
         local tool = definition and definition.tool or nil  -- 共同工具类型（只影响速度与掉落过滤，不拦破坏）
+-- 共同记录里的手持词条：精准采集 / 时运在 Blocks.Remove 里按它结算。
+        local heldEnch = nil
+        if type(entry) == "table" and entry.ench ~= nil then
+            heldEnch = entry.ench
+            if type(heldEnch) == "string" and type(MCF_ENCH) == "table"
+                and type(MCF_ENCH.Unpack) == "function" then
+                heldEnch = MCF_ENCH.Unpack(heldEnch)
+            end
+        end
         local dropSeed = tostring(pid) .. ":" .. tostring(sequence)
         Actions.dropSeed = dropSeed
         Actions.shared = true
         -- tool = 挖矿者的共享工具类型（由共同事件参数 entry.item 解析，全端一致），
         -- 透传给树叶苹果的剪刀过滤，避免别的端读本机手持物造成口径偏差
-        local removed = Blocks.Remove(col, row, false, "player", tool)  -- 同一共同事件修改方块并生成掉落
+        local removed = Blocks.Remove(col, row, false, "player", tool, heldEnch)  -- 同一共同事件修改方块并生成掉落
         Actions.shared = false
         Actions.dropSeed = nil
         if not removed then

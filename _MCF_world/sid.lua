@@ -707,11 +707,14 @@ end
 -- excl 同标签的词条不能共存；三叉戟三个投掷词条只留一条
 MCF_ENCH.Register({
     -- 剑（长矛走 sword 链路）
-    { id = "sharpness", max = 5, group = "sword", excl = "edged", zh = "锋利", en = "Sharpness", ru = "Острота" },
-    { id = "smite", max = 5, group = "sword", excl = "edged", zh = "亡灵杀手", en = "Smite", ru = "Небесная кара" },
-    { id = "bane_of_arthropods", max = 5, group = "sword", excl = "edged", zh = "节肢杀手", en = "Bane of Arthropods", ru = "Родство с членистоногими" },
-    { id = "knockback", max = 2, group = "sword", zh = "击退", en = "Knockback", ru = "Отдача" },
-    { id = "fire_aspect", max = 2, group = "sword", zh = "火焰附加", en = "Fire Aspect", ru = "Заговор огня" },
+    -- 战斗向剑词条允许同时作用于斧 / 镐 / 锹 / 锄等工具：
+    -- 锋利、亡灵杀手、节肢杀手、击退、火焰附加。抢夺 / 横扫 / 突进仍只给剑，
+    -- 避免工具出现没有对应战斗语义的词条。
+    { id = "sharpness", max = 5, group = {"sword", "tool"}, excl = "edged", zh = "锋利", en = "Sharpness", ru = "Острота" },
+    { id = "smite", max = 5, group = {"sword", "tool"}, excl = "edged", zh = "亡灵杀手", en = "Smite", ru = "Небесная кара" },
+    { id = "bane_of_arthropods", max = 5, group = {"sword", "tool"}, excl = "edged", zh = "节肢杀手", en = "Bane of Arthropods", ru = "Родство с членистоногими" },
+    { id = "knockback", max = 2, group = {"sword", "tool"}, zh = "击退", en = "Knockback", ru = "Отдача" },
+    { id = "fire_aspect", max = 2, group = {"sword", "tool"}, zh = "火焰附加", en = "Fire Aspect", ru = "Заговор огня" },
     { id = "looting", max = 3, group = "sword", zh = "抢夺", en = "Looting", ru = "Добыча" },
     { id = "sweeping", max = 3, group = "sword", zh = "横扫之刃", en = "Sweeping Edge", ru = "Разящий клинок" },
     { id = "lunge", max = 3, group = "sword", zh = "突进", en = "Lunge", ru = "Рывок" },

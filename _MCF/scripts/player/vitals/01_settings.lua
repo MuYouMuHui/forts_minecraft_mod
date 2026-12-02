@@ -1,4 +1,4 @@
--- settings：与同组脚本共用显式局部依赖。
+﻿-- settings：与同组脚本共用显式局部依赖。
 local __MCF_SCOPE = MCFModules.vitals -- 本机模块上下文
 -- player/vitals.lua —— 玩家三属性：生命值 / 饱食度 / 护甲值
 MCFPlayers = MCFPlayers or {}
@@ -660,6 +660,8 @@ end
 __MCF_SCOPE.V.ARMOR_BYPASS_SOURCES = {
     squeeze = true, drown = true, fire = true, lava = true,
     zone = true, void = true,
+-- 重锤破甲：只跳过护甲段，抗性 / 保护 EPF 仍按原公式结算。
+    breach = true,
 -- suicide = Ctrl+K 自杀。这一下是"求死"，不是挨打：
 -- 吃了护甲减免就会变成"穿齐一套护甲要按十几次才死"，
 -- 所以自杀伤害跳过护甲段（抗性 / EPF 仍生效，和别的 bypass 来源一致）。
@@ -688,8 +690,35 @@ function __MCF_SCOPE.V.IsFireImmune(pidOrRec)
     local frame = (type(data) == "table" and tonumber(data.mcfFrame)) or 0
     return frame < (tonumber(rec.vitals.fireResistUntil) or 0)
 end
--- 保护 EPF 查询：默认 0。附魔系统以后改写这里（保护1/级 火/爆/弹2/级 摔落3/级）
-function __MCF_SCOPE.V.GetProtectionEPF(pid, source)  -- 保护EPF查询（默认 0；20 封顶在公式里做）
-    return 0
+-- 保护 EPF 查询：按身上四件护具的附魔现算（穿脱 / 换装立即生效）。
+-- 原版口径：保护 1/级（全伤害）；火焰保护 2/级（火 / 岩浆）；
+-- 爆炸保护 2/级（爆炸）；弹射物保护 2/级（箭）；摔落缓冲 3/级（摔伤）。
+-- 总和封顶 20，与 VanillaDamage 的 4%/点一致。
+function __MCF_SCOPE.V.GetProtectionEPF(pid, source)
+    local total = 0
+    local src = tostring(source or "")
+    local slots = __MCF_SCOPE.P.ARMOR_SLOT_ORDER or { "head", "chest", "legs", "feet" }
+    local i
+    for i = 1, #slots do
+        local ench = __MCF_SCOPE.P.WornEnch(pid, slots[i])
+        if type(ench) == "string" and type(MCF_ENCH) == "table"
+            and type(MCF_ENCH.Unpack) == "function" then
+            ench = MCF_ENCH.Unpack(ench)
+        end
+        if type(ench) == "table" then
+            total = total + math.max(0, math.floor(tonumber(ench.protection) or 0))
+            if src == "fire" or src == "lava" or src == "magma" then
+                total = total + 2 * math.max(0, math.floor(tonumber(ench.fire_protection) or 0))
+            elseif src == "explosion" then
+                total = total + 2 * math.max(0, math.floor(tonumber(ench.blast_protection) or 0))
+            elseif src == "arrow" then
+                total = total + 2 * math.max(0, math.floor(tonumber(ench.projectile_protection) or 0))
+            elseif src == "fall" then
+                total = total + 3 * math.max(0, math.floor(tonumber(ench.feather_falling) or 0))
+            end
+        end
+    end
+    if total < 0 then total = 0 elseif total > 20 then total = 20 end
+    return total
 end
 -- 纯函数：原版三段管线。返回 最终伤害, 明细（各段减免系数，调试/预览用）

@@ -1,4 +1,4 @@
--- player/vitals/07_ranged.lua —— 玩家侧弓箭桥（拉弓状态机 + 发射 + 阶段）
+﻿-- player/vitals/07_ranged.lua —— 玩家侧弓箭桥（拉弓状态机 + 发射 + 阶段）
 local __MCF_SCOPE = MCFModules.vitals
 local V = __MCF_SCOPE.V
 -- 本机拉弓状态（每个玩家 id 一条；实际上只有自己被操控时有值）
@@ -703,6 +703,13 @@ function V.BowFire(actor, frame)
         return false
     end
     V.bow.lastFireFrame = now
+-- 弓附魔：力量 / 冲击 / 火矢 / 无限。无限只影响弹药消耗，不改变箭的伤害。
+    local heldEnch = nil
+    if type(V.HeldEnch) == "function" then
+        local okE, gotE = MCF_Invoke(V.HeldEnch, actor)
+        if okE and type(gotE) == "table" then heldEnch = gotE end
+    end
+    heldEnch = heldEnch or {}
     local R = Ranged()
     if R == nil or type(R.Projectile) ~= "table" then
         FireLog("no-ranged", "MCFModules.ranged / R.Projectile unavailable")
@@ -735,14 +742,21 @@ function V.BowFire(actor, frame)
 -- 拉弓状态已经在上面的 :500 附近清空了，这里直接返回
             return false
         end
-        if not TakeOneArrow(actor) then
-            FireLog("aborted@ammo-write", "TakeOneArrow failed",
-                "have=" .. tostring(have),
-                "pid=" .. tostring(actor.playerId or actor.id))
-            return false
+        local infinityLv = math.floor(tonumber(heldEnch.infinity) or 0)
+        if infinityLv > 0 and have ~= 0 then
+-- 无限：只要背包里还有至少一支箭，就不扣箭。
+            RLog("ammo.infinity", "arrow=" .. tostring(weapon.arrow)
+                .. " left=" .. tostring(have))
+        else
+            if not TakeOneArrow(actor) then
+                FireLog("aborted@ammo-write", "TakeOneArrow failed",
+                    "have=" .. tostring(have),
+                    "pid=" .. tostring(actor.playerId or actor.id))
+                return false
+            end
+            RLog("ammo.consumed", string.format("arrow=%s left=%s",
+                tostring(weapon.arrow), tostring(have - 1)))
         end
-        RLog("ammo.consumed", string.format("arrow=%s left=%s",
-            tostring(weapon.arrow), tostring(have - 1)))
     end
 -- 鼠标世界坐标（与近战同一套世界坐标换算）
     local mx, my = nil, nil
@@ -884,6 +898,12 @@ function V.BowFire(actor, frame)
         arrow = weapon.arrow,
         x = muzzleX, y = muzzleY, vx = vx, vy = vy,
         owner = pid, team = team, dim = shotDim, charge = charge,
+-- 只贴在本机发射记录上的弓词条：命中结算由发射端权威执行。
+        extra = {
+            power = math.floor(tonumber(heldEnch.power) or 0),
+            punch = math.floor(tonumber(heldEnch.punch) or 0),
+            flame = math.floor(tonumber(heldEnch.flame) or 0),
+        },
     })
     if okShot ~= true then
         RLog("fire.submit-failed", "arrow=" .. tostring(weapon.arrow)
@@ -1160,6 +1180,18 @@ function V.CrossbowCharge(actor, frame)
     local chargeTime = 1.25
     if type(cb) == "table" then chargeTime = tonumber(cb.ChargeTime) or 1.25 end
     if chargeTime <= 0 then chargeTime = 1.25 end
+-- 快速装填：每级缩短 20% 装填时间，1..3 级 -> 83% / 71% / 63%。
+    local quickLv = 0
+    if type(V.HeldEnch) == "function" then
+        local okQ, q = MCF_Invoke(V.HeldEnch, actor)
+        if okQ and type(q) == "table" then
+            quickLv = math.floor(tonumber(q.quick_charge) or 0)
+        end
+    end
+    if quickLv > 0 then
+        if quickLv > 3 then quickLv = 3 end
+        chargeTime = chargeTime / (1 + 0.20 * quickLv)
+    end
     local now = tonumber(frame)
     local start = tonumber(CB.startFrame)
     if now == nil or start == nil then return 0 end
@@ -1307,6 +1339,18 @@ function V.CrossbowStep(actor, frame)
     local f = math.floor(tonumber(frame) or 0)
     local chargeTime = tonumber(cb.ChargeTime) or 1.25
     if chargeTime <= 0 then chargeTime = 1.25 end
+-- 快速装填：与 CrossbowCharge 的读数同一口径，避免进度条和实际完成帧脱节。
+    local quickLv = 0
+    if type(V.HeldEnch) == "function" then
+        local okQ, q = MCF_Invoke(V.HeldEnch, actor)
+        if okQ and type(q) == "table" then
+            quickLv = math.floor(tonumber(q.quick_charge) or 0)
+        end
+    end
+    if quickLv > 0 then
+        if quickLv > 3 then quickLv = 3 end
+        chargeTime = chargeTime / (1 + 0.20 * quickLv)
+    end
     local elapsed = (f - CB.startFrame) / __MCF_SCOPE.FPS
 -- 装填中的中段音效（按节拍补）
     if f - (tonumber(CB.midAt) or 0) >= CB_MIDDLE_SECONDS * __MCF_SCOPE.FPS then
@@ -1412,6 +1456,17 @@ function V.CrossbowFire(actor, frame)
     if pid == nil then return false end
     local slot = SelectedSlot(actor)
     if not V.CrossbowIsLoaded(pid, slot) then return false end
+-- 弩附魔：穿透 / 多重射击。穿透进共同载荷；多重射击只在本机连续提交三发。
+    local heldEnch = nil
+    if type(V.HeldEnch) == "function" then
+        local okE, gotE = MCF_Invoke(V.HeldEnch, actor)
+        if okE and type(gotE) == "table" then heldEnch = gotE end
+    end
+    heldEnch = heldEnch or {}
+    local piercingLv = math.floor(tonumber(heldEnch.piercing) or 0)
+    if piercingLv < 0 then piercingLv = 0 elseif piercingLv > 4 then piercingLv = 4 end
+    local multishotLv = math.floor(tonumber(heldEnch.multishot) or 0)
+    local shotCount = (multishotLv > 0) and 3 or 1
 -- ★ 同一发箭只能射一次由物品状态保证：发射成功的那一刻格子被事务原子换成
 --   空弦弩，下一次按右键走装填而不是发射。事务被拒回滚时格子恢复已装填、
 --   那笔耐久也没落账，按"这一发没射出去"放行重射，绝不凭空拦下真上膛的弩。
@@ -1471,12 +1526,28 @@ function V.CrossbowFire(actor, frame)
     if type(Blocks) == "table" and tonumber(Blocks.viewDim) ~= nil then
         shotDim = math.floor(tonumber(Blocks.viewDim))
     end
-    local okShot = MCF_Invoke(R.Sync.SubmitShot, {
-        arrow = weapon.arrow,
-        x = muzzleX, y = muzzleY, vx = vx, vy = vy,
-        owner = pid, team = team, dim = shotDim, charge = 0,
-    })
-    if okShot ~= true then return false end
+-- 多重射击：以原方向为中心，向左右各偏约 9 度提交三发。
+-- 只扣一次装填（箭在 CrossbowStep 装填完成时已经扣过），发射本身不再扣箭。
+    local sent = 0
+    for shot = 1, shotCount do
+        local angle = 0
+        if shotCount > 1 then angle = (shot - 2) * 0.16 end
+        local sx, sy = dirX, dirY
+        if angle ~= 0 then
+            local ca, sa = math.cos(angle), math.sin(angle)
+            sx, sy = dirX * ca - dirY * sa, dirX * sa + dirY * ca
+        end
+        local okShot = MCF_Invoke(R.Sync.SubmitShot, {
+            arrow = weapon.arrow,
+            x = muzzleX, y = muzzleY,
+            vx = sx * speed * cell, vy = sy * speed * cell,
+            owner = pid, team = team, dim = shotDim, charge = 0,
+            piercing = piercingLv,
+            extra = { piercing = piercingLv },
+        })
+        if okShot == true then sent = sent + 1 end
+    end
+    if sent <= 0 then return false end
 -- ★ 发射后把这格换回空弦弩（物品即状态，换回 "crossbow" = 卸膛）。
 --   SetSlot 先落本机预测、随物品事务落到共同记录 —— "箭已经飞出去、
 --   格子里还是已装填"的那一小段不存在：同一事务里状态原子翻转。
