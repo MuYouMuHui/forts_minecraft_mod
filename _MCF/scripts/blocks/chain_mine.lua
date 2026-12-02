@@ -237,6 +237,11 @@ function CM.Execute(record, pid, slot, col, row, name, generation, sequence)
             end
             if removed then
                 RememberEdit(cell.col, cell.row)
+-- 逐格经验球：与普通破坏同一口径，key 里的 dropSeed 已带格序号，逐格互不重复
+                if type(Grid.ExperienceOrbs) == "table"
+                    and type(Grid.ExperienceOrbs.SpawnOreXP) == "function" then
+                    Grid.ExperienceOrbs.SpawnOreXP(name, cell.col, cell.row, Blocks.viewDim, dropSeed)
+                end
                 broken = broken + 1
                 exhaustionTotal = exhaustionTotal + cfg.ExhaustionPerBlock
 -- 每格按普通破坏同口径扣工具耐久；工具中途挖断后续格自动空手继续（空槽调用无副作用）

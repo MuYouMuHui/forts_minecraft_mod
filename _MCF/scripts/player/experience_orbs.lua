@@ -38,6 +38,20 @@ local function trackExpiry(orb)
     local batch = deadlines[due] or {}
     batch[orb.id], deadlines[due] = true, batch
 end
+-- 地形查询统一走物品层接口：内部自带盲视与维度上下文，各端结论一致。
+local function Terrain(dim, kind, x, y)
+    if type(mcf_api_ItemTerrain) ~= "function" then return nil end
+    local ok, value = pcall(mcf_api_ItemTerrain, dim, kind, x, y)
+    if not ok then return nil end
+    return value
+end
+-- 世界纵轴由共同地形决定，不用本机摄像机推导。
+local function UpSign()
+    if type(mcf_api_GetUpSign) ~= "function" then return -1 end
+    local ok, value = pcall(mcf_api_GetUpSign)
+    if ok and tonumber(value) == 1 then return 1 end
+    return -1
+end
 -- ★ 实体编号换代（同步规范 §7.8 长局）：nextId 只增不减，一局打几十万帧后
 --   id 会飘到浮点整数不可精确表示的区间（2^53 之后相邻 id 相等），
 --   于是两颗球撞成同一个 id、生成 / 销毁互相顶掉。这里封顶回卷，
@@ -68,12 +82,30 @@ function O.Spawn(amount, x, y, dim, key, owner) -- 共同事件生成，旧物�
     local now = floor(tonumber(data.mcfFrame) or lastSweep or 0)
     local orb = { id = id, amount = floor(amount), dim = floor(dim), key = key, owner = owner,
         expires = now + cfg.LifetimeFrames,
-        x = floor(x * cfg.Precision + 0.5), y = floor(y * cfg.Precision + 0.5) }
+        x = floor(x * cfg.Precision + 0.5), y = floor(y * cfg.Precision + 0.5),
+        vy = 0, settled = false }
     root.live[id] = orb
     root.count = root.count + 1
     insert(orb)
     trackExpiry(orb)
     return true, orb
+end
+-- 破坏矿物按共同随机池掷点数并生成一颗球。普通破坏与连锁破坏共用这一口径，
+-- 两条路径的抽取次数与 key 规则必须一致，各端才在同一次抽取里得到同值。
+function O.SpawnOreXP(name, col, row, dim, seed)
+    if Grid.ExpConfig.Enabled == false or type(Grid.ExpConfig.OreXP) ~= "table" then return false end
+    local range = Grid.ExpConfig.OreXP[name]
+    if type(range) ~= "table" then return false end
+    local lo = math.max(0, floor(tonumber(range[1]) or 0))
+    local hi = math.max(lo, floor(tonumber(range[2]) or lo))
+    local amount = lo
+    if hi > lo and type(MCFRandPool) == "table" and type(MCFRandPool.TakeInt) == "function" then
+        amount = MCFRandPool.TakeInt(lo, hi)
+    end
+    if amount <= 0 then return false end
+    local wx, wy = Grid.Grid.WorldFromCell(col, row)
+    if wx == nil or wy == nil then return false end
+    return O.Spawn(amount, wx, wy, dim, "xp_" .. tostring(seed) .. ":" .. tostring(name)) == true
 end
 local function migrate() -- 只迁移地上尚可认领的余额，退役旧认领编号
     local old = data.mcfItems
@@ -139,6 +171,9 @@ function O.Bind(frame) -- 首个物理帧绑定恢复的基线
     root.count = 0
     for _, orb in pairs(root.live) do
         orb.expires = orb.expires or (frame + cfg.LifetimeFrames)
+-- 旧存档没有下落字段：按"未落地、零速度"恢复，载入后自然落到地面。
+        if type(orb.vy) ~= "number" or orb.vy ~= orb.vy then orb.vy = 0 end
+        orb.settled = orb.settled == true
         trackExpiry(orb)
         insert(orb)
         root.count = root.count + 1
@@ -233,6 +268,74 @@ local function sweep(frame)
     end
     lastSweep = frame
 end
+-- 竖直物理：逐球独立积分，不消耗共享随机，遍历顺序不影响结果。
+-- 正在被玩家吸引的球跳过重力：吸引是朝玩家的整段插值，两者同时生效会互相拉扯。
+local function stepGravity(frame, attracted)
+    local unit = math.max(1, tonumber(Grid.config.CellSize) or 128)
+    local up = UpSign()
+    local down = -up
+    local prec = cfg.Precision
+    local dt = 1 / 25
+    local g = (tonumber(cfg.Gravity) or 8) * unit * prec
+    local maxFall = (tonumber(cfg.MaxFallCells) or 3) * unit * prec
+    local rest = (tonumber(cfg.RestOffsetCells) or 0.125) * unit
+    local tol = unit * 0.05 * prec
+    local rows = tonumber(Grid.Grid.rows) or 0
+-- 网格底沿：球落到地图外（虚空）就地停住。上沿不设限 —— 落地静止点本来就在
+-- 地表之上、网格之外，夹紧会把球推回方块里；被顶出地图顶时引擎查不到格子，
+-- 自然判定为空格，顶出过程会自己结束。
+    local fallLimitY
+    if rows >= 1 then
+        local originY = tonumber(Grid.Grid.originY) or 0
+        if up == -1 then fallLimitY = (originY + rows * unit) * prec
+        else fallLimitY = originY * prec end
+    end
+    local checkSupport = (frame % 10 == 0)
+    for id, orb in pairs(root.live) do
+        if not (attracted and attracted[id]) then
+            local wx, wy = orb.x / prec, orb.y / prec
+            if orb.settled == true and checkSupport then
+-- 支撑复检：脚下地形变了（被挖掉 / 被放上方块）就重新下落。
+                local surface = Terrain(orb.dim, "surface", wx, wy)
+                if type(surface) ~= "number" or math.abs((surface + up * rest) - wy) * prec > tol then
+                    orb.settled = false
+                end
+            end
+            if orb.settled ~= true then
+                local prevY = orb.y
+                local ny, landed
+                if Terrain(orb.dim, "solid", wx, wy) == true then
+-- 球心在实体格里（地形回填 / 生成点落在方块上）：沿重力反方向逐格顶出。
+-- 这里不能置 settled —— 停在"当前格顶面"等于永远埋在地层里。
+                    ny, landed = prevY + up * unit * prec, false
+                    orb.vy = 0
+                else
+                    local vy = (tonumber(orb.vy) or 0) - up * g * dt
+                    if (-vy * up) > maxFall then vy = -up * maxFall end
+                    ny = prevY + vy * dt
+                    local surface = Terrain(orb.dim, "surface", wx, ny / prec)
+                    if type(surface) == "number" then
+                        local landY = (surface + up * rest) * prec
+-- 穿面判定：本帧已到表面或更低，且上一帧还在表面之上。
+                        if (landY - ny) * up >= -tol and (prevY - landY) * up >= -tol then
+                            ny, landed = landY, true
+                        end
+                    end
+                    orb.vy = landed and 0 or vy
+                end
+                if not landed and fallLimitY and (ny - fallLimitY) * down >= 0 then ny, landed = fallLimitY, true end
+                ny = floor(ny + 0.5)
+                if landed then orb.settled = true end
+                if ny ~= prevY then
+                    local cx, cy = cellOf(orb.x), cellOf(prevY)
+                    orb.y = ny
+                    if cx ~= cellOf(orb.x) or cy ~= cellOf(orb.y) then unlink(orb, cx, cy); insert(orb) end
+                    if O.View then O.View.Move(id, orb.x / prec, orb.y / prec) end
+                end
+            end
+        end
+    end
+end
 function O.Update(frame) -- 每个玩家在同一接触帧只结算一次
     if not root or root ~= data.mcfExperienceOrbs then O.Bind(frame) end
     if lastSweep == frame or (root.lastFrame and frame < root.lastFrame) then return end
@@ -240,17 +343,21 @@ function O.Update(frame) -- 每个玩家在同一接触帧只结算一次
     if root.lastFrame == frame then return end
     if (not root.bagsMigrated or not root.migrated) and frame % 25 == 0 then migrate(); migrateInventory() end
     if root.count == 0 or Grid.ExpConfig.Enabled == false then return end
-    local players = data.mcfPlayers and data.mcfPlayers.byId
-    if not players then return end
     root.lastFrame = frame
+    local players = data.mcfPlayers and data.mcfPlayers.byId
     local targets, distances, ids = {}, {}, {}
-    for key, rec in pairs(players) do
-        local pid = tonumber(key)
-        if pid and finite(rec.x) and finite(rec.y) and not rec.parked and MCFNet.Alive(pid) then
-            candidatesFor(rec, pid, targets, distances, ids)
+    if players then
+        for key, rec in pairs(players) do
+            local pid = tonumber(key)
+            if pid and finite(rec.x) and finite(rec.y) and not rec.parked and MCFNet.Alive(pid) then
+                candidatesFor(rec, pid, targets, distances, ids)
+            end
         end
+        table.sort(ids)
     end
-    table.sort(ids)
+-- 候选先定、重力后算：被吸引的球这一帧不下落，吸引改读实时坐标，不会读到过期距离。
+    stepGravity(frame, targets)
+    if #ids == 0 then return end
     local batches = {}
     local unit = cfg.Precision * Grid.config.CellSize
     local contact = cfg.ContactRadius * unit
@@ -269,6 +376,7 @@ function O.Update(frame) -- 每个玩家在同一接触帧只结算一次
             local cx, cy = cellOf(orb.x), cellOf(orb.y)
             orb.x = floor(orb.x + (px - orb.x) * step / distance + 0.5)
             orb.y = floor(orb.y + (py - orb.y) * step / distance + 0.5)
+            orb.settled = false  -- 磁吸结束（玩家走开）后重新受重力约束
             if cx ~= cellOf(orb.x) or cy ~= cellOf(orb.y) then unlink(orb, cx, cy); insert(orb) end
             if O.View then O.View.Move(id, orb.x / cfg.Precision, orb.y / cfg.Precision) end
             local dx, dy = px - orb.x, py - orb.y

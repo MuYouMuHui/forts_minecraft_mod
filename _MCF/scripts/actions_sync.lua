@@ -392,15 +392,9 @@ local function ApplyBlockAction(params)  -- 所有实例共同验证生命代数
             MCF_CallScript(MCF_Target("_mcf_functions"), -1, "mcf_functions_on_block_broken", { name, col, row, dropSeed, dim }, nil)
         end
 -- 成功破坏后按矿物范围从共同随机池取值。
-        local range = Grid.ExpConfig.OreXP and Grid.ExpConfig.OreXP[name]
-        if Grid.ExpConfig.Enabled ~= false and type(range) == "table" then
-            local lo = math.max(0, math.floor(tonumber(range[1]) or 0))
-            local hi = math.max(lo, math.floor(tonumber(range[2]) or lo))
-            local amount = hi > lo and MCFRandPool.TakeInt(lo, hi) or lo
-            if amount > 0 then
-                local wx, wy = Grid.Grid.WorldFromCell(col, row)
-                Grid.ExperienceOrbs.Spawn(amount, wx, wy, dim, "xp_" .. dropSeed .. ":" .. name)
-            end
+        if type(Grid.ExperienceOrbs) == "table"
+            and type(Grid.ExperienceOrbs.SpawnOreXP) == "function" then
+            Grid.ExperienceOrbs.SpawnOreXP(name, col, row, dim, dropSeed)
         end
 -- 破坏后音效：按“被破坏方块类型”播一次（统一的类型播放表）
         if Grid.Sound ~= nil and type(Grid.Sound.Block) == "function" then

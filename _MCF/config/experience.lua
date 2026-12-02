@@ -11,7 +11,11 @@ Grid.ExpConfig = {
     -- 半径单位为格，速度单位为格/秒；显示预算不限制共同实体数。
     Orbs = { Radius = 3, ContactRadius = 0.4, MinSpeed = 0.65, MaxSpeed = 2.25,
         MaxStepCells = 0.08, LifetimeFrames = 3000, StepFrames = 1, Precision = 16, ReplayWindow = 252,
-        ViewFrames = 4, ViewLimit = 160, Size = 32, Z = -165 },
+        ViewFrames = 4, ViewLimit = 160, Size = 32, Z = -165,
+-- 下落物理：重力（格/秒²）、终端速度（格/秒）、落地后球心离方块表面的高度（格）。
+-- 与掉落物（981 世界单位/秒² ≈ 7.7 格/秒²，终端 350 单位 ≈ 2.7 格/秒）同量级，
+-- 球落地看得见过程又不至于在空中飘。RestOffsetCells = Size 的一半 / 128。
+        Gravity = 8, MaxFallCells = 3, RestOffsetCells = 0.125 },
 -- 掉落物物品名 -> 经验价值（只用于 mcfXP / 累计经验与死亡转移，商店按等级结算）
 -- 绿宝石只在"岛屿数 > 5"的局里由中央岛产出（见 Terrain.Source.IslandResourceFor）
     Values = {

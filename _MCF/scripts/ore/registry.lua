@@ -53,9 +53,11 @@ local ORES = {
     {
 -- 红石：2026-11 需求"数量增多"（TNT 配方一个 8 红石，消耗大）：
 -- share 0.95 → 2.5（≈2.6 倍），脉 6-14 → 8-18，最少脉数 4（原来吃全局 3）。
+-- 2026-12 需求"再翻两倍"：share 2.5 → 5.0、最少脉数 4 → 8。
+-- 只抬配额不抬脉长 —— 多出来的量体现在"脉更多"，单条脉大小不变。
 -- 总 share 相应超了 config/ore.lua 的旧上限 36，MaxFillPercent 同步 40。
         kind = "redstone", tier = 3,
-        share = 2.50, veinMin = 8, veinMax = 18, bias = 0.85, minVeins = 4,
+        share = 5.00, veinMin = 8, veinMax = 18, bias = 0.85, minVeins = 8,
         shallow = { id = 14, name = "redstone_ore", sprite = "MCF_ORE_REDSTONE", hardness = 3.0, resistance = 3.0,
             drop = { item = "redstone", count = {4, 5} } },
         deep    = { id = 24, name = "deepslate_redstone_ore", sprite = "MCF_ORE_DEEPSLATE_REDSTONE", hardness = 4.5, resistance = 3.0,
