@@ -516,6 +516,13 @@ function Grid.Api.ApplyBattleInit(frame)
     if Grid.Api.battleInitPending ~= true then return fresh end
     Grid.Api.battleInitPending = false
     if fresh and not replay then
+-- ★ 守卫：快照还没落地时判出来的"新局"不可信（重进的 data 是异步恢复的，
+--   实测到第 1098 帧才到），这时清一次共同表就会把主机的方块历史 / 投票 /
+--   模式 / 地形全抹掉。确认 data 到位且真的没有任何痕迹，才允许清。
+        local canClear = (type(Grid.Api.BattleDataArrived) == "function")
+            and Grid.Api.BattleDataArrived() == true
+            and not Grid.Api.HasBattleTraces()
+        if canClear then
 -- 新局：共同方块历史作废（上一局的改动不能带进这一局）
         data.mcfBlockEdits, data.mcfBlockActions = {}, {}
 -- 开局投票：必须从「没投过」开始，否则上一局的结算结果会被直接复用
@@ -540,6 +547,7 @@ function Grid.Api.ApplyBattleInit(frame)
         if Grid.MaskVote ~= nil and type(Grid.MaskVote.Reset) == "function" then
             MCF_Invoke(Grid.MaskVote.Reset)
         end
+        end  -- canClear
     else
 -- 重进 / 中途加入 / 无标记旧档：模式与投票结果都由 data 还原，
 -- 这里只补一次方块上限（新局模式还没结算，等 Activate 时再下发）

@@ -171,6 +171,20 @@ function __MCF_SCOPE.Actors.ApplyPendingXpGrant()
         "MCF_XP_GrantLevels", { req }, nil)
     __MCF_SCOPE.Emit("alt+e xp grant " .. tostring(req) .. " ok=" .. tostring(ok)
         .. " ret=" .. tostring(ret))
+-- ★ 共同快照还没到（重进时主包 data 实测要等上千帧）：请求不能丢，
+--   放回队列下一帧重试，快照一落地就补发 —— 否则这一次按键白按，
+--   还会被误当成"经验已经归零"。
+    if ret ~= true then
+        local wait = (tonumber(__MCF_SCOPE.State.pendingXpWait) or 0) + 1
+        __MCF_SCOPE.State.pendingXpWait = wait
+        if wait < 1500 then
+            __MCF_SCOPE.State.pendingXpGrant = req
+        else
+            __MCF_SCOPE.State.pendingXpGrant = nil
+            __MCF_SCOPE.State.pendingXpWait = nil
+            __MCF_SCOPE.Emit("alt+e dropped: xp ledger not ready")
+        end
+    end
 end
 -- 引擎回调
 function MCFActors.OnLoad()

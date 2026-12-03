@@ -111,6 +111,7 @@ end
 function E.Hydrate()
     if type(data) ~= "table" or type(data.mcfPlayers) ~= "table"
         or type(data.mcfPlayers.byId) ~= "table" then return 0 end
+    if not E.Ready() then return 0 end
     local filled = 0
     for _, rec in pairs(data.mcfPlayers.byId) do
         if type(rec) == "table" and rec.isTestDummy ~= true then
@@ -129,6 +130,20 @@ function E.Hydrate()
         end
     end
     return filled
+end
+-- 共同快照是否已经落地（可以安全读写 data 了）。
+-- ★ 重进时引擎恢复 data 是异步的：实测主包 data 要到第 1098 帧左右才有内容。
+--   在它到位之前写经验，会拿本机的空表把主机同步过来的真实账本盖掉 ——
+--   这就是"退出重进经验清零"的真正机制。
+function E.Ready()
+    if type(data) ~= "table" then return false end
+    local ps = data.mcfPlayers
+    local byId = (type(ps) == "table") and ps.byId or nil
+    if type(byId) == "table" and next(byId) ~= nil then return true end
+    if type(data.mcfXP) == "table" and next(data.mcfXP) ~= nil then return true end
+    if type(data.mcfTotalXP) == "table" and next(data.mcfTotalXP) ~= nil then return true end
+    if type(data.mcfGeneration) == "table" then return true end
+    return false
 end
 -- （重）进对局第一帧：建表 + 规整键 + 按人物记录补水。
 -- 由 02_world_api.lua 的 Update 在每次脚本装载后调用一次（重进 = 新装载）。
@@ -157,6 +172,7 @@ end
 -- 始终是账本的忠实副本（自愈只认这份副本，不能让它过期）。
 function E.Mirror(pid)
     if type(data) ~= "table" or pid == nil then return false end
+    if not E.Ready() then return false end
     local ps = data.mcfPlayers
     local byId = (type(ps) == "table") and ps.byId or nil
     if type(byId) ~= "table" then return false end
@@ -244,6 +260,8 @@ function E.Update(frame)
     local cfg = Cfg()
     if type(cfg) ~= "table" or cfg.Enabled == false then return end
     if type(data) ~= "table" then return end
+-- ★ 共同快照没到就什么都不做：读到的全是 0，还会顺手把空表重建出来
+    if not E.Ready() then return end
 -- ★ 自愈先跑：账本整张丢了的时候下面会直接 return，而这时恰恰最需要
 --   按人物记录把本机的经验补回来（重进快照迟到 / 账本被重建）。
     local healAt = math.floor(tonumber(frame) or 0)
@@ -741,6 +759,7 @@ function MCF_XP_Spend(params)
         or token == nil or type(data) ~= "table" or type(Grid) ~= "table"
         or type(Grid.ExpLevelFromTotal) ~= "function"
         or type(Grid.ExpTotalForLevel) ~= "function" then return false end
+    if not E.Ready() then return false end  -- 快照未到：不扣，调用方下一帧重试
     if type(data.mcfXP) ~= "table" then return false end
     data.mcfXPSpendTokens = data.mcfXPSpendTokens or {}
     if data.mcfXPSpendTokens[token] == true then return false end
@@ -758,20 +777,55 @@ end
 -- 与 MCF_BW_AddExp 的区别：那个按"点"加、走拾取路径；这个按"级"加，
 -- 一次把总点顶到 ExpTotalForLevel(当前等级 + levels)，正好跨过整级边界。
 -- 铁砧 / 附魔台结算要 level >= 消耗，这里给个整数级最省事。
+-- 调试加级（Alt+E）：**必须走共同帧广播**。
+-- 同步规范 §5.5：OnKey 不得直接改共享状态。以前这里只写本机 data.mcfXP，
+-- 客户端按一次只有这一台的账本变了，主机下一次同步就把它覆盖回去 ——
+-- 用户看到的"经验丢了"有一半是这条造成的。
+-- 现在只发一条 MCF_BW_GrantLevels（带 token），所有端各自执行同一次结算。
 function MCF_XP_GrantLevels(params)
     local pidS, levelsS = tostring(params or ""):match("^(%d+)|(%d+)$")
     local pid, levels = tonumber(pidS), tonumber(levelsS)
-    if pid == nil or pid <= 0 or levels == nil or levels < 1 or levels > 1000
-        or type(data) ~= "table" or type(Grid) ~= "table"
+    if pid == nil or pid <= 0 or levels == nil or levels < 1 or levels > 1000 then return false end
+    if type(data) ~= "table" or type(Grid) ~= "table"
         or type(Grid.ExpLevelFromTotal) ~= "function"
         or type(Grid.ExpTotalForLevel) ~= "function" then return false end
-    if type(data.mcfXP) ~= "table" then data.mcfXP = {} end
-    local pool = XPInt(XPGet(data.mcfXP, pid), 0)
+-- 共同快照没到就不发：本机账本还是空的，这时候发出去会从 0 开始加
+    if not E.Ready() then return false end
+-- token：同一帧多端 / 重发都只结算一次
+    local seq = (tonumber(data.mcfXPGrantSeq) or 0) + 1
+    data.mcfXPGrantSeq = seq
+    local token = string.format("lv%d_%d", math.floor(tonumber(data.mcfFrame) or 0), seq)
+    local payload = string.format("%d|%d|%s", pid, levels, token)
+    if type(MCF_BW_Send) == "function" then
+        return MCF_BW_Send("MCF_BW_GrantLevels", payload) == true
+    end
+-- 没有广播通道（离线调试 / 通道未就绪）：本机直接结算，至少不丢
+    return MCF_BW_GrantLevels(payload) == true
+end
+-- 广播接收端：所有端执行同一个结算，token 幂等。
+-- 只顶 mcfXP（等级由 ExpLevelFromTotal 从经验池推导）；mcfLevel 是商店货币，不动。
+function MCF_BW_GrantLevels(params)
+    local pidS, levelsS, token = tostring(params or ""):match("^(%d+)|(%d+)|([%w_]+)$")
+    local pid, levels = tonumber(pidS), tonumber(levelsS)
+    if pid == nil or pid <= 0 or levels == nil or levels < 1 or levels > 1000 then return false end
+    if type(data) ~= "table" or type(Grid) ~= "table"
+        or type(Grid.ExpLevelFromTotal) ~= "function"
+        or type(Grid.ExpTotalForLevel) ~= "function" then return false end
+    if not E.Ready() then return false end
+    local d = data
+-- 幂等表与 Credit 共用（同一个共同 data，换成同一张表避免两套 token 各自膨胀）
+    local tokens = d.mcfBWExpTokens
+    if type(tokens) ~= "table" then tokens = {}; d.mcfBWExpTokens = tokens end
+    if type(token) == "string" and token ~= "" then
+        if tokens[token] == true then return false end
+        tokens[token] = true
+    end
+    if type(d.mcfXP) ~= "table" then d.mcfXP = {} end
+    local pool = XPInt(XPGet(d.mcfXP, pid), 0)
     local level = XPInt(Grid.ExpLevelFromTotal(pool), 1)
--- 目标总点用"新等级的下界"，进度条从 0 开始，看得见涨了整级
-    local target = math.floor(tonumber(levels) or 0) + level
-    XPSet(data.mcfXP, pid, Grid.ExpTotalForLevel(target))
-    E.Mirror(pid)  -- 记录副本同步，重进时按它补账本
+    local target = level + math.floor(levels)
+    XPSet(d.mcfXP, pid, Grid.ExpTotalForLevel(target))
+    E.Mirror(pid)
     if type(MCFLog) == "table" and type(MCFLog.Write) == "function" then
         pcall(MCFLog.Write, "MCF.XP grant pid=" .. tostring(pid)
             .. " +" .. tostring(levels) .. "lv -> " .. tostring(target), "", true)

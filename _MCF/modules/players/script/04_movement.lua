@@ -405,6 +405,12 @@ function __MCF_SCOPE.Actors.Tick(nowSec)
             __MCF_SCOPE.State.heldEnchSig = heldEnchSig
             MCF_Invoke(__MCF_SCOPE.CallFramework, "mcf_api_SetHeldBlock", heldItem,
                 frameworkTool or "", heldTier or 0, heldEnch)
+-- 换手 / 词条变化：立刻补一包姿态，其他端的"手持物品"靠这条兜底
+-- （周期包是每 2 帧一次，漏包时最多错两帧；换手这一下必须是即时的）
+            if holdChanged and type(__MCF_SCOPE.CallFramework) == "function" then
+                MCF_Invoke(__MCF_SCOPE.CallFramework, "mcf_api_RefreshPose",
+                    tonumber(actor.playerId) or tonumber(actor.id))
+            end
         end
 -- 护具遮罩：背包可能被别的端改，每 10 帧重算一次
         if tick % 10 == 0 and MCFPlayers ~= nil

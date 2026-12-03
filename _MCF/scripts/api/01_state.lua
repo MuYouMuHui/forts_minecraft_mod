@@ -48,9 +48,10 @@ Grid.Api.BATTLE_VERSION = 1
 --   还是空表。此时按"没有任何痕迹"判成新局，会把**正在进行的对局**当成
 --   新开一局 —— 地形重新生成、方块历史清空、经验账本从零开始（用户看到的
 --   "退出对局重新加入后经验清零"）。所以先等快照落地，等不到才认新局。
-Grid.Api.BATTLE_WAIT_FRAMES = 45
+Grid.Api.BATTLE_WAIT_FRAMES = 200
 -- data 里的共同快照是否已经落地：玩家记录表是最早送到的一手数据。
-local function BattleDataArrived()
+-- 导出成 Grid.Api.BattleDataArrived，ApplyBattleInit 的"清共同表"分支也要用它守卫。
+function Grid.Api.BattleDataArrived()
     if type(data) ~= "table" then return false end
     local ps = data.mcfPlayers
     if type(ps) == "table" then
@@ -61,6 +62,7 @@ local function BattleDataArrived()
     end
     return Grid.Api.HasBattleTraces()
 end
+local BattleDataArrived = Grid.Api.BattleDataArrived
 -- 读本局标记（只读；没有就返回 nil，不补建）
 function Grid.Api.BattleMark()
     if type(data) ~= "table" then return nil end
@@ -112,6 +114,20 @@ function Grid.Api.EnsureBattle(frame)
     end
     local fresh
     if data.mcfBattleNew == true then
+-- ★ OnRestart 每次进对局都会被引擎调（真新局和重进都一样），这个旗标不能
+--   单独当"新局"的铁证。先等共同快照落地：快照里有痕迹 => 这是重进，
+--   撤销旗标按已有对局处理；否则才是真新局。
+        if not BattleDataArrived() then
+            local left = tonumber(Grid.Api.battleWaitLeft)
+            if left == nil then left = Grid.Api.BATTLE_WAIT_FRAMES end
+            if left > 0 then
+                Grid.Api.battleWaitLeft = left - 1
+                Grid.Api.battleDeferred = true
+                return false
+            end
+        elseif Grid.Api.HasBattleTraces() then
+            data.mcfBattleNew = nil
+        end
         fresh = true
     else
 -- ★ 快照还没到：暂缓判定，别把在跑的对局当新局
@@ -128,9 +144,12 @@ function Grid.Api.EnsureBattle(frame)
         fresh = not Grid.Api.HasBattleTraces()
     end
     Grid.Api.battleDeferred = nil
+-- ★ 没等到快照就下的"新局"结论只留在本机（battleFresh），**不写进共同标记**：
+--   否则这份没经确认的结论会被同步给其他端，让下一次重进也跟着清一遍。
+    local confirmed = BattleDataArrived()
     data.mcfBattle = {
         version = Grid.Api.BATTLE_VERSION,
-        fresh = fresh or nil,
+        fresh = (confirmed and fresh) or nil,
         startedFrame = math.floor(tonumber(frame) or 0),
     }
     data.mcfBattleNew = nil

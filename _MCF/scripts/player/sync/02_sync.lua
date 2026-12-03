@@ -312,10 +312,44 @@ local function Lifecycle()  -- 返回完整的生命周期模块，未就绪返�
 end
 N.Lifecycle = Lifecycle  -- 其他模块可复用同一个兜底入口
 function N.Install()
-    local ignored = { "MCF_PlayerInventorySet", "MCF_PlayerCraftSet", "MCF_PlayerBenchSet", "MCF_PlayerArmorSet", "MCF_PlayerDropCount", "MCF_PlayerPickup", "MCF_PlayerDrop" }  -- 已由原子事务替代的旧事件
+-- ★ MCF_PlayerInventorySet / MCF_PlayerArmorSet 不再禁：原子事务仍是主路径，
+--   这两条广播只做**兜底补空**（接收端在 modules/players/events.lua 里已加
+--   "本端已有值就不覆盖"的保护）。禁掉它们会让"事务包丢了 / 晚加入没收到"
+--   的客户端一直显示没穿护甲、手持为空 —— 用户实测就是这个现象。
+    local ignored = { "MCF_PlayerCraftSet", "MCF_PlayerBenchSet", "MCF_PlayerDropCount", "MCF_PlayerPickup", "MCF_PlayerDrop" }  -- 已由原子事务替代的旧事件
     for index = 1, #ignored do _G[ignored[index]] = function() return false end end  -- 拒绝旧格式写入
-    MCFActors.BroadcastSlot = function() return true end  -- 背包改变由事务泵统一检测
-    MCFActors.BroadcastArmor = function() return true end  -- 护甲改变由事务泵统一检测
+    MCFActors.BroadcastSlot = function(playerId, slot)  -- 背包格兜底广播（接收端只补空）
+        if type(SendScriptEvent) ~= "function" or playerId == nil then return false end
+        local entry = nil
+        if MCFPlayers ~= nil and type(MCFPlayers.Slot) == "function" then
+            local okS, gotS = MCF_Invoke(MCFPlayers.Slot, playerId, slot)
+            if okS then entry = gotS end
+        end
+        local item, count, dur = "", 0, ""
+        if type(entry) == "table" then
+            item = tostring(entry.item or "")
+            count = math.floor(tonumber(entry.count) or 0)
+            local d = tonumber(entry.dur)
+            if d ~= nil then dur = tostring(math.floor(d)) end
+        end
+        local payload = tostring(playerId) .. "|" .. tostring(slot) .. "|"
+            .. item .. "|" .. tostring(count) .. "|" .. dur
+        MCF_Invoke(SendScriptEvent, "MCF_PlayerInventorySet",
+            string.format("%q", payload), MCF_Target("_mcf_players"), true)
+        return true
+    end
+    MCFActors.BroadcastArmor = function(playerId, slot)  -- 护具槽兜底广播（接收端只补空）
+        if type(SendScriptEvent) ~= "function" or playerId == nil then return false end
+        local item = ""
+        if MCFPlayers ~= nil and type(MCFPlayers.WornSlot) == "function" then
+            local okW, gotW = MCF_Invoke(MCFPlayers.WornSlot, playerId, slot)
+            if okW and type(gotW) == "string" then item = gotW end
+        end
+        local payload = tostring(playerId) .. "|" .. tostring(slot) .. "|" .. item
+        MCF_Invoke(SendScriptEvent, "MCF_PlayerArmorSet",
+            string.format("%q", payload), MCF_Target("_mcf_players"), true)
+        return true
+    end
 -- 公开口径与物品模块 / 死亡掉落 / 各面板一致：(…, pickupDelay, dur, ench)。
 -- N.QueueDrop 里 drag 是内部参数（默认 0.94），不能直接暴露在公开签名上，
 -- 否则调用方按公开口径传的第 10 参（附魔）会落进 drag 位被当成非法值丢掉。

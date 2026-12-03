@@ -65,6 +65,12 @@ function MCF_PlayerInventorySet(params)
 -- 需求 2026-11-22：第 5 段 = 当前耐久（空串 = 不带，惰性回满；数字 = 指定耐久）
     local dur = tonumber(durText)
     if dur ~= nil then dur = math.floor(dur) end
+-- ★ 广播只做兜底：本端这一格已经有物品时一律不动（原子事务结果优先）。
+--   只在"格子是空的、广播说有物品"时补 —— 这正是其他端漏包后显示不全的场景。
+    if type(MCFPlayers.Slot) == "function" then
+        local okCur, cur = MCF_Invoke(MCFPlayers.Slot, pid, slot)
+        if okCur and type(cur) == "table" and tostring(cur.item or "") ~= "" then return end
+    end
     MCF_Invoke(MCFPlayers.SetSlot, pid, slot, item, count, dur)
 -- 本机正开着这个玩家的背包：立刻刷格子（本地光标不同步，由本机自己维护）。
     if MCFPlayers.UI ~= nil and MCFPlayers.UI.Refresh ~= nil then
@@ -86,6 +92,14 @@ function MCF_PlayerArmorSet(params)
     if pid == nil or type(slot) ~= "string" or slot == "" then return end
     if MCFPlayers == nil or MCFPlayers.SetWorn == nil then return end
     if type(item) == "string" and item == "" then item = nil end
+-- ★ 广播只做兜底：这一格已经有护具时不覆盖（事务结果优先），只在空槽时补。
+--   穿上 / 脱下时发送端会立刻广播一次，其他端凭这条把"显示未穿戴"纠正回来。
+    if type(MCFPlayers.WornSlot) == "function" then
+        local okCur, cur = MCF_Invoke(MCFPlayers.WornSlot, pid, slot)
+        if okCur and type(cur) == "string" and cur ~= "" then
+            if cur ~= item then return end
+        end
+    end
     MCF_Invoke(MCFPlayers.SetWorn, pid, slot, item)
     if MCFPlayers.UI ~= nil and MCFPlayers.UI.Refresh ~= nil then
         for i = 1, #State.actors do

@@ -37,6 +37,27 @@ local function SmashTargetGrounded(cand)
     local anim = tostring(g.anim or "")
     return anim:find("jump", 1, true) == nil
 end
+-- 荆棘反弹（原版口径）：被打的人身上护甲有 thorns，就把伤害弹回攻击者。
+-- 按最高等级结算：I/II/III => 1/2/3 点。走共同命中通道（SendHit），各端结果一致。
+-- ★ 在攻击者这一端触发：只有它知道这一刀命中了谁，也能从共同记录读到对方的护甲词条。
+local ARMOR_SLOT_ORDER = { "chest", "legs", "head", "feet" }
+function __MCF_SCOPE.V.ThornsBack(attacker, targetPid, frame)
+    if type(attacker) ~= "table" or targetPid == nil then return 0 end
+    if type(__MCF_SCOPE.P.WornEnch) ~= "function" then return 0 end
+    local best = 0
+    for i = 1, #ARMOR_SLOT_ORDER do
+        local ok, ench = MCF_Invoke(__MCF_SCOPE.P.WornEnch, targetPid, ARMOR_SLOT_ORDER[i])
+        if ok and type(ench) == "table" then
+            local lv = math.floor(tonumber(ench.thorns) or 0)
+            if lv > best then best = lv end
+        end
+    end
+    if best <= 0 then return 0 end
+    if best > 3 then best = 3 end
+    local dmg = math.max(1, best)
+    __MCF_SCOPE.V.HurtLocal(attacker, dmg, "thorns", frame)
+    return dmg
+end
 function __MCF_SCOPE.V.Attack(actor, frame, nowSec, forceSwing)
     if type(actor) ~= "table" then return false end
 -- 弓 / 弩 / 长矛：各自的攻击语义完全独立，入口处直接分流
@@ -485,6 +506,8 @@ function __MCF_SCOPE.V.Attack(actor, frame, nowSec, forceSwing)
             hitSource = "melee_kb" .. tostring(kbEnchLv)
         end
         __MCF_SCOPE.SendHit(pid, damage, hitSource, frame, kbDir)
+-- 荆棘：这一刀命中的目标身上有 thorns，就把伤害弹回攻击者自己
+        __MCF_SCOPE.V.ThornsBack(actor, pid, frame)
 -- 火焰附加：2D 版没有跨端燃烧计时，按每级 1 点火焰伤害立即结算（免护甲）
         if fireEnchLv > 0 then
             __MCF_SCOPE.SendHit(pid, fireEnchLv, "fire", frame, kbDir)
@@ -693,8 +716,18 @@ function __MCF_SCOPE.V.HeldEnch(actor)
         if ok then slot = got end
     end
     if slot == nil then return {} end
-    local rec = MCFNet.Canonical(actor.playerId or actor.id)
-    local entry = rec and rec.slots and rec.slots[slot]
+-- ★ 优先走权威存储 MCFPlayers.Slot（跨脚本组，直接读共同记录）。
+--   MCFNet.Canonical 是本机缓存的副本，刚换手 / 刚被铁砧改词条时还是旧值，
+--   多重射击 / 穿透 / 锋利 / 荆棘会因此读不到而"看起来不生效"。
+    local entry = nil
+    if type(MCFPlayers) == "table" and type(MCFPlayers.Slot) == "function" then
+        local okS, gotS = MCF_Invoke(MCFPlayers.Slot, actor, slot)
+        if okS and type(gotS) == "table" then entry = gotS end
+    end
+    if type(entry) ~= "table" then
+        local rec = MCFNet.Canonical(actor.playerId or actor.id)
+        entry = rec and rec.slots and rec.slots[slot]
+    end
     if type(entry) ~= "table" then return {} end
     local ench = entry.ench
     if type(ench) == "string" and type(MCF_ENCH) == "table"

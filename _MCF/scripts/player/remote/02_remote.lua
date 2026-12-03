@@ -594,3 +594,24 @@ function R.SendPark(actor)
     MCF_Invoke(SendScriptEvent, "MCF_PlayerPark", string.format("%q", payload),
         MCF_Target("_mcf_players"), true)
 end
+-- 手持 / 护甲刚变化：立刻补一包姿态，不等下一个 2 帧周期。
+-- _mcf_players 那边换手时通过 CallFramework("mcf_api_RefreshPose", pid) 调这里，
+-- 保证"刚切换的物品"这一帧就发出去，不会让其他端多显示两帧旧物品。
+function mcf_api_RefreshPose(pid)
+    if type(MCFActors) ~= "table" then return false end
+    local id = tonumber(pid)
+    local actor = nil
+    if type(MCFActors.GetControlled) == "function" then
+        local ok, got = MCF_Invoke(MCFActors.GetControlled)
+        if ok and type(got) == "table" then actor = got end
+    end
+    if type(actor) ~= "table" and id ~= nil and MCFPlayers ~= nil
+        and type(MCFPlayers.ActorOf) == "function" then
+        local ok2, got2 = MCF_Invoke(MCFPlayers.ActorOf, id)
+        if ok2 and type(got2) == "table" then actor = got2 end
+    end
+    if type(actor) ~= "table" then return false end
+    if id ~= nil and tonumber(actor.playerId) ~= id then return false end
+    R.SendPose(actor, true)
+    return true
+end

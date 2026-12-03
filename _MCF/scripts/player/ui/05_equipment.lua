@@ -184,6 +184,11 @@ function __MCF_SCOPE.SetWornAndBroadcast(actor, slot, item, dur, ench)
     local ok = __MCF_SCOPE.P.SetWorn(actor, slot, item, dur, ench)
     if ok then
         __MCF_SCOPE.BroadcastArmor(actor.playerId or actor.id, slot)
+-- 穿 / 脱护甲：立刻补一包姿态（armorMask / 外观变化这一帧就发出去，
+-- 不等 2 帧周期；其他端"显示未穿戴"靠这条兜底）
+        if type(mcf_api_RefreshPose) == "function" then
+            mcf_api_RefreshPose(actor.playerId or actor.id)
+        end
 -- 本机人物：立刻换遮罩，不用等 Actors.Tick 的 10 帧轮询
         if type(actor.SetArmor) == "function" and type(__MCF_SCOPE.P.WornArmor) == "function" then
             local okA, worn = MCF_Invoke(__MCF_SCOPE.P.WornArmor, actor)
