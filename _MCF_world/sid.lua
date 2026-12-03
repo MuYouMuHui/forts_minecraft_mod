@@ -93,8 +93,8 @@ local MCF_TARGET_WORLD  = { folder = "_MCF_world", folderId = "3825348397", loca
 -- 维度拓展模组：本地开发期没有工坊编号，只靠 folder 形态解析；上架后补 folderId 即可
 local MCF_TARGET_NETHER = { folder = "_MCF_nether",  folderId = "3844102724",localPath = "mods/_mcf_nether/script.lua",modsIdPath = "mods/3844102724/script.lua", idPath = "3844102724/script.lua"  }
 local MCF_TARGET_END    = { folder = "_MCF_end",   localPath = "mods/_mcf_end/script.lua" }
--- 附魔拓展：本地开发期没有工坊编号，只靠 folder 形态解析；上架后补 folderId 即可
-local MCF_TARGET_ENCH   = { folder = "_MCF_enchant", localPath = "mods/_mcf_enchant/script.lua" }
+-- 附魔拓展：本地开发期没有工坊编号，只靠 folder 形态解析；上架后补 folderId 即可   
+local MCF_TARGET_ENCH   = { folder = "_MCF_enchant", folderId = "3850058325",localPath = "mods/_mcf_enchant/script.lua",modsIdPath = "mods/3850058325/script.lua", idPath = "3850058325/script.lua"  }
 local MCF_CALL_TARGETS = {
     _mcf           = MCF_TARGET_CORE,
     _mcf_world     = MCF_TARGET_WORLD,

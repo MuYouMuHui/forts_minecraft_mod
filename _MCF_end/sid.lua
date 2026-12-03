@@ -93,8 +93,8 @@ local MCF_TARGET_WORLD  = { folder = "_MCF_world", folderId = "3825348397", loca
 -- 维度拓展模组：本地开发期没有工坊编号，只靠 folder 形态解析；上架后补 folderId 即可
 local MCF_TARGET_NETHER = { folder = "_MCF_nether",  folderId = "3844102724",localPath = "mods/_mcf_nether/script.lua",modsIdPath = "mods/3844102724/script.lua", idPath = "3844102724/script.lua"  }
 local MCF_TARGET_END    = { folder = "_MCF_end",   localPath = "mods/_mcf_end/script.lua" }
--- 附魔拓展：本地开发期没有工坊编号，只靠 folder 形态解析；上架后补 folderId 即可
-local MCF_TARGET_ENCH   = { folder = "_MCF_enchant", localPath = "mods/_mcf_enchant/script.lua" }
+-- 附魔拓展：本地开发期没有工坊编号，只靠 folder 形态解析；上架后补 folderId 即可   
+local MCF_TARGET_ENCH   = { folder = "_MCF_enchant", folderId = "3850058325",localPath = "mods/_mcf_enchant/script.lua",modsIdPath = "mods/3850058325/script.lua", idPath = "3850058325/script.lua"  }
 local MCF_CALL_TARGETS = {
     _mcf           = MCF_TARGET_CORE,
     _mcf_world     = MCF_TARGET_WORLD,
@@ -628,7 +628,6 @@ MCF_ENCH.COLOURS = {
     fortune              = { 112, 226, 140 },  -- 翠绿：运气
     unbreaking           = { 202, 202, 192 },  -- 石灰：结实
     mending              = { 150, 255, 172 },  -- 亮绿：修补
-    vanishing_curse      = { 142, 132, 172 },  -- 灰紫：消失
     power                = { 255, 192, 120 },  -- 琥珀：弓力
     punch                = { 255, 152, 112 },  -- 橙红：冲击
     flame                = { 255, 112, 62 },   -- 红橙：火矢
@@ -652,12 +651,9 @@ MCF_ENCH.COLOURS = {
     frost_walker         = { 152, 220, 255 },  -- 冰蓝：冰霜
     soul_speed           = { 140, 198, 238 },  -- 魂速：灰蓝
     swift_sneak          = { 180, 190, 212 },  -- 潜行：银灰
-    binding_curse        = { 158, 120, 190 },  -- 暗紫：绑定
     density              = { 206, 188, 160 },  -- 沉石：棕
     breach               = { 255, 168, 112 },  -- 破甲：橙
     wind_burst           = { 200, 232, 255 },  -- 风爆：浅蓝
-    lure                 = { 140, 214, 198 },  -- 饵青
-    luck_of_the_sea      = { 120, 230, 178 },  -- 海绿：眷顾
 }
 MCF_ENCH.COLOUR_DEFAULT = { 150, 200, 255 }
 -- 等级加深：L1 用基色，之后每级乘 0.84，最低 0.44（L5 仍能看清、与 L1 明显可分）
@@ -703,7 +699,7 @@ function MCF_ENCH.List(ench)
     if #out == 0 then return nil end
     return out
 end
--- 词条表：43 条，按可用装备分块（数字等级上限与《我的世界》一致）
+-- 词条表：39 条，按可用装备分块（数字等级上限与《我的世界》一致）
 -- excl 同标签的词条不能共存；三叉戟三个投掷词条只留一条
 MCF_ENCH.Register({
     -- 剑（长矛走 sword 链路）
@@ -725,7 +721,6 @@ MCF_ENCH.Register({
     -- 全物品
     { id = "unbreaking", max = 3, group = "all", zh = "耐久", en = "Unbreaking", ru = "Прочность" },
     { id = "mending", max = 1, group = "all", excl = "bow_main", zh = "经验修补", en = "Mending", ru = "Починка" },
-    { id = "vanishing_curse", max = 1, group = "all", zh = "消失诅咒", en = "Curse of Vanishing", ru = "Проклятие утраты" },
     -- 弓
     { id = "power", max = 6, group = "bow", zh = "力量", en = "Power", ru = "Сила" },
     { id = "punch", max = 2, group = "bow", zh = "冲击", en = "Punch", ru = "Отбрасывание" },
@@ -753,14 +748,10 @@ MCF_ENCH.Register({
     { id = "frost_walker", max = 2, group = "armor", excl = "boots", slot = "feet", zh = "冰霜行者", en = "Frost Walker", ru = "Ледоход" },
     { id = "soul_speed", max = 3, group = "armor", slot = "feet", zh = "灵魂疾行", en = "Soul Speed", ru = "Скорость души" },
     { id = "swift_sneak", max = 3, group = "armor", slot = "legs", zh = "迅捷潜行", en = "Swift Sneak", ru = "Быстрая скрытность" },
-    { id = "binding_curse", max = 1, group = "armor", zh = "绑定诅咒", en = "Curse of Binding", ru = "Проклятие привязи" },
     -- 重锤
     { id = "density", max = 5, group = "mace", zh = "密度", en = "Density", ru = "Плотность" },
     { id = "breach", max = 4, group = "mace", zh = "破甲", en = "Breach", ru = "Пробой" },
     { id = "wind_burst", max = 3, group = "mace", zh = "风爆", en = "Wind Burst", ru = "Взрыв ветра" },
-    -- 钓鱼竿
-    { id = "lure", max = 3, group = "rod", zh = "饵钓", en = "Lure", ru = "Приманка" },
-    { id = "luck_of_the_sea", max = 3, group = "rod", zh = "海之眷顾", en = "Luck of the Sea", ru = "Удача морехода" },
 })
 end
 -- 主包内模块直接调用同环境接口，外部 world/DUI 仍走引擎通道。
