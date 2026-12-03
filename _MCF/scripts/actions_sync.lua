@@ -186,10 +186,13 @@ local function ApplyBlockAction(params)  -- 所有实例共同验证生命代数
     end
     local placing = kind == "P"  -- 当前请求是否为放置
     local actionKind = placing and "place" or "break"  -- 拒绝日志用的操作类别
-    if not SharedReach(record, col, row, placing) then
+-- 距离 / 视线只拦破坏：放置由发起端在本机预检（鼠标距离、贴面射线）就已经拦过，
+-- 收端再按共同位置算一遍会因为位置副本慢一拍而误拒 —— 表现就是"自己这边没方块"。
+    if not placing and not SharedReach(record, col, row, placing) then
         RejectAction(actionKind, "reach", col, row, name, pid, slot)
         return false
     end
+-- 放置不再做收端裁决：请求本身就是要落的格，谁收到谁照原样放上去。
     local current = Blocks.Get(Blocks.At(col, row))  -- 接收事件时的真实目标方块
     local entry = record.slots and record.slots[slot]  -- 接收事件时的真实手持堆叠
 -- 连锁破坏（需求 2026-11-22 / 2026-11-23）：C 只接受"刚刚用 B 真正破坏过同一格"
@@ -244,19 +247,7 @@ local function ApplyBlockAction(params)  -- 所有实例共同验证生命代数
                 RejectAction(actionKind, "bed_color", col, row, name, pid, slot)
                 return false
             end
-            if not entry or entry.item ~= name then
-                RejectAction(actionKind, "item_mismatch", col, row, name, pid, slot)
-                return false
-            end
-            if (entry.count or 0) < 1 then
-                RejectAction(actionKind, "no_item", col, row, name, pid, slot)
-                return false
-            end
             local dir = Blocks.Bed.Facing(record, col, row)  -- 本次放置的左右朝向
-            if not Blocks.Bed.CanPlaceAt(col, row, dir) then
-                RejectAction(actionKind, "bed_occupied", col, row, name, pid, slot)
-                return false
-            end
             local headCol, headRow = Blocks.Bed.Cells(col, row, dir)  -- 床头落在朝向那一侧
             local skyBed = Terrain.Sample.skyStep or -1  -- 共同地形的天空方向
             local bodyColBed, bodyRowBed = Grid.Grid.CellFromWorld(record.x, record.y)  -- 操作者脚底格
@@ -269,12 +260,10 @@ local function ApplyBlockAction(params)  -- 所有实例共同验证生命代数
                     return false
                 end
             end
-            if not ActorCall("mcf_players_shared_consume", { pid, slot, name, generation }, false) then
-                RejectAction(actionKind, "consume", col, row, name, pid, slot)
-                return false
-            end
+-- 扣物按共同记录尽力扣；扣不到也照铺（发起端的本机预检已经拦过"手里没有"）
+            local paid = ActorCall("mcf_players_shared_consume", { pid, slot, name, generation }, false)
             if not Blocks.Bed.PlacePair(color, col, row, dir) then
-                ActorCall("mcf_players_shared_refund", { pid, slot, name }, false)
+                if paid then ActorCall("mcf_players_shared_refund", { pid, slot, name }, false) end
                 RejectAction(actionKind, "place_failed", col, row, name, pid, slot)
                 return false
             end
@@ -282,49 +271,23 @@ local function ApplyBlockAction(params)  -- 所有实例共同验证生命代数
             return true
         end
         local id = Blocks.IdOf(name)  -- 要放置的共同方块类型
-        local definition = Blocks.byId[id]  -- 方块注册定义
-        local existing = Blocks.At(col, row)  -- 目标格现在的方块
--- 水 / 岩浆是可替换的流体：往水里放方块直接顶掉它（和原版一样），
--- 其它方块仍然要目标格为空才能放。
-        local existingDef = (existing ~= nil and existing ~= 0) and Blocks.byId[existing] or nil
-        local replaceable = existingDef ~= nil
-            and (existingDef.liquid ~= nil or existingDef.category == "liquid")
-        if existing ~= 0 and not replaceable then
-            RejectAction(actionKind, "cell_occupied", col, row, name, pid, slot)
-            return false
-        end
+-- 目标格占用、背包余量、树苗支撑这些"只有本机看得到"的条件全部由发起端在
+-- Mining.CanPlaceAt 里判过；收端再判一遍只要副本慢一拍就会把正常放置拒掉，
+-- 表现就是那台机器上没有方块（人踩着空气走）。
         if id == 0 then
             RejectAction(actionKind, "no_block", col, row, name, pid, slot)
             return false
         end
-        if not entry then
-            RejectAction(actionKind, "no_entry", col, row, name, pid, slot)
-            return false
-        end
-        if entry.item ~= name then
-            RejectAction(actionKind, "item_mismatch", col, row, name, pid, slot)
-            return false
-        end
-        if (entry.count or 0) < 1 then
-            RejectAction(actionKind, "no_item", col, row, name, pid, slot)
-            return false
-        end
         local sky = Terrain.Sample.skyStep or -1  -- 共同地形的天空方向
-        if definition and definition.category == "sapling" and not Blocks.CanPlantSapling(Blocks.At(col, row - sky)) then
-            RejectAction(actionKind, "sapling_support", col, row, name, pid, slot)
-            return false
-        end
         local bodyCol, bodyRow = Grid.Grid.CellFromWorld(record.x, record.y)  -- 操作者所在的共同脚底格
         if bodyCol == col and (row == bodyRow or row == bodyRow + sky) then
             RejectAction(actionKind, "body_overlap", col, row, name, pid, slot)
             return false
         end
-        if not ActorCall("mcf_players_shared_consume", { pid, slot, name, generation }, false) then
-            RejectAction(actionKind, "consume", col, row, name, pid, slot)
-            return false
-        end
+-- 扣物按共同记录尽力扣；扣不到也照放（发起端的本机预检已经拦过"手里没有"）
+        local paid = ActorCall("mcf_players_shared_consume", { pid, slot, name, generation }, false)
         if not Blocks.Place(col, row, id) then
-            ActorCall("mcf_players_shared_refund", { pid, slot, name }, false)
+            if paid then ActorCall("mcf_players_shared_refund", { pid, slot, name }, false) end
             RejectAction(actionKind, "place_failed", col, row, name, pid, slot)
             return false
         end
