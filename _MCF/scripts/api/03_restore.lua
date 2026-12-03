@@ -64,8 +64,8 @@ function Grid.Api.OnUpdate(frame)
         Grid.Api.firstSeenFrame = tonumber(frame) or 0
     end
     if not Grid.Api.terrainRestored and __MCF_SCOPE.GridGrid.IsReady() then
-        Grid.Api.terrainRestored = true
         if Grid.Api.RestoreTerrain() then
+            Grid.Api.terrainRestored = true
 -- 恢复成功：中途加入的"首帧缓存地形"流程也没必要跑了
             Grid.Api.lateJoinPending = false
             Grid.Api.lateJoinDone = true
@@ -75,7 +75,15 @@ function Grid.Api.OnUpdate(frame)
             end
 -- 原版地形删除逻辑已整体移除，重进只还原、不再删任何方块。
         elseif Grid.Api.IsGameStarted() then
-            __MCF_SCOPE.Util.LogBoth("no terrain for this match in data, generating a new one", L"[MCF] data 里没有本局地形，按新局生成")
+-- ★ 共同快照可能还在路上（重进 / 中途加入是异步恢复）：等待窗口内不落"已还原"，
+--   下一帧继续试。以前第一次读不到就永久放弃还原，快照一迟到整张地图就被
+--   重建成新地形（连带经验账本从零开始）。
+            if (tonumber(Grid.Api.battleWaitLeft) or 0) > 0 then
+                Grid.Api.terrainRestored = false
+            else
+                Grid.Api.terrainRestored = true
+                __MCF_SCOPE.Util.LogBoth("no terrain for this match in data, generating a new one", L"[MCF] data 里没有本局地形，按新局生成")
+            end
         end
     end
 -- 重进视图自愈：地形落定后按共同记录把本机视图切回离开时的维度

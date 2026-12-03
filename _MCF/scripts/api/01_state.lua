@@ -43,6 +43,24 @@ end
 --   · 第一次物理 Update（data 已经由引擎恢复完，写进去才算数）
 --   · OnRestart（唯一公认的"明确新局事件"，只置空 + 打旗标，不建表）
 Grid.Api.BATTLE_VERSION = 1
+-- 无标记时，最多等这么多帧再下"全新一局"的结论。
+-- ★ 退出重进 / 中途加入时，引擎恢复 data 是异步的：第一个物理帧 data 往往
+--   还是空表。此时按"没有任何痕迹"判成新局，会把**正在进行的对局**当成
+--   新开一局 —— 地形重新生成、方块历史清空、经验账本从零开始（用户看到的
+--   "退出对局重新加入后经验清零"）。所以先等快照落地，等不到才认新局。
+Grid.Api.BATTLE_WAIT_FRAMES = 45
+-- data 里的共同快照是否已经落地：玩家记录表是最早送到的一手数据。
+local function BattleDataArrived()
+    if type(data) ~= "table" then return false end
+    local ps = data.mcfPlayers
+    if type(ps) == "table" then
+        local byId = ps.byId
+        if type(byId) == "table" and next(byId) ~= nil then return true end
+        local owners = ps.primaryByOwner
+        if type(owners) == "table" and next(owners) ~= nil then return true end
+    end
+    return Grid.Api.HasBattleTraces()
+end
 -- 读本局标记（只读；没有就返回 nil，不补建）
 function Grid.Api.BattleMark()
     if type(data) ~= "table" then return nil end
@@ -96,8 +114,20 @@ function Grid.Api.EnsureBattle(frame)
     if data.mcfBattleNew == true then
         fresh = true
     else
+-- ★ 快照还没到：暂缓判定，别把在跑的对局当新局
+--   （重进 / 中途加入的 data 是异步恢复的，首帧常常只有空表）
+        if not BattleDataArrived() then
+            local left = tonumber(Grid.Api.battleWaitLeft)
+            if left == nil then left = Grid.Api.BATTLE_WAIT_FRAMES end
+            if left > 0 then
+                Grid.Api.battleWaitLeft = left - 1
+                Grid.Api.battleDeferred = true
+                return false
+            end
+        end
         fresh = not Grid.Api.HasBattleTraces()
     end
+    Grid.Api.battleDeferred = nil
     data.mcfBattle = {
         version = Grid.Api.BATTLE_VERSION,
         fresh = fresh or nil,

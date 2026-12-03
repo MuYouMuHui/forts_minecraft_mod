@@ -158,7 +158,16 @@ function __MCF_SCOPE.CurrentGameMode()
     return mode
 end
 -- 调试快捷键是否可用（input.lua 也调这个）
+-- ★ 用户要求（2026-12-03）：调试条件要看得见、可关。
+--   config/grid.lua 的 DebugKeys：
+--     "auto"   = 下面的模式判定（默认，行为与旧版一致）
+--     "always" = 一律放行（自己调试，不需要 #Debug 解锁模组）
+--     "never"  = 一律不放行（发布前收紧）
 function McfDebugKeysAllowed()
+    local cfg = (type(Grid) == "table") and Grid.config or nil
+    local policy = (type(cfg) == "table") and cfg.DebugKeys or nil
+    if policy == "always" then return true end
+    if policy == "never" then return false end
     local mode = __MCF_SCOPE.CurrentGameMode()
     if mode == "Skirmish" or mode == "Sandbox" then return true end
     if mode == "Multiplayer" then
@@ -202,6 +211,7 @@ function Load(gameStart, entryFrame)
     MCF.titleTryFrame = nil
     MCF.sprintHintShown = false
     MCF.lastFrame = nil
+    MCF.expJoinDone = nil  -- 经验账本恢复标记：新的一局 / 重进都要重跑一次
     if McfScriptDisabled() then return end
 -- 共享随机池：**挪到第一次物理 Update 初始化**（见下面的 Update 分支）。
 -- ★ 为什么不能在 Load 里做：data 这时还没被引擎赋值，池子写进去不算数；
@@ -281,6 +291,22 @@ function Update(frame)
         end
     end
     Grid.Api.OnUpdate(frame)
+-- 经验账本（重）进对局恢复：每次脚本装载后跑一次（重进 = 重新装载 => 天然一次）。
+-- 做三件事：建齐 data.mcfXP/mcfTotalXP/mcfLevel/mcfLevelFlashFrame、把键规整成
+-- 字符串形式（旧存档的数字键就地迁移）、按共同人物记录的镜像补水。
+-- 必须走物理帧：会写 data，各端同一份数据 => 同一结果，不会分叉。
+    if MCF.expJoinDone ~= true and type(frame) == "number" and type(data) == "table"
+        and (Grid.Api.battleReady == true or frame >= 300) then
+-- ★ 只在共同标记落定之后才动账本，且必须等玩家记录到位才认"恢复完成"：
+--   重进的 data 是异步恢复的，首帧抢先建表会和主机送来的真实账本打架。
+        if type(Grid.BedWarsExp) == "table"
+            and type(Grid.BedWarsExp.OnJoinFrame) == "function" then
+            local okJoin, joined = MCF_Invoke(Grid.BedWarsExp.OnJoinFrame, frame)
+            if okJoin and joined == true then MCF.expJoinDone = true end
+        else
+            MCF.expJoinDone = true
+        end
+    end
 -- 酿造台格子同步的补投：事件分发帧里那一跳可能被引擎丢掉，这里逐帧重试
     if type(MCF_BrewPump) == "function" then
         MCF_Invoke(MCF_BrewPump, frame)

@@ -763,13 +763,25 @@ function MCFActors.OnKey(key, down)
 -- 未授权时也吞掉组合键，不落到背包分支。
     local altCombo = false
     if down == true and KB ~= nil and KB.altDown == true then
-        altCombo = (BindHit("bag") or key == __MCF_SCOPE.Config.keyInventory) and true or false
+-- ★ 判定要宽松：BindHit("bag") 走严格修饰键比对（按住 Alt 时永远不成立），
+--   旧代码靠 `key == Config.keyInventory` 兜底 —— 玩家一旦把背包改到别的键，
+--   Alt+E 就彻底失效。这里补一条"只看键名"的宽松判定（KB.MatchLoose）。
+        if type(KB.MatchLoose) == "function" and KB.MatchLoose("bag", key) then
+            altCombo = true
+        else
+            altCombo = (BindHit("bag") or key == __MCF_SCOPE.Config.keyInventory) and true or false
+        end
     end
     if altCombo then
+-- pid 现取现用：重进对局时 localPlayerId 要等控制接上才有值，
+-- 拿不到就先排一个 pid=0 的占位，由物理帧补全（见 05_skins 的 ApplyPendingXpGrant）。
         local pid = tonumber(__MCF_SCOPE.State.localPlayerId)
-        if pid ~= nil then
-            __MCF_SCOPE.State.pendingXpGrant = string.format("%d|100", math.floor(pid))
+        if pid == nil then
+            local controlled = __MCF_SCOPE.Actors.GetControlled()
+            pid = (controlled ~= nil) and tonumber(controlled.playerId) or nil
         end
+        __MCF_SCOPE.State.pendingXpWait = nil
+        __MCF_SCOPE.State.pendingXpGrant = string.format("%d|100", math.floor(pid or 0))
         return true
     end
 -- E 键：背包

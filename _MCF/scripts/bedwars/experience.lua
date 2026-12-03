@@ -30,6 +30,183 @@ local HOTBAR_ATLAS_H = 22
 -- 经验条源图宽：xp_track.png 是 102x5 素材重采样来的，左右各 1 源像素是端帽
 local XP_SRC_W = 102
 local ANCHOR_TL = (type(ANCHOR_TOP_LEFT) == "number") and ANCHOR_TOP_LEFT or 0
+-- ===== 经验账本（data 四张表）的键与取值口径 =====
+-- ★ 重进对局的坑（用户反馈：退出重进后经验条不恢复、经验看起来不同步）：
+--   ① data 一旦经引擎保存 / 中途加入快照往返，表的键类型不保证还是 number；
+--      玩家记录表 data.mcfPlayers.byId 早就因此统一按 tostring(id) 存
+--      （见 state/04_boot.lua 的 NormalizeAllRecords），而经验四张表还在用
+--      数字键写、数字键读 —— 键一变，本地 pid 就查不到自己的经验，
+--      经验条回落成 1 级 0 经验，看起来就是"经验没同步 / 没存进 data"。
+--   ② 经验 / 等级是"整数语义"的浮点，data 往返会掉精度（200 读成 199.99…），
+--      直接 math.floor 会把等级读少 1 级。
+-- 所以四张表统一走下面三个入口：键一律 tostring(整数)，读兼容旧数字键，
+-- 整数一律四舍五入。对外接口仍然收数字 pid，调用方不用改。
+local EXP_TABLES = { "mcfXP", "mcfTotalXP", "mcfLevel", "mcfLevelFlashFrame" }
+-- 玩家编号 -> 数据表键（统一字符串形式，nil 表示无效编号）
+local function XPKey(pid)
+    local n = tonumber(pid)
+    if n == nil then return nil end
+    return tostring(math.floor(n))
+end
+-- 读经验账本：字符串键优先，兼容旧存档 / 旧快照里的数字键
+local function XPGet(tbl, pid)
+    if type(tbl) ~= "table" then return nil end
+    local k = XPKey(pid)
+    if k == nil then return nil end
+    local v = tbl[k]
+    if v ~= nil then return v end
+    return tbl[tonumber(k)]
+end
+-- 写经验账本：只写字符串键，顺手清掉同一玩家的数字键（旧存档就地迁移）
+local function XPSet(tbl, pid, value)
+    if type(tbl) ~= "table" then return end
+    local k = XPKey(pid)
+    if k == nil then return end
+    tbl[k] = value
+    local n = tonumber(k)
+    if tbl[n] ~= nil then tbl[n] = nil end
+end
+-- 整数读：四舍五入，避免 "199.9999 -> 199" 把等级读少一级
+local function XPInt(value, default)
+    local n = tonumber(value)
+    if n == nil then return default end
+    return math.floor(n + 0.5)
+end
+E.Key, E.Get, E.Set, E.Int = XPKey, XPGet, XPSet, XPInt
+-- 键规整：把四张表里所有数字键 / "10001.0" 这类键折成 "10001"。
+-- 只在物理帧调用（会写 data），各端同一份数据 => 同一结果，不会分叉。
+function E.Normalize()
+    if type(data) ~= "table" then return 0 end
+    local moved = 0
+    for i = 1, #EXP_TABLES do
+        local t = data[EXP_TABLES[i]]
+        if type(t) == "table" then
+            local bad = nil
+            for k in pairs(t) do
+                local isNum = (type(k) == "number")
+                local isFloatText = (type(k) == "string" and k:find("^%d+%.0+$") ~= nil)
+                if isNum or isFloatText then
+                    bad = bad or {}
+                    bad[#bad + 1] = k
+                end
+            end
+            if bad ~= nil then
+-- 先收集再改：Lua 的 pairs 遍历中不允许新增键
+                for j = 1, #bad do
+                    local k = bad[j]
+                    local nk = tostring(math.floor(tonumber(k) or 0))
+                    local v = t[k]
+                    if t[nk] == nil then t[nk] = v end
+                    t[k] = nil
+                    moved = moved + 1
+                end
+            end
+        end
+    end
+    return moved
+end
+-- 从共同人物记录补水：经验账本按 pid 存，记录被重建 / 编号迁移时
+-- Credit 会把值同步挂到 rec.expXP / rec.expTotalXP / rec.expLevel 上，
+-- 这里在（重）进对局的第一帧把缺的键按记录补回来。
+function E.Hydrate()
+    if type(data) ~= "table" or type(data.mcfPlayers) ~= "table"
+        or type(data.mcfPlayers.byId) ~= "table" then return 0 end
+    local filled = 0
+    for _, rec in pairs(data.mcfPlayers.byId) do
+        if type(rec) == "table" and rec.isTestDummy ~= true then
+            local pid = tonumber(rec.id)
+            if pid ~= nil and pid > 0 then
+                if XPGet(data.mcfXP, pid) == nil and tonumber(rec.expXP) ~= nil then
+                    XPSet(data.mcfXP, pid, XPInt(rec.expXP, 0)); filled = filled + 1
+                end
+                if XPGet(data.mcfTotalXP, pid) == nil and tonumber(rec.expTotalXP) ~= nil then
+                    XPSet(data.mcfTotalXP, pid, XPInt(rec.expTotalXP, 0)); filled = filled + 1
+                end
+                if XPGet(data.mcfLevel, pid) == nil and tonumber(rec.expLevel) ~= nil then
+                    XPSet(data.mcfLevel, pid, XPInt(rec.expLevel, 1)); filled = filled + 1
+                end
+            end
+        end
+    end
+    return filled
+end
+-- （重）进对局第一帧：建表 + 规整键 + 按人物记录补水。
+-- 由 02_world_api.lua 的 Update 在每次脚本装载后调用一次（重进 = 新装载）。
+-- ★ 必须在共同快照落地之后才动：重进 / 中途加入的 data 是异步恢复的，
+--   首帧抢先建出四张空表，就会和主机送来的真实账本打架（表现为经验清零）。
+--   判据用玩家记录表 —— 那是重进快照里第一手共同数据。
+function E.OnJoinFrame(frame)
+    if type(data) ~= "table" then return false end
+    local ps = data.mcfPlayers
+    local byId = (type(ps) == "table") and ps.byId or nil
+    if type(byId) ~= "table" or next(byId) == nil then return false end
+    for i = 1, #EXP_TABLES do
+        if type(data[EXP_TABLES[i]]) ~= "table" then data[EXP_TABLES[i]] = {} end
+    end
+    local moved = E.Normalize()
+    local filled = E.Hydrate()
+    E.joinFrame = math.floor(tonumber(frame) or 0)
+    if (moved > 0 or filled > 0) and type(Log) == "function" then
+        MCF_Invoke(Log, string.format(
+            "[MCF.BedWarsExp] 经验账本恢复 frame=%s keysMoved=%d cellsFilled=%d",
+            tostring(frame), moved, filled))
+    end
+    return true
+end
+-- 账本 -> 人物记录的镜像写：每处改经验后都调一次，让 rec.expXP/expTotalXP/expLevel
+-- 始终是账本的忠实副本（自愈只认这份副本，不能让它过期）。
+function E.Mirror(pid)
+    if type(data) ~= "table" or pid == nil then return false end
+    local ps = data.mcfPlayers
+    local byId = (type(ps) == "table") and ps.byId or nil
+    if type(byId) ~= "table" then return false end
+    local key = XPKey(pid)
+    if key == nil then return false end
+    local rec = byId[key] or byId[tonumber(key)]
+    if type(rec) ~= "table" then return false end
+    rec.expXP = XPInt(XPGet(data.mcfXP, pid), 0)
+    rec.expTotalXP = XPInt(XPGet(data.mcfTotalXP, pid), 0)
+    rec.expLevel = XPInt(XPGet(data.mcfLevel, pid), 1)
+    return true
+end
+-- 进局自愈：账本里本机那一格丢了（键缺失或落到 0），而人物记录里还有值
+-- => 按记录补回来。只在 joinFrame 之后 JOIN_HEAL_FRAMES 帧内生效：
+-- 窗口外的"值变小"是玩家真实消耗（附魔扣级 / 商店），不能补。
+local JOIN_HEAL_FRAMES = 250
+function E.SelfHeal(pid, frame)
+    if type(data) ~= "table" or pid == nil then return 0 end
+    if E.joinFrame == nil then return 0 end
+    local now = math.floor(tonumber(frame) or tonumber(data.mcfFrame) or 0)
+    if now - E.joinFrame > JOIN_HEAL_FRAMES then return 0 end
+    local ps = data.mcfPlayers
+    local byId = (type(ps) == "table") and ps.byId or nil
+    if type(byId) ~= "table" then return 0 end
+    local key = XPKey(pid)
+    if key == nil then return 0 end
+    local rec = byId[key] or byId[tonumber(key)]
+    if type(rec) ~= "table" or rec.isTestDummy == true then return 0 end
+    local recXP = XPInt(rec.expXP, 0)
+    local recTotal = XPInt(rec.expTotalXP, 0)
+    local recLevel = XPInt(rec.expLevel, 0)
+    local fixed = 0
+    local function Want(tblName, recValue, default)
+        local cur = XPInt(XPGet(data[tblName], pid), default)
+        if recValue > 0 and cur <= 0 then
+            data[tblName] = data[tblName] or {}
+            XPSet(data[tblName], pid, recValue)
+            fixed = fixed + 1
+        end
+    end
+    Want("mcfXP", recXP, 0)
+    Want("mcfTotalXP", recTotal, 0)
+    Want("mcfLevel", recLevel, 0)
+    if fixed > 0 and type(Log) == "function" then
+        MCF_Invoke(Log, string.format(
+            "[MCF.BedWarsExp] 经验自愈 pid=%s xp=%d total=%d level=%d",
+            tostring(pid), recXP, recTotal, recLevel))
+    end
+    return fixed
+end
 local function Cfg()
     return (type(Grid) == "table") and Grid.ExpConfig or nil
 end
@@ -66,7 +243,18 @@ end
 function E.Update(frame)
     local cfg = Cfg()
     if type(cfg) ~= "table" or cfg.Enabled == false then return end
-    if type(data) ~= "table" or type(data.mcfTotalXP) ~= "table" then return end
+    if type(data) ~= "table" then return end
+-- ★ 自愈先跑：账本整张丢了的时候下面会直接 return，而这时恰恰最需要
+--   按人物记录把本机的经验补回来（重进快照迟到 / 账本被重建）。
+    local healAt = math.floor(tonumber(frame) or 0)
+    if E.healTick == nil or healAt - E.healTick >= 30 or healAt < E.healTick then
+        E.healTick = healAt
+        if type(E.LocalPid) == "function" then
+            local okPid, pid = pcall(E.LocalPid)
+            if okPid and pid ~= nil then E.SelfHeal(pid, healAt) end
+        end
+    end
+    if type(data.mcfTotalXP) ~= "table" then return end
     data.mcfLevel = data.mcfLevel or {}
     data.mcfLevelFlashFrame = data.mcfLevelFlashFrame or {}
     local f = math.floor(tonumber(frame) or 0)
@@ -79,9 +267,9 @@ function E.Update(frame)
     local direct = (cfg.LevelGain ~= false)
     E.seenFlash = E.seenFlash or {}
     for pid, total in pairs(data.mcfTotalXP) do
-        local have = math.floor(tonumber(data.mcfLevel[pid]) or 1)
+        local have = XPInt(XPGet(data.mcfLevel, pid), 1)
         if direct then
-            local flash = math.floor(tonumber(data.mcfLevelFlashFrame[pid]) or 0)
+            local flash = XPInt(XPGet(data.mcfLevelFlashFrame, pid), 0)
             if flash > 0 and E.seenFlash[pid] ~= flash then
                 E.seenFlash[pid] = flash
                 if type(Grid.Sound) == "table" and type(Grid.Sound.World) == "function" then
@@ -91,8 +279,8 @@ function E.Update(frame)
         else
             local want = E.LevelFor(tonumber(total) or 0)
             if want > have then
-                data.mcfLevel[pid] = want
-                data.mcfLevelFlashFrame[pid] = f
+                XPSet(data.mcfLevel, pid, want)
+                XPSet(data.mcfLevelFlashFrame, pid, f)
                 if type(Grid.Sound) == "table" and type(Grid.Sound.World) == "function" then
                     MCF_Invoke(Grid.Sound.World, "levelUp", x, y, 0)
                 end
@@ -305,6 +493,50 @@ function E.TickInventory(actor, frame)
     end
     return total
 end
+-- 本机玩家编号：经验条 / 经验查询都要用。
+-- ★ 重进对局的坑：旧实现只认 MCFActors.State.localPlayerId，那个值由人物模块
+--   的恢复分支写。恢复没跑成（记录尚未认同、人物还没重建完的那几帧）它就是 nil，
+--   经验条会一直停在 1 级 0 经验 —— data 里明明有经验，界面读不到人。
+-- 现在按"本机表现 -> 共同记录"逐级退：
+--   ① 人物模块登记的 localPlayerId / 被操控人物
+--   ② data.mcfPlayers.primaryByOwner[本机槽位]（共同身份，跨重进稳定）
+--   ③ 共同记录里 owner == 本机槽位、未退役、在线的那一条
+-- 全部只读，不写共享状态，各端只影响自己的显示。
+function E.LocalPid()
+    if type(Grid.BedWarsVillagers) == "table"
+        and type(Grid.BedWarsVillagers.LocalPid) == "function" then
+        local ok, pid = MCF_Invoke(Grid.BedWarsVillagers.LocalPid)
+        if ok and tonumber(pid) ~= nil then return math.floor(tonumber(pid)) end
+    end
+    if type(MCFActors) == "table" and type(MCFActors.GetControlled) == "function" then
+        local ok, actor = MCF_Invoke(MCFActors.GetControlled)
+        if ok and type(actor) == "table" and tonumber(actor.playerId) ~= nil then
+            return math.floor(tonumber(actor.playerId))
+        end
+    end
+    local players = (type(data) == "table") and data.mcfPlayers or nil
+    if type(players) ~= "table" or type(players.byId) ~= "table" then return nil end
+    local client = nil -- 本机成员槽位（稳定编号里 /10000 的那一段）
+    if type(MCFPlayers) == "table" and type(MCFPlayers.LocalClientIndex) == "function" then
+        local ok, value = MCF_Invoke(MCFPlayers.LocalClientIndex)
+        if ok and tonumber(value) ~= nil then client = math.floor(tonumber(value)) end
+    end
+    if client == nil then return nil end
+    local primary = type(players.primaryByOwner) == "table"
+        and tonumber(players.primaryByOwner[tostring(client)]) or nil
+    if primary ~= nil then return math.floor(primary) end
+    local fallback = nil
+    for key, rec in pairs(players.byId) do
+        if type(rec) == "table" and rec.isTestDummy ~= true and rec.retired ~= true then
+            local id = math.floor(tonumber(rec.id) or tonumber(key) or 0)
+            if id > 0 and math.floor(id / 10000) == client then
+-- 同一槽位有多条历史记录时取编号最大的（最近发放的那个身份）
+                if fallback == nil or id > fallback then fallback = id end
+            end
+        end
+    end
+    return fallback
+end
 -- 本机表现：track + fill 双精灵 + 居中等级数字
 function E.OnDraw()
     local cfg = Cfg()
@@ -333,29 +565,18 @@ function E.OnDraw()
         local okMode, value = MCF_Invoke(Grid.Mode.Current)
         if okMode and value ~= nil then mode = tostring(value) end
     end
-    local pid = nil
-    if type(Grid.BedWarsVillagers) == "table"
-        and type(Grid.BedWarsVillagers.LocalPid) == "function" then
-        pid = Grid.BedWarsVillagers.LocalPid()
-    end
-    if pid == nil and type(MCFActors) == "table"
-        and type(MCFActors.GetControlled) == "function" then
-        local actor = MCFActors.GetControlled()
-        pid = actor and actor.playerId or nil
-    end
+    local pid = E.LocalPid()
     local total, level = 0, 1
     if pid ~= nil then
-        total = math.floor(tonumber((type(data.mcfTotalXP) == "table")
-            and data.mcfTotalXP[pid] or 0) or 0)
-        level = math.floor(tonumber((type(data.mcfLevel) == "table")
-            and data.mcfLevel[pid] or 1) or 1)
+        total = XPInt(XPGet(data.mcfTotalXP, pid), 0)
+        level = XPInt(XPGet(data.mcfLevel, pid), 1)
+        if level < 1 then level = 1 end
     end
     -- 生存 / 饥饿覆盖：等级 = MC 公式从 mcfXP 推导（床战保持原口径）
     local survPool = nil
     if mode ~= nil and mode ~= "bedwars" and pid ~= nil
         and type(Grid.ExpLevelFromTotal) == "function" then
-        survPool = math.floor(tonumber((type(data.mcfXP) == "table")
-            and data.mcfXP[pid] or 0) or 0)
+        survPool = XPInt(XPGet(data.mcfXP, pid), 0)
         level = Grid.ExpLevelFromTotal(survPool)
     end
     local frac = 1
@@ -523,13 +744,14 @@ function MCF_XP_Spend(params)
     if type(data.mcfXP) ~= "table" then return false end
     data.mcfXPSpendTokens = data.mcfXPSpendTokens or {}
     if data.mcfXPSpendTokens[token] == true then return false end
-    local pool = math.floor(tonumber(data.mcfXP[pid]) or 0)
-    local level = Grid.ExpLevelFromTotal(pool)
+    local pool = XPInt(XPGet(data.mcfXP, pid), 0)
+    local level = XPInt(Grid.ExpLevelFromTotal(pool), 1)
     if level < levels then return false end
     local cost = Grid.ExpTotalForLevel(level) - Grid.ExpTotalForLevel(level - levels)
     if cost <= 0 or pool < cost then return false end
     data.mcfXPSpendTokens[token] = true
-    data.mcfXP[pid] = pool - cost
+    XPSet(data.mcfXP, pid, pool - cost)
+    E.Mirror(pid)  -- 记录副本同步扣减，否则进局自愈会把这次消耗补回去
     return true
 end
 -- 直接加等级（调试 / 快进用）：payload "pid|levels"。
@@ -544,11 +766,12 @@ function MCF_XP_GrantLevels(params)
         or type(Grid.ExpLevelFromTotal) ~= "function"
         or type(Grid.ExpTotalForLevel) ~= "function" then return false end
     if type(data.mcfXP) ~= "table" then data.mcfXP = {} end
-    local pool = math.floor(tonumber(data.mcfXP[pid]) or 0)
-    local level = Grid.ExpLevelFromTotal(pool)
+    local pool = XPInt(XPGet(data.mcfXP, pid), 0)
+    local level = XPInt(Grid.ExpLevelFromTotal(pool), 1)
 -- 目标总点用"新等级的下界"，进度条从 0 开始，看得见涨了整级
     local target = math.floor(tonumber(levels) or 0) + level
-    data.mcfXP[pid] = Grid.ExpTotalForLevel(target)
+    XPSet(data.mcfXP, pid, Grid.ExpTotalForLevel(target))
+    E.Mirror(pid)  -- 记录副本同步，重进时按它补账本
     if type(MCFLog) == "table" and type(MCFLog.Write) == "function" then
         pcall(MCFLog.Write, "MCF.XP grant pid=" .. tostring(pid)
             .. " +" .. tostring(levels) .. "lv -> " .. tostring(target), "", true)
@@ -562,8 +785,8 @@ function mcf_xp_snapshot(params)
         or type(Grid.ExpLevelFromTotal) ~= "function"
         or type(Grid.ExpTotalForLevel) ~= "function"
         or type(data.mcfXP) ~= "table" then return "0|0|0" end
-    local pool = math.floor(tonumber(data.mcfXP[pid]) or 0)
-    local level = Grid.ExpLevelFromTotal(pool)
+    local pool = XPInt(XPGet(data.mcfXP, pid), 0)
+    local level = XPInt(Grid.ExpLevelFromTotal(pool), 1)
     local lo = Grid.ExpTotalForLevel(level)
     local hi = Grid.ExpTotalForLevel(level + 1)
     local frac = (hi > lo) and math.max(0, math.min(1, (pool - lo) / (hi - lo))) or 1

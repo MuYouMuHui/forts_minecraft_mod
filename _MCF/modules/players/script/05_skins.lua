@@ -129,17 +129,43 @@ end
 function __MCF_SCOPE.Actors.ApplyPendingXpGrant()
     local req = __MCF_SCOPE.State.pendingXpGrant
     if req == nil then return end
-    __MCF_SCOPE.State.pendingXpGrant = nil
--- 输入回调不能跨脚本，权限改到物理帧校验：仅调试模组 / 沙盒放行。
+-- 输入回调不能跨脚本，权限在物理帧校验：见 config/grid.lua 的 DebugKeys
+-- （"auto" = Skirmish/Sandbox 或装了 #Debug 解锁模组的多人局；"always" / "never"）。
     local allowed = false
     if type(McfDebugKeysAllowed) == "function" then
         local okD, value = MCF_Invoke(McfDebugKeysAllowed)
         allowed = (okD and value == true)
     end
     if not allowed then
-        __MCF_SCOPE.Emit("alt+e blocked")
+        __MCF_SCOPE.State.pendingXpGrant = nil
+        __MCF_SCOPE.State.pendingXpWait = nil
+        __MCF_SCOPE.Emit("alt+e blocked: debug keys not allowed (config/grid.lua DebugKeys)")
         return
     end
+-- ★ 重进对局的坑：载荷里的 pid 段是 0 表示按键那一刻还没认出本机人物
+--   （重进后控制要等人物恢复 / SetControlled 接上才有 localPlayerId）。
+--   旧实现直接丢掉请求 = "重进后 Alt+E 不生效"。现在每帧重试，
+--   控制一接上就补发，最多等 250 帧（25 帧/秒 => 10 秒）。
+    local pidS, lvS = tostring(req):match("^(%d+)|(%d+)$")
+    local pid = tonumber(pidS) or 0
+    if pid <= 0 then
+        local controlled = __MCF_SCOPE.Actors.GetControlled()
+        local resolved = (controlled and tonumber(controlled.playerId))
+            or tonumber(__MCF_SCOPE.State.localPlayerId)
+        if resolved == nil or resolved <= 0 then
+            local wait = (tonumber(__MCF_SCOPE.State.pendingXpWait) or 0) + 1
+            __MCF_SCOPE.State.pendingXpWait = wait
+            if wait < 250 then return end
+            __MCF_SCOPE.State.pendingXpGrant = nil
+            __MCF_SCOPE.State.pendingXpWait = nil
+            __MCF_SCOPE.Emit("alt+e dropped: no local player")
+            return
+        end
+        pid = math.floor(resolved)
+        req = string.format("%d|%s", pid, lvS or "100")
+    end
+    __MCF_SCOPE.State.pendingXpGrant = nil
+    __MCF_SCOPE.State.pendingXpWait = nil
     if type(MCF_CallScript) ~= "function" or type(MCF_Target) ~= "function" then return end
     local ok, ret = MCF_Invoke(MCF_CallScript, MCF_Target("_mcf"), __MCF_SCOPE.TeamAny(),
         "MCF_XP_GrantLevels", { req }, nil)

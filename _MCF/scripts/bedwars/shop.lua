@@ -264,6 +264,11 @@ function S.LocalLevel(pid)
     if pid == nil or type(data) ~= "table" or type(data.mcfLevel) ~= "table" then
         return 1
     end
+-- 读口径与经验条一致：字符串键 + 整数四舍五入（见 experience.lua 的 E.Get/E.Int）
+    local exp = (type(Grid) == "table") and Grid.BedWarsExp or nil
+    if type(exp) == "table" and type(exp.Get) == "function" and type(exp.Int) == "function" then
+        return math.max(0, exp.Int(exp.Get(data.mcfLevel, pid), 1))
+    end
     return math.max(0, math.floor(tonumber(data.mcfLevel[pid]) or 1))
 end
 -- 本机库存快照（C-BW-BUY-STOCK@1）：data.mcfBWShopStock[islandKey][skuId] = 已购数量。

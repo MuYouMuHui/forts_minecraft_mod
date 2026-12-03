@@ -263,22 +263,34 @@ local function BuildAll(m)
     -- 文本（z = base + 3）。标题条两行：第一行标题 / 页名 / 页码，第二行状态；
     -- 底部信息条两行：余额 + 操作提示。
     local textZ = base + 3
-    local statusY = math.min(18, m.padY + m.titleH - 22)
+-- 行基线由 PanelM 按当前字号算（俄文行高比中文高，写死 18 会顶到标题行）
+    local titleY = tonumber(m.titleLineY) or 4
+    local statusY = tonumber(m.statusLineY) or 18
     if statusY < 2 then statusY = 2 end
     local footerY = m.height - m.padY - m.footerH
+    local walletY = footerY + (tonumber(m.footerRow1Y) or 4)
+    local hintY = footerY + (tonumber(m.footerRow2Y) or 16)
     if AddTextIn(root, S.TITLE,
-        S.Lang("mcf_shop_title", "村民商店", "Villager Shop"),
-        m.padX, 4, textZ, m.titleStyle) ~= true then
+        (function()
+-- 标题按像素宽裁剪：标题左缘到页名控件左缘之间才是标题可用的宽度。
+-- 俄文标题（"Лавка жителя"）比中/英长，固定 88px 间隔会顶到页名。
+            local text = S.Lang("mcf_shop_title", "村民商店", "Villager Shop")
+            if type(S.FitText) == "function" then
+                text = S.FitText(text, m.titleStyle, math.max(24, PAGENAME_X - 4), false)
+            end
+            return text
+        end)(),
+        m.padX, titleY, textZ, m.titleStyle) ~= true then
         return false
     end
     S.SetColourIn(root, S.TITLE, TEXT_COLOUR)
     if AddTextIn(root, S.PAGENAME, "",
-        m.padX + PAGENAME_X, 4, textZ, m.textStyle) ~= true then
+        m.padX + PAGENAME_X, titleY, textZ, m.textStyle) ~= true then
         return false
     end
     S.SetColourIn(root, S.PAGENAME, DIM_COLOUR)
     if AddTextIn(root, S.PAGE, "",
-        m.width - m.padX - PAGE_RIGHT, 4, textZ, m.textStyle) ~= true then
+        m.width - m.padX - PAGE_RIGHT, titleY, textZ, m.textStyle) ~= true then
         return false
     end
     S.SetColourIn(root, S.PAGE, DIM_COLOUR)
@@ -286,13 +298,13 @@ local function BuildAll(m)
         return false
     end
     S.SetColourIn(root, S.STATUS, RED_COLOUR)
-    if AddTextIn(root, S.WALLET, "", m.padX, footerY, textZ, m.textStyle) ~= true then
+    if AddTextIn(root, S.WALLET, "", m.padX, walletY, textZ, m.textStyle) ~= true then
         return false
     end
     S.SetColourIn(root, S.WALLET, TEXT_COLOUR)
     if AddTextIn(root, S.HINT,
         S.Lang("mcf_shop_close_hint", "右键空白处关闭", "Right-click background to close"),
-        m.padX, footerY + 12, textZ, m.textStyle) ~= true then
+        m.padX, hintY, textZ, m.textStyle) ~= true then
         return false
     end
     S.SetColourIn(root, S.HINT, DIM_COLOUR)
@@ -482,10 +494,18 @@ function S.Refresh()
         end
         S.SetTextIf(S.PAGENAME, S.pageNameFit or pageName)
         S.SetTextIf(S.PAGE, string.format("%d/%d", page, count))
-        S.SetTextIf(S.WALLET, string.format(
-            S.Lang("mcf_shop_wallet", "等级 Lv %d", "Lv %d"), level))
-        S.SetTextIf(S.HINT, S.Lang("mcf_shop_close_hint",
-            "右键空白处关闭", "Right-click background to close"))
+-- 余额 / 提示也按像素宽裁剪：俄文两句都比中/英长，底部条只有 panel 宽
+        local lineMaxPx = math.max(24, m.width - m.padX * 2)
+        local walletText = string.format(
+            S.Lang("mcf_shop_wallet", "等级 Lv %d", "Lv %d"), level)
+        local hintText = S.Lang("mcf_shop_close_hint",
+            "右键空白处关闭", "Right-click background to close")
+        if type(S.FitText) == "function" then
+            walletText = S.FitText(walletText, m.textStyle, lineMaxPx, false)
+            hintText = S.FitText(hintText, m.textStyle, lineMaxPx, false)
+        end
+        S.SetTextIf(S.WALLET, walletText)
+        S.SetTextIf(S.HINT, hintText)
         -- 状态行：优先显示最近一次购买 / 拒绝提示，没有就显示空页提示（R5.3）
         local status = S.status
         local colour = S.statusColour

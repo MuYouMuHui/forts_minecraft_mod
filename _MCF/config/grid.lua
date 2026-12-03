@@ -162,6 +162,14 @@ Grid.config.ToggleNearbyKey = "j"
 --   （control_framework 的"切换到后一个操控对象"）撞车，用户要求改到 Ctrl+F。
 --   旧存档里如果恰好存的是 alt+d / ctrl+d，keybinds 载入时会把那条清掉用新默认。
 Grid.config.ToggleHudKey = "ctrl+f"
+-- 调试快捷键（Alt+E 加经验 / Ctrl+W 胜利检查 / Alt+O 旁观面板 等）的放行口径。
+--   "auto"   = 按引擎玩法模式判定（默认，保持现状）：
+--              Skirmish / Sandbox 放行；Multiplayer 需要加载 #Debug 解锁模组
+--              （工坊 3776674378）才放行；其余模式一律不放行。
+--   "always" = 一律放行（自己调试用：没装 #Debug 也可以按 Alt+E）。
+--   "never"  = 一律不放行（发布前收紧用）。
+-- 判定实现在 script/02_world_api.lua 的 McfDebugKeysAllowed()。
+Grid.config.DebugKeys = "auto"
 -- 显示 / 隐藏地形轮廓线 / toggle terrain outline
 Grid.config.ToggleTerrainDrawKey = "o"
 -- 读数面板

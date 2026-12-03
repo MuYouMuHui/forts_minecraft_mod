@@ -207,10 +207,20 @@ function LoadUI.TitleText()
         lang = MCF_Language.current
     end
     local zh = (lang == "Chinese")
+-- ★ 用户反馈：投票界面标题没有俄文（旧实现只分"中文 / 其它"，
+--   俄文被当成英文显示）。改成走语言表三语取词，取不到再退回内置中文 / 英文。
+    local function T(key, zhText, enText)
+        if MCF_Language ~= nil and type(MCF_Language.GetOr) == "function" then
+            local ok, text = MCF_Invoke(MCF_Language.GetOr, key, nil)
+            if ok and type(text) == "string" and text ~= "" then return text end
+        end
+        return zh and zhText or enText
+    end
     local Vote = _G.Vote
     if Vote ~= nil and type(Vote.IsActive) == "function" and Vote.IsActive() then
-        return zh and "我的世界模组 - 正在进行玩法模式投票"
-            or "Minecraft Mod - mode vote in progress"
+        return T("load_title_vote_mode",
+            "我的世界模组 - 正在进行玩法模式投票",
+            "Minecraft Mod - mode vote in progress")
     end
     local DV = Grid ~= nil and Grid.DetailVote or nil
     if DV ~= nil and type(DV.IsActive) == "function" and DV.IsActive() then
@@ -222,18 +232,19 @@ function LoadUI.TitleText()
                 if ok and type(text) == "string" then name = text end
             end
         end
-        if zh then
-            if name ~= nil and name ~= "" then
-                return "我的世界模组 - 正在进行" .. name .. "模式投票"
-            end
-            return "我的世界模组 - 正在进行细节投票"
-        end
         if name ~= nil and name ~= "" then
-            return "Minecraft Mod - " .. name .. " mode vote"
+            local fmt = T("load_title_vote_detail", "我的世界模组 - 正在进行%s模式投票",
+                "Minecraft Mod - %s mode vote")
+            local okFmt, line = pcall(string.format, fmt, name)
+            if okFmt and type(line) == "string" then return line end
+            return fmt
         end
-        return "Minecraft Mod - detail vote in progress"
+        return T("load_title_vote_detail_generic",
+            "我的世界模组 - 正在进行细节投票",
+            "Minecraft Mod - detail vote in progress")
     end
-    return zh and "我的世界模组 - 正在生成方块" or "Minecraft Mod - generating blocks"
+    return T("load_title_generating", "我的世界模组 - 正在生成方块",
+        "Minecraft Mod - generating blocks")
 end
 -- 安全格式化：格式串里 %d 和参数对不上时退回纯文本，不崩
 function __MCF_SCOPE.Format(fmt, ...)

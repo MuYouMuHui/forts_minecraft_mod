@@ -503,7 +503,12 @@ end
 --   的写操作要么落空、要么在下一次 Update 被引擎恢复覆盖 —— 而"是不是新局"
 --   又只能看 data 里的标记。两件事必须同时成立，只能在 Update 里做。
 function Grid.Api.ApplyBattleInit(frame)
+    Grid.Api.battleDeferred = nil
     local fresh = Grid.Api.EnsureBattle(frame) == true
+-- ★ 共同快照还没到（重进 / 中途加入的异步恢复）：本帧既不判新局也不初始化，
+--   更不能消耗 battleInitPending —— 留着下一帧重新判定，否则"等数据"这一等
+--   就再也没机会跑初始化了。
+    if Grid.Api.battleDeferred == true then return false end
 -- 读一次就落定：本帧之内所有步骤看到的是同一个结论
     if Grid.Api.battleFresh ~= nil then fresh = (Grid.Api.battleFresh == true) end
     local replay = (Grid.Api.battleInitReplay == true)

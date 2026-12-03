@@ -164,6 +164,41 @@ function mcf_bw_close_request(pid)
     if text == "0" then return false end
     return MCF_BW_Send("MCF_BW_CloseShop", text)
 end
+-- ===== 经验账本（data.mcfXP / mcfTotalXP / mcfLevel / mcfLevelFlashFrame）=====
+-- 口径只有一份：scripts/bedwars/experience.lua 的 E.Get / E.Set / E.Int。
+-- 那边统一用字符串键（data 反复保存 / 中途加入往返后键类型不保证是 number，
+-- 重进对局查不到自己的经验就是这个问题），并且整数按四舍五入读回。
+-- 本文件比它晚装载（bootstrap 143 / 176），这里做成"按需取"，装载顺序无关。
+local function Exp()
+    local e = (type(Grid) == "table") and Grid.BedWarsExp or nil
+    if type(e) == "table" and type(e.Get) == "function" then return e end
+    return nil
+end
+local function XPGet(tbl, pid) -- 读经验账本（兼容旧数字键）
+    local e = Exp()
+    if e ~= nil then return e.Get(tbl, pid) end
+    if type(tbl) ~= "table" then return nil end
+    local k = tostring(math.floor(tonumber(pid) or 0))
+    local v = tbl[k]
+    if v ~= nil then return v end
+    return tbl[tonumber(k)]
+end
+local function XPSet(tbl, pid, value) -- 写经验账本（只写字符串键）
+    local e = Exp()
+    if e ~= nil then return e.Set(tbl, pid, value) end
+    if type(tbl) ~= "table" then return end
+    local k = tostring(math.floor(tonumber(pid) or 0))
+    tbl[k] = value
+    local n = tonumber(k)
+    if tbl[n] ~= nil then tbl[n] = nil end
+end
+local function XPInt(value, default) -- 整数读（浮点往返后四舍五入，别把等级读少一级）
+    local e = Exp()
+    if e ~= nil then return e.Int(value, default) end
+    local n = tonumber(value)
+    if n == nil then return default end
+    return math.floor(n + 0.5)
+end
 local function EnsureTables()
     data = data or {}
     if type(data.mcfXP) ~= "table" then data.mcfXP = {} end
@@ -306,7 +341,7 @@ local function BuyApply(rec, island, skuId, session)
     if not sku or sku.invalid == true or type(sku.grant) ~= "table" then return false end
     if sku.team and (not tonumber(rec.teamId) or ((tonumber(rec.teamId) - 1) % 2 + 1) ~= sku.team) then return false end
     local price, qty = MCFNet.Int(sku.price, 1, 65535), MCFNet.Int(sku.grant.count or 1, 1, 65535) -- 价格与货量
-    local level = math.max(0, math.floor(tonumber(d.mcfLevel[pid]) or 1)) -- 共同钱包余额
+    local level = math.max(0, XPInt(XPGet(d.mcfLevel, pid), 1)) -- 共同钱包余额
     if not price or not qty or level < price then return false end
     local islandKey = tostring(island) -- 每座岛独立限购
     local stockLimit = MCFNet.Int(sku.stock, 1, 65535) -- 空值表示不限购
@@ -337,14 +372,14 @@ local function BuyApply(rec, island, skuId, session)
         rec.slots = slots
         MCFNet.Aggregate(rec)
     end
-    d.mcfLevel[pid] = level - price
+    XPSet(d.mcfLevel, pid, level - price)
     if stockLimit then
         if not bucket then bucket = {}; d.mcfBWShopStock[islandKey] = bucket end
         bucket[skuId] = purchased + 1
     end
     MCFNet.BumpInventory(rec)
     BuyLogLimited("ok:" .. pid .. ":" .. skuId, string.format("ok pid=%d sku=%s price=%d level=%d->%d",
-        pid, skuId, price, level, d.mcfLevel[pid]))
+        pid, skuId, price, level, XPInt(XPGet(d.mcfLevel, pid), 0)))
     return true
 end
 -- 界面提示只跟随共同结算结果。
@@ -390,7 +425,7 @@ local function MCF_MendingRepair(pid, amount)
     local rec = MCFNet.Canonical(pid)
     if type(rec) ~= "table" then return end
     local d = EnsureTables()
-    local pool = math.floor(tonumber(d.mcfXP and d.mcfXP[pid]) or 0)
+    local pool = XPInt(XPGet(d.mcfXP, pid), 0)
     if pool <= 0 then return end
     local remaining = pool
     local changed = false
@@ -444,7 +479,7 @@ local function MCF_MendingRepair(pid, amount)
             end
         end
     end
-    if remaining ~= pool then d.mcfXP[pid] = remaining end
+    if remaining ~= pool then XPSet(d.mcfXP, pid, remaining) end
     if changed then MCFNet.BumpInventory(rec) end
 end
 -- 同一共同动作直接入账；旧事件格式由上面的接收器适配。
@@ -476,8 +511,8 @@ function Grid.BedWarsExp.Credit(pid, amount, level, x, y, token)
             MCF_Invoke(LogToFile, "[MCF.BedWars] exp token retired=" .. drop)
         end
     end
-    d.mcfXP[pid] = math.floor(tonumber(d.mcfXP[pid]) or 0) + math.floor(amount)
-    d.mcfTotalXP[pid] = math.floor(tonumber(d.mcfTotalXP[pid]) or 0) + math.floor(amount)
+    XPSet(d.mcfXP, pid, XPInt(XPGet(d.mcfXP, pid), 0) + math.floor(amount))
+    XPSet(d.mcfTotalXP, pid, XPInt(XPGet(d.mcfTotalXP, pid), 0) + math.floor(amount))
 -- 经验修补：用刚入账的经验修一次带 mending 的装备。
     MCF_MendingRepair(pid, math.floor(amount))
     -- 等级直加：铁 +1 / 金 +10 / 钻石 +100 / 绿宝石 +200。
@@ -486,11 +521,22 @@ function Grid.BedWarsExp.Credit(pid, amount, level, x, y, token)
     local directGain = (type(cfg) == "table" and cfg.LevelGain ~= false)
     local gain = math.floor(level or amount)
     if directGain and gain > 0 then
-        local have = math.max(0, math.floor(tonumber(d.mcfLevel[pid]) or 1))
-        d.mcfLevel[pid] = have + gain
+        local have = math.max(0, XPInt(XPGet(d.mcfLevel, pid), 1))
+        XPSet(d.mcfLevel, pid, have + gain)
         -- 升级闪一下：E.Update 见到帧号变化就播升级音效（各端各播一次，不写本机状态）
         local f = math.floor(tonumber(d.mcfFrame) or 0)
-        if f > 0 then d.mcfLevelFlashFrame[pid] = f end
+        if f > 0 then XPSet(d.mcfLevelFlashFrame, pid, f) end
+    end
+-- ★ 冗余镜像：把经验同时挂到共同人物记录上（rec.expXP / expTotalXP / expLevel）。
+--   data 的四张经验表按 pid 存，人物记录被重建、编号迁移或缺键时，
+--   进对局的 E.OnJoinFrame -> E.Hydrate 会用这份镜像把表补回来，
+--   "退出重进后经验条掉回 1 级" 因此不会再发生。
+    local rec = (type(MCFNet) == "table" and type(MCFNet.Canonical) == "function")
+        and MCFNet.Canonical(pid) or nil
+    if type(rec) == "table" then
+        rec.expXP = XPInt(XPGet(d.mcfXP, pid), 0)
+        rec.expTotalXP = XPInt(XPGet(d.mcfTotalXP, pid), 0)
+        rec.expLevel = XPInt(XPGet(d.mcfLevel, pid), 1)
     end
     -- 与羊毛 place / break 同一条音效通路：Grid.Sound.World -> S.PlayAt
     if type(Grid.Sound) == "table" and type(Grid.Sound.World) == "function" then
@@ -543,7 +589,7 @@ local function settleEnchantment(spec) -- 先验证余额和出货位置，再�
         data.mcfEnchantDelivered = applied
     end
     if receipts[pid] == token or applied[token] == true then return true end
-    local pool = data.mcfXP and data.mcfXP[pid] or 0
+    local pool = XPInt(XPGet(data.mcfXP, pid), 0)
     if cost > 0 and Grid.ExpLevelFromTotal(pool) < cost then return false end
     local function pay() -- 扣费仍使用原经验等级公式和幂等入口
         if cost == 0 then return true end
@@ -562,7 +608,7 @@ local function settleEnchantment(spec) -- 先验证余额和出货位置，再�
             if not MCFItems.CanSpawn(stack.item, x, y, key, data.mcfItems) or not pay() then return false end
             if not mcf_items_spawn_shared(stack.item, stack.count, x, y, key, 0, 0, 0, 0.94, spec.dim or 0,
                 stack.dur, stack.ench) then
-                if cost > 0 then data.mcfXP[pid] = pool; data.mcfXPSpendTokens[token] = nil end
+                if cost > 0 then XPSet(data.mcfXP, pid, pool); data.mcfXPSpendTokens[token] = nil end
                 return false
             end
         end

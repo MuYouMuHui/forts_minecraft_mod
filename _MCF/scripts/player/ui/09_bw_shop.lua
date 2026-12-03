@@ -278,6 +278,33 @@ function S.PanelM()
     m.padY = math.max(0, math.floor(m.padY))
     m.titleH = math.max(0, math.floor(m.titleH))
     m.footerH = math.max(0, math.floor(m.footerH))
+    -- ★ 俄文界面适配（用户反馈：俄文村民商店有些文本重叠）：
+    -- 标题条要放"标题 / 页名 / 页码"一行 + "状态"一行，底部条要放"余额"一行 +
+    -- "操作提示"一行。俄文行高比中文高，配置里写死的 34 / 30 会让状态行顶到
+    -- 标题行的下缘、提示行压到面板底边。这里按当前字号反推最小高度，
+    -- 只往上抬、不往下压（配置写大仍按配置走），三语都不会再叠。
+    local titlePx = 12
+    local textPx = 12
+    if type(__MCF_SCOPE.StylePx) == "function" then
+        local okT, sizeT = MCF_Invoke(__MCF_SCOPE.StylePx, m.titleStyle)
+        if okT and tonumber(sizeT) then titlePx = tonumber(sizeT) end
+        local okX, sizeX = MCF_Invoke(__MCF_SCOPE.StylePx, m.textStyle)
+        if okX and tonumber(sizeX) then textPx = tonumber(sizeX) end
+    end
+    if titlePx < 8 then titlePx = 12 end
+    if textPx < 8 then textPx = 12 end
+-- 上行 4px 顶距 + 标题字高 + 2px 间距 + 状态字高 + 4px 下距
+    local minTitleH = 4 + titlePx + 2 + textPx + 4
+    if m.titleH < minTitleH then m.titleH = minTitleH end
+-- 余额行 + 提示行 + 上下各 4px
+    local minFooterH = 4 + textPx + 2 + textPx + 4
+    if m.footerH < minFooterH then m.footerH = minFooterH end
+-- 两行文本的基线（面板内局部坐标）：第一行 4，第二行紧跟标题字高 + 2
+    m.titleLineY = 4
+    m.statusLineY = 4 + titlePx + 2
+-- 底部条两行的行内偏移（相对"底部条顶边"）：余额 4，提示再下移一行
+    m.footerRow1Y = 4
+    m.footerRow2Y = 4 + textPx + 2
     m.zBase = math.floor(m.zBase)
     m.width = m.padX * 2 + m.cols * m.cell
     m.height = m.padY * 2 + m.titleH + m.rows * m.cell + m.footerH
@@ -458,8 +485,14 @@ end
 function S.LocalLevel()
     local level = 1
     if type(data) == "table" and type(data.mcfLevel) == "table" and S.pid ~= nil then
-        local raw = tonumber(data.mcfLevel[S.pid])
-        if raw ~= nil then level = raw end
+-- 读口径与经验条一致：字符串键 + 整数四舍五入（experience.lua 的 E.Get/E.Int）
+        local exp = (type(Grid) == "table") and Grid.BedWarsExp or nil
+        if type(exp) == "table" and type(exp.Get) == "function" and type(exp.Int) == "function" then
+            level = exp.Int(exp.Get(data.mcfLevel, S.pid), 1)
+        else
+            local raw = tonumber(data.mcfLevel[S.pid]) or tonumber(data.mcfLevel[tostring(S.pid)])
+            if raw ~= nil then level = raw end
+        end
     end
     if level < 0 then level = 0 end
     return math.floor(level)

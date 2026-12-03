@@ -28,6 +28,33 @@
 Grid = Grid or {}
 Grid.BedWarsDeathExp = Grid.BedWarsDeathExp or {}
 local DE = Grid.BedWarsDeathExp
+-- 经验账本访问口径统一走 experience.lua（字符串键 + 整数四舍五入），
+-- 这里按需取，避免装载顺序耦合。
+local function XPGet(tbl, pid)
+    local e = (type(Grid) == "table") and Grid.BedWarsExp or nil
+    if type(e) == "table" and type(e.Get) == "function" then return e.Get(tbl, pid) end
+    if type(tbl) ~= "table" then return nil end
+    local k = tostring(math.floor(tonumber(pid) or 0))
+    local v = tbl[k]
+    if v ~= nil then return v end
+    return tbl[tonumber(k)]
+end
+local function XPSet(tbl, pid, value)
+    local e = (type(Grid) == "table") and Grid.BedWarsExp or nil
+    if type(e) == "table" and type(e.Set) == "function" then return e.Set(tbl, pid, value) end
+    if type(tbl) ~= "table" then return end
+    local k = tostring(math.floor(tonumber(pid) or 0))
+    tbl[k] = value
+    local n = tonumber(k)
+    if tbl[n] ~= nil then tbl[n] = nil end
+end
+local function XPInt(value, default)
+    local e = (type(Grid) == "table") and Grid.BedWarsExp or nil
+    if type(e) == "table" and type(e.Int) == "function" then return e.Int(value, default) end
+    local n = tonumber(value)
+    if n == nil then return default end
+    return math.floor(n + 0.5)
+end
 local MODES = { keep = true, half = true, all = true }
 local DEFAULT_MODE = "keep"     -- 没人投票 / 该组被跳过时的默认档位
 DE.HoldFrames = 250            -- 击中句柄存活帧数（25 帧/秒 ⇒ 10 秒）
@@ -115,7 +142,7 @@ function DE.OnDeath(rec, frame)
     local killer = DE.KillerOf(pid, f)
     local lv = 0
     if type(data.mcfLevel) == "table" then
-        lv = math.max(0, math.floor(tonumber(data.mcfLevel[pid]) or 0))
+        lv = math.max(0, XPInt(XPGet(data.mcfLevel, pid), 0))
     end
     local loss = 0
     if mode == "all" then
@@ -126,11 +153,11 @@ function DE.OnDeath(rec, frame)
     if loss < 0 then loss = 0 end
     if loss > 0 then
         if type(data.mcfLevel) ~= "table" then data.mcfLevel = {} end
-        data.mcfLevel[pid] = lv - loss
+        XPSet(data.mcfLevel, pid, lv - loss)
     end
     if loss > 0 and killer ~= nil then
         if type(data.mcfLevel) ~= "table" then data.mcfLevel = {} end
-        data.mcfLevel[killer] = math.max(0, math.floor(tonumber(data.mcfLevel[killer]) or 0)) + loss
+        XPSet(data.mcfLevel, killer, math.max(0, XPInt(XPGet(data.mcfLevel, killer), 0)) + loss)
         DE.NotifyKill(killer, loss)
         LogBoth(string.format("death exp transfer pid=%d killer=%d loss=%d lv=%d->%d mode=%s",
                 pid, killer, loss, lv, lv - loss, tostring(mode)),
