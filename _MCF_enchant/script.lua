@@ -38,15 +38,22 @@ local function PublishGlintRoot()
     end
     local target = MCF_Target("_mcf")
     if type(target) ~= "string" or target == "" then return false end
--- 报给核心的必须是引擎可寻址的模组路径：工坊编号形态用 "mods/<数字>"，
--- 本地开发用脚本自己的根（与 MCF_Target 解析出的形态一致）。
+-- 装载早期 _MCF 可能还没探通，MCF_Target 会先给本地兜底路径；工坊编号形态下
+-- 只认引擎探通（ping/static）的核心实例，等帧 1/5/20... 重探后再报。
+    if SID.IsWorkshopId == true then
+        local how = type(MCF_TargetHow) == "function" and MCF_TargetHow("_mcf") or nil
+        if how ~= "ping" and how ~= "static" then return false end
+    end
+-- 报给核心的是**特效文件系统根**（不是 CallScript 的 mods/<id> 脚本名）：
+-- 工坊编号形态下 SID.ModPath 就是 ../../../workshop/content/410900/<id>，
+-- 与 _MCF 自己生成护甲特效的根路径同一口径，SpawnEffectEx 才能找到文件。
     local root = SID.ModPath
-    if SID.IsWorkshopId == true then root = "mods/" .. tostring(SID.Folder) end
     if type(root) ~= "string" or root == "" then return false end
     local ok, res = MCF_Invoke(MCF_CallScript, target, -1,
         "mcf_glint_set_root", { root }, false)
     return ok and res == true
 end
+local glintRootReady = false
 PublishGlintRoot()
 -- 装配结果自检（缺件只记一行，不在运行期反复报错）
 if type(MCFE) ~= "table" or type(MCFE.Bridge) ~= "table" then
@@ -104,14 +111,18 @@ function mcf_ping()
 end
 -- ===== 生命周期 =====
 function Load(gameStart)
-    Diag("load: " .. tostring(SID.Folder) .. " target="
-        .. tostring(MCF_Target("_mcf")) .. "(" .. tostring(MCF_TargetHow("_mcf")) .. ")")
+    Diag("load: " .. tostring(SID.Folder) .. " root=" .. tostring(SID.ModPath)
+        .. " target=" .. tostring(MCF_Target("_mcf")) .. "(" .. tostring(MCF_TargetHow("_mcf")) .. ")")
     -- 装载期目标可能还没探通：每个新局再报一次，保证遮罩特效根始终是真实路径
     PublishGlintRoot()
 end
 function Update(frame)
     if type(frame) == "number" then
         MCF_TargetRewarm(frame)
+        if glintRootReady ~= true and (frame == 1 or frame == 5 or frame == 20
+            or frame == 60 or frame == 150 or frame == 400) then
+            glintRootReady = PublishGlintRoot()
+        end
         MCFE.Bridge.SetFrame(frame)
     end
     if type(data) ~= "table" then return end

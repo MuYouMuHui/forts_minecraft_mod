@@ -5,8 +5,7 @@ RequiresMoonshot = false
 RequiresHighSeas = false
 SupportsFirebird = false
 Include = {
-    -- "3825348397", -- world
-    -- "3844102724", -- nether
+    "3825348397", -- world
     "3842862034", -- setting
     "3806137280", -- dui
 }

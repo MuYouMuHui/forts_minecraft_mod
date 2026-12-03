@@ -86,12 +86,12 @@ end
 -- ★ 不缓存"本地目录"形态：工坊订阅版第一次解析时目标可能还没激活，一旦把
 --   "mods/_MCF_enchant" 锁进局部变量，纯净工坊安装（没有这个本地文件夹）
 --   整局都 spawn 不出叠层特效 —— 玩家实体上永远看不到附魔遮罩。
-local glintRoot = nil
 function __MCF_SCOPE.GlintRoot()
+-- 附魔模组自报的根路径是实际文件系统目录（工坊是 ../../../workshop/...），
+-- 优先用它，路径最直接。
     if type(mcf_glint_root) == "function" then
         local ok, root = pcall(mcf_glint_root)
         if ok and type(root) == "string" and root ~= "" then
-            glintRoot = root
             return root
         end
     end
@@ -100,14 +100,24 @@ function __MCF_SCOPE.GlintRoot()
     local root = nil
     if type(script) == "string" and script ~= "" then
         root = string.gsub(script, "/script%.lua$", "")
+        local id = string.match(script, "mods/(%d+)/script%.lua$")
+            or string.match(script, "^(%d+)/script%.lua$")
+        if id ~= nil then
+-- 编号形态：取 _MCF 所在父目录拼真实同级目录（工坊是
+-- ../../../workshop/content/410900/<id>），不要直接拿 mods/<id> 当特效根。
+            local sid = __MCF_SCOPE.sidInstance or MCF_SID
+            local base = sid and sid.ModPath or ""
+            local parent = string.gsub(base, "/[^/]+$", "")
+            if parent ~= "" then root = parent .. "/" .. id end
+        end
     end
+-- 还没探通时返回临时兜底但不缓存，下一帧拿到自报根 / 编号路径后自动换回。
     if root == nil or root == script or root == "" then
         local sid = __MCF_SCOPE.sidInstance or MCF_SID
         local base = sid and sid.ModPath or ""
         root = string.gsub(base, "/[^/]+$", "") .. "/_MCF_enchant"
     end
-    glintRoot = root
-    return glintRoot
+    return root
 end
 -- 附魔叠层特效路径：特效与贴图都在 _MCF_enchant 的 effects/ 下，用模组根拼接
 function __MCF_SCOPE.GlintEffect(key, mirror)
