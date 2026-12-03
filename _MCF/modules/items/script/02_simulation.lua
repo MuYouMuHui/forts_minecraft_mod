@@ -898,17 +898,30 @@ end
 -- 单个物品定义；未知物品返回默认定义（不会返回 nil）
 function mcf_items_define(item)
     if type(item) ~= "string" or item == "" then return nil end
+-- 工坊编号物品常用 "命名空间:基础名"（"3850058325:sword"）引用。本机注册表
+-- 只认真实注册名：带前缀的查询先归一到基础名，否则 weapon / tool / armor /
+-- glint 这些字段全部读不到，手持模型、附魔遮罩、附魔分组会一起失配。
+    if __MCF_SCOPE.Items.items[item] == nil and type(MCF_ItemBase) == "function" then
+        local base = MCF_ItemBase(item)
+        if base ~= item and base ~= "" and __MCF_SCOPE.Items.items[base] ~= nil then
+            item = base
+        end
+    end
     if __MCF_SCOPE.Items.items[item] == nil then __MCF_SCOPE.Items.RegisterItem({ item = item }) end
     local def = __MCF_SCOPE.Items.items[item]
 -- 对应语言表：返回替换过 label/description 的**副本**（中文模式返回原定义）。
 -- 不改原定义：副本只被 ToolOf/ArmorOf/FoodOf 这类只读查询消费。
     local en = __MCF_SCOPE.LangDef(item)
+    local langLabelSet = false
     if type(en) == "table"
         and ((type(en.label) == "string" and en.label ~= "")
             or (type(en.description) == "string" and en.description ~= "")) then
         local copy = {}
         for key, value in pairs(def) do copy[key] = value end
-        if type(en.label) == "string" and en.label ~= "" then copy.label = en.label end
+        if type(en.label) == "string" and en.label ~= "" then
+            copy.label = en.label
+            langLabelSet = true
+        end
         if type(en.description) == "string" and en.description ~= "" then
             copy.description = en.description
         end
@@ -927,6 +940,21 @@ function mcf_items_define(item)
         local copy = {}
         for key, value in pairs(def) do copy[key] = value end
         copy.description = def.descriptionRu
+        def = copy
+    end
+-- 名称同样要有外语兜底：附魔书这类运行期注册的物品不在语言表里，
+-- 只换简介不换名字时提示框标题会一直停在中文（英文 / 俄文客户端都复现）。
+    if langLabelSet ~= true and mode == "en"
+        and type(def.labelEn) == "string" and def.labelEn ~= "" then
+        local copy = {}
+        for key, value in pairs(def) do copy[key] = value end
+        copy.label = def.labelEn
+        def = copy
+    elseif langLabelSet ~= true and mode == "ru"
+        and type(def.labelRu) == "string" and def.labelRu ~= "" then
+        local copy = {}
+        for key, value in pairs(def) do copy[key] = value end
+        copy.label = def.labelRu
         def = copy
     end
 -- 模式化名称 / 简介：与 ItemList / LabelFor 同一套规则（见 01_definitions.lua 的

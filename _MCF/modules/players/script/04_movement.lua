@@ -426,7 +426,9 @@ function __MCF_SCOPE.Actors.Tick(nowSec)
             local slot = nil
             local entry = nil
             if type(heldItem) == "string" and heldItem ~= "" then
-                if string.sub(heldItem, 1, 10) == "ench_book_" then
+                local heldBase = heldItem
+                if type(MCF_ItemBase) == "function" then heldBase = MCF_ItemBase(heldItem) end
+                if string.sub(heldBase, 1, 10) == "ench_book_" then
                     heldGlint = true
                 elseif MCFPlayers ~= nil and type(MCFPlayers.Slot) == "function"
                     and type(__MCF_SCOPE.Actors.SelectedBagSlot) == "function" then

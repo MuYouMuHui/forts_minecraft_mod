@@ -101,8 +101,8 @@ function MCF_DynamicUI_ShowW(parent, name, text, duration, color)
         color or DUI_DEFAULT_COLOR,
     }, MCF_DUI_ERR_NOT_FUNCTION)
 end
--- DUI 中文化取词：当前语言有宽字符词条（lang/dui.lua）就返回宽串；
--- 否则返回调用方给的英文兜底，保证英文 / 俄文环境行为不变。
+-- DUI 中文化取词：当前语言有宽字符词条（lang/dui.lua，中文 / 俄文）就返回宽串；
+-- 否则返回调用方给的英文兜底，保证英文环境行为不变。
 function MCF_DuiTipText(key, fallback)
     if type(key) == "string" and type(MCFDuiTips) == "table" then
         local lang = "English"
@@ -119,7 +119,7 @@ function MCF_DuiTipText(key, fallback)
     end
     return fallback, false
 end
--- 右上角 DUI 弹条的统一出口：按 key 取宽字符中文，失败自动回退英文。
+-- 右上角 DUI 弹条的统一出口：按 key 取宽字符（中文 / 俄文），失败自动回退英文。
 --   key：lang/dui.lua 里的词条名
 --   name：DUI 唯一标识（同名项会被替换）
 --   fallback：英文兜底文案（窄接口）

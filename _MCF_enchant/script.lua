@@ -29,6 +29,25 @@ if okEnch and type(enchCfg) == "table" then _G.MCF_ENCHANT_CONFIG = enchCfg end
 -- 按依赖顺序装配：桥 -> 注册。状态机与界面已整体迁到功能站框架。
 SID.Load("scripts/01_bridge.lua")
 SID.Load("scripts/02_register.lua")
+-- 把本模组真实根路径报给核心：附魔遮罩（glint）特效文件全在 effects/ 下，
+-- 由本模组自报可以避开"核心解析 _mcf_enchant 时先拿到本地兜底路径"的问题，
+-- 工坊编号安装（目录名是数字）与本地文件夹开发两种形态都能直接拼出特效路径。
+local function PublishGlintRoot()
+    if type(MCF_Target) ~= "function" or type(MCF_CallScript) ~= "function" then
+        return false
+    end
+    local target = MCF_Target("_mcf")
+    if type(target) ~= "string" or target == "" then return false end
+-- 报给核心的必须是引擎可寻址的模组路径：工坊编号形态用 "mods/<数字>"，
+-- 本地开发用脚本自己的根（与 MCF_Target 解析出的形态一致）。
+    local root = SID.ModPath
+    if SID.IsWorkshopId == true then root = "mods/" .. tostring(SID.Folder) end
+    if type(root) ~= "string" or root == "" then return false end
+    local ok, res = MCF_Invoke(MCF_CallScript, target, -1,
+        "mcf_glint_set_root", { root }, false)
+    return ok and res == true
+end
+PublishGlintRoot()
 -- 装配结果自检（缺件只记一行，不在运行期反复报错）
 if type(MCFE) ~= "table" or type(MCFE.Bridge) ~= "table" then
     Diag("bridge module missing, aborted")
@@ -87,6 +106,8 @@ end
 function Load(gameStart)
     Diag("load: " .. tostring(SID.Folder) .. " target="
         .. tostring(MCF_Target("_mcf")) .. "(" .. tostring(MCF_TargetHow("_mcf")) .. ")")
+    -- 装载期目标可能还没探通：每个新局再报一次，保证遮罩特效根始终是真实路径
+    PublishGlintRoot()
 end
 function Update(frame)
     if type(frame) == "number" then

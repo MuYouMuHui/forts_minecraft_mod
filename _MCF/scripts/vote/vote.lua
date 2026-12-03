@@ -378,7 +378,7 @@ function Vote.OnSeed(params)  -- 共同结算入口：房主和客户端执行�
             local okC, c = pcall(Colour, 255, 199, 74, 255)
             if okC then color = c end
         end
--- 上屏：中文取整句宽字符（toast_mode_<winner>），英文环境保留 "Mode: xxx"
+-- 上屏：中文 / 俄文取整句宽字符（toast_mode_<winner>），英文环境保留 "Mode: xxx"
         local labelKey = (mode ~= nil and type(mode.label_key) == "string" and mode.label_key ~= "")
             and mode.label_key or ("mode_" .. tostring(winner))
         local titleEn = tostring(winner)

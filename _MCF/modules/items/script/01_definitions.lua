@@ -329,13 +329,18 @@ end
 -- 装备遮罩按物品类型归并，所有材质共用同一套纹理
 local function GearGlintSeries(item)
     if type(item) ~= "string" or item == "" then return nil end
+-- 命名空间物品（"3850058325:sword"）先剥前缀再匹配，规则同 HeldGlintKey
+    if type(MCF_ItemBase) == "function" then
+        item = MCF_ItemBase(item)
+        if item == "" then return nil end
+    end
     if string.find(item, "^ench_book_", 1) ~= nil then return "MCF_GLINT_BOOK" end
     if item == "bow" or string.sub(item, -4) == "_bow" then return "MCF_GLINT_BOW" end
     if item == "crossbow" or item == "crossbow_loaded"
         or string.find(item, "crossbow", 1, true) ~= nil then
         return "MCF_GLINT_CROSSBOW"
     end
-    if item == "trident" then return "MCF_GLINT_TRIDENT" end
+    if item == "trident" or string.sub(item, -8) == "_trident" then return "MCF_GLINT_TRIDENT" end
     if item == "shield" then return "MCF_GLINT_SHIELD" end
     if item == "mace" then return "MCF_GLINT_MACE" end
     if item == "shears" then return "MCF_GLINT_SHEARS" end
@@ -698,12 +703,16 @@ function __MCF_SCOPE.Items.ItemList()
         if def ~= nil then
 -- 对应语言的覆盖表（中文模式是 nil，直接用原定义）
             local en = __MCF_SCOPE.LangDef(def.item)
+            local langLabelSet = false
             if type(en) == "table"
                 and ((type(en.label) == "string" and en.label ~= "")
                     or (type(en.description) == "string" and en.description ~= "")) then
                 local copy = {}
                 for key, value in pairs(def) do copy[key] = value end
-                if type(en.label) == "string" and en.label ~= "" then copy.label = en.label end
+                if type(en.label) == "string" and en.label ~= "" then
+                    copy.label = en.label
+                    langLabelSet = true
+                end
                 if type(en.description) == "string" and en.description ~= "" then
                     copy.description = en.description
                 end
@@ -722,6 +731,22 @@ function __MCF_SCOPE.Items.ItemList()
                 local copy = {}
                 for key, value in pairs(def) do copy[key] = value end
                 copy.description = def.descriptionRu
+                def = copy
+            end
+-- 名称同样要落到 labelEn / labelRu：附魔书（_MCF_enchant 运行期注册，
+-- 语言表里没有这条）之前只换简介不换名字，英文 / 俄文客户端里一直显示
+-- "附魔书·节肢杀手 I" 这种中文标题 —— 与 LabelFor 的取词顺序保持一致。
+            if langLabelSet ~= true and mode == "en"
+                and type(def.labelEn) == "string" and def.labelEn ~= "" then
+                local copy = {}
+                for key, value in pairs(def) do copy[key] = value end
+                copy.label = def.labelEn
+                def = copy
+            elseif langLabelSet ~= true and mode == "ru"
+                and type(def.labelRu) == "string" and def.labelRu ~= "" then
+                local copy = {}
+                for key, value in pairs(def) do copy[key] = value end
+                copy.label = def.labelRu
                 def = copy
             end
 -- 模式化名称：命中就再复制一份再改（绝不改注册表里的 def）

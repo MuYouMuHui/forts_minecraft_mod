@@ -14,11 +14,8 @@ local S = E.S
 local UI = E.UI
 local __MCF_SCOPE = E.__MCF_SCOPE
 local SLOT_COUNT = 36
--- 标题条第一行的三个文本位（相对底板的偏移，Build 与 Refresh 共用同一组常量）：
--- TITLE 在 padX，PAGENAME 在 padX + 88（英文标题 "Villager Shop" ≈ 86px，避开它），
--- PAGE 从右缘内缩 40。默认几何（宽 316 / padX 14）下页名可用宽 = 316 - 14 - 40
--- - (14 + 88) = 160px，英文页名与俄文页名都能放下；更长的按像素截尾。
-local PAGENAME_X = 88
+-- 标题条第一行：TITLE 在 padX，页码从右缘内缩 40；页名单独占第二行（整行宽），
+-- 俄文长页名（"Оружие и инструменты"）不再被裁成半截。更长的按像素截尾。
 local PAGE_RIGHT = 40
 local WHITE = E.WHITE
 local TEXT_COLOUR = E.TEXT_COLOUR
@@ -31,8 +28,18 @@ local function LogLine(fmt, ...)
         local ok, formatted = pcall(string.format, text, ...)
         if ok then text = formatted end
     end
+-- 商店 UI 日志只落文件：面板每帧 / 每次刷新都会写例行行，走 Log 会刷控制台。
+    local line = "[MCF.BWShop] " .. text
+    if type(LogToFile) == "function" then
+        local ok = MCF_Invoke(LogToFile, line)
+        if ok then return end
+    end
+    if type(MCFLog) == "table" and type(MCFLog.Write) == "function" then
+        local ok = MCF_Invoke(MCFLog.Write, "", line, true)
+        if ok then return end
+    end
     if type(Log) == "function" then
-        MCF_Invoke(Log, "[MCF.BWShop] " .. text)
+        MCF_Invoke(Log, line)
     end
 end
 -- 文本测宽与按像素裁剪 -------------------------------------------------------
@@ -260,23 +267,25 @@ local function BuildAll(m)
         0, 0, m.cell, m.cell, base + 4) ~= true then
         return false
     end
-    -- 文本（z = base + 3）。标题条两行：第一行标题 / 页名 / 页码，第二行状态；
+    -- 文本（z = base + 3）。标题条三行：标题 + 页码 / 页名 / 状态；
     -- 底部信息条两行：余额 + 操作提示。
     local textZ = base + 3
 -- 行基线由 PanelM 按当前字号算（俄文行高比中文高，写死 18 会顶到标题行）
     local titleY = tonumber(m.titleLineY) or 4
-    local statusY = tonumber(m.statusLineY) or 18
+    local pageNameY = tonumber(m.pageNameLineY) or (titleY + 14)
+    local statusY = tonumber(m.statusLineY) or (pageNameY + 14)
     if statusY < 2 then statusY = 2 end
     local footerY = m.height - m.padY - m.footerH
     local walletY = footerY + (tonumber(m.footerRow1Y) or 4)
     local hintY = footerY + (tonumber(m.footerRow2Y) or 16)
     if AddTextIn(root, S.TITLE,
         (function()
--- 标题按像素宽裁剪：标题左缘到页名控件左缘之间才是标题可用的宽度。
--- 俄文标题（"Лавка жителя"）比中/英长，固定 88px 间隔会顶到页名。
+-- 标题独占第一行左半：右端要给页码留位置，按像素宽裁剪
             local text = S.Lang("mcf_shop_title", "村民商店", "Villager Shop")
             if type(S.FitText) == "function" then
-                text = S.FitText(text, m.titleStyle, math.max(24, PAGENAME_X - 4), false)
+                local titleMaxPx = math.max(24,
+                    m.width - m.padX * 2 - PAGE_RIGHT - 4)
+                text = S.FitText(text, m.titleStyle, titleMaxPx, false)
             end
             return text
         end)(),
@@ -285,7 +294,7 @@ local function BuildAll(m)
     end
     S.SetColourIn(root, S.TITLE, TEXT_COLOUR)
     if AddTextIn(root, S.PAGENAME, "",
-        m.padX + PAGENAME_X, titleY, textZ, m.textStyle) ~= true then
+        m.padX, pageNameY, textZ, m.textStyle) ~= true then
         return false
     end
     S.SetColourIn(root, S.PAGENAME, DIM_COLOUR)
@@ -486,8 +495,8 @@ function S.Refresh()
         -- 页名按**像素宽**裁剪（俄文页名比中/英长得多，固定字符数会顶到页码控件），
         -- 可用宽 = 页码控件左缘 - 页名控件左缘。结果缓存：页名没变就不重新测宽。
         local pageName = S.PageLabel(page)
-        local nameMaxPx = math.max(24,
-            (m.width - m.padX - PAGE_RIGHT) - (m.padX + PAGENAME_X))
+-- 页名独占标题条第二行：整行宽度都给它（俄文长页名不再被裁成半截）
+        local nameMaxPx = math.max(24, m.width - m.padX * 2)
         if S.pageNameKey ~= pageName or S.pageNameMaxPx ~= nameMaxPx then
             S.pageNameKey, S.pageNameMaxPx = pageName, nameMaxPx
             S.pageNameFit = S.FitText(pageName, m.textStyle, nameMaxPx, false)

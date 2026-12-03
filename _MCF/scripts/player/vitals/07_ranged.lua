@@ -653,7 +653,10 @@ function V.BowFire(actor, frame)
         if V.IsBow(actor) and not V.IsCrossbow(actor) then
             V.BowStageSync(actor, 0, "fire.no-draw", true)
         end
-        FireLog("no-draw-active", "startFrame=nil (cancelled or already fired)")
+-- 这里**不写日志**：面板取消、自动放箭后的余波、连点鼠标都会走到这条
+-- "没有活动拉弓"的正常分支，以前每来一次就写一行 aborted@no-draw-active，
+-- log.txt 会被刷满；真正的异常中止（config / actor / no-ammo 等）仍由
+-- 下面的 FireLog 记录。
         return false
     end
 -- 放在最前面（而不是成功出口）：不管这一箭最后是射出去、蓄力不够被取消、

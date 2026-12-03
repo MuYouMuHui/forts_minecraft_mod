@@ -70,6 +70,16 @@ function MCF_SameScriptName(a, b)
     if a == b then return true end
     return string.lower(a) == string.lower(b)
 end
+-- 物品 id -> 基础名：外部模组（含创意工坊编号命名空间）注册物品时允许写
+-- "3850058325:flame_sword" / "mymod:sword"。贴图、手持模型、附魔遮罩的判定
+-- 全都按物品类型后缀匹配，必须先把命名空间剥掉，否则前缀一换整条链路都失配
+-- （表现：物品在手里变成通用方块、附上词条也不叠遮罩）。
+function MCF_ItemBase(item)
+    if type(item) ~= "string" or item == "" then return "" end
+    local base = string.match(item, "([^:]*)$")
+    if base == nil or base == "" then return item end
+    return base
+end
 function MCF_SortedPairs(values) -- 对影响共享操作顺序的键建立固定遍历顺序
     local keys = {}
     for key in pairs(values or {}) do keys[#keys + 1] = key end

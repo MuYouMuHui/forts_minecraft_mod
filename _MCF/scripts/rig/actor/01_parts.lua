@@ -81,20 +81,32 @@ function __MCF_SCOPE.Atan2(y, x)
     if y < 0 then return -math.pi * 0.5 end
     return 0
 end
--- 附魔叠层所在模组根：优先用路径层解析 _MCF_enchant，拿不到再按同级目录兜底
+-- 附魔叠层所在模组根：优先用 _MCF_enchant 装载时上报的真实根（工坊编号 / 本地
+-- 目录都对得上），没有上报再按路径层解析 _MCF_enchant，拿不到才按同级目录兜底。
+-- ★ 不缓存"本地目录"形态：工坊订阅版第一次解析时目标可能还没激活，一旦把
+--   "mods/_MCF_enchant" 锁进局部变量，纯净工坊安装（没有这个本地文件夹）
+--   整局都 spawn 不出叠层特效 —— 玩家实体上永远看不到附魔遮罩。
 local glintRoot = nil
 function __MCF_SCOPE.GlintRoot()
-    if glintRoot ~= nil then return glintRoot end
+    if type(mcf_glint_root) == "function" then
+        local ok, root = pcall(mcf_glint_root)
+        if ok and type(root) == "string" and root ~= "" then
+            glintRoot = root
+            return root
+        end
+    end
     local script = nil
     if type(MCF_Target) == "function" then script = MCF_Target("_mcf_enchant") end
+    local root = nil
     if type(script) == "string" and script ~= "" then
-        glintRoot = string.gsub(script, "/script%.lua$", "")
+        root = string.gsub(script, "/script%.lua$", "")
     end
-    if glintRoot == nil or glintRoot == script then
+    if root == nil or root == script or root == "" then
         local sid = __MCF_SCOPE.sidInstance or MCF_SID
         local base = sid and sid.ModPath or ""
-        glintRoot = string.gsub(base, "/[^/]+$", "") .. "/_MCF_enchant"
+        root = string.gsub(base, "/[^/]+$", "") .. "/_MCF_enchant"
     end
+    glintRoot = root
     return glintRoot
 end
 -- 附魔叠层特效路径：特效与贴图都在 _MCF_enchant 的 effects/ 下，用模组根拼接
@@ -104,30 +116,70 @@ function __MCF_SCOPE.GlintEffect(key, mirror)
     return __MCF_SCOPE.GlintRoot() .. "/" .. file
 end
 -- 手持物 -> 世界模型叠层类型；只列真正有独立手持模型的类型
+__MCF_SCOPE.heldGlintKeyCache = {}
 function __MCF_SCOPE.HeldGlintKey(item)
     item = type(item) == "string" and item or ""
     if item == "" then return nil end
-    if string.find(item, "^ench_book_", 1) ~= nil then return "book" end
-    if item == "bow" or string.sub(item, -4) == "_bow" then return "bow" end
-    if item == "crossbow" or item == "crossbow_loaded"
-        or string.find(item, "crossbow", 1, true) ~= nil then
-        return "crossbow"
+    local cache = __MCF_SCOPE.heldGlintKeyCache
+    local hit = cache[item]
+    if hit ~= nil then
+        if hit == false then return nil end
+        return hit
     end
-    if item == "shield" then return "shield" end
-    if item == "mace" then return "mace" end
-    if item == "fishing_rod" then return "fishing_rod" end
-    if item == "shears" then return "shears" end
-    local suffixes = {
-        { "_pickaxe", "pickaxe" }, { "_axe", "axe" }, { "_shovel", "shovel" },
-        { "_hoe", "hoe" }, { "_sword", "sword" }, { "_spear", "spear" },
-    }
-    for i = 1, #suffixes do
-        local suffix = suffixes[i][1]
-        if #item >= #suffix and string.sub(item, -#suffix) == suffix then
-            return suffixes[i][2]
+-- 工坊编号 / 外部模组常用 "命名空间:物品名" 注册（"3850058325:sword"）。
+-- 遮罩按类型后缀判定，必须用去命名空间后的基础名，否则整类物品都不叠遮罩。
+    local base = item
+    if type(MCF_ItemBase) == "function" then base = MCF_ItemBase(item) end
+    if base == "" then base = item end
+    local key = nil
+    if string.find(base, "^ench_book_", 1) ~= nil then key = "book" end
+    if key == nil and (base == "bow" or string.sub(base, -4) == "_bow") then key = "bow" end
+    if key == nil and (base == "crossbow" or base == "crossbow_loaded"
+        or string.find(base, "crossbow", 1, true) ~= nil) then
+        key = "crossbow"
+    end
+-- 三叉戟借用长矛的叠层贴图（两件都是长柄武器，形状最接近）；核心模组
+-- 没有单独的 glint_tool_trident.lua，不映射就会每帧 spawn 失败、手上永远不亮。
+    if key == nil and (base == "trident" or string.sub(base, -8) == "_trident") then
+        key = "spear"
+    end
+    if key == nil and base == "shield" then key = "shield" end
+    if key == nil and base == "mace" then key = "mace" end
+    if key == nil and base == "fishing_rod" then key = "fishing_rod" end
+    if key == nil and base == "shears" then key = "shears" end
+    if key == nil then
+        local suffixes = {
+            { "_pickaxe", "pickaxe" }, { "_axe", "axe" }, { "_shovel", "shovel" },
+            { "_hoe", "hoe" }, { "_sword", "sword" }, { "_spear", "spear" },
+        }
+        for i = 1, #suffixes do
+            local suffix = suffixes[i][1]
+            if #base >= #suffix and string.sub(base, -#suffix) == suffix then
+                key = suffixes[i][2]
+                break
+            end
         end
     end
-    return nil
+-- 兜底：物品定义里已经声明了图标遮罩系列（spec.glint，外部模组常用），
+-- 就按系列名映射到手部遮罩 —— 保证"图标会闪的手持物，人物身上也一定叠"。
+    if key == nil and type(mcf_items_define) == "function" then
+        local ok, def = pcall(mcf_items_define, item)
+        if ok and type(def) == "table" and type(def.glint) == "string" then
+            local series = string.gsub(def.glint, "^MCF_GLINT_", "")
+            local map = {
+                SWORD = "sword", PICKAXE = "pickaxe", AXE = "axe",
+                SHOVEL = "shovel", HOE = "hoe", SPEAR = "spear",
+                TRIDENT = "spear", BOOK = "book", BOW = "bow",
+                CROSSBOW = "crossbow", SHIELD = "shield",
+                MACE = "mace", SHEARS = "shears",
+            }
+            key = map[series]
+        end
+    end
+-- 只缓存命中：物品定义可能在运行期才由别的模组注册（首次判定为 nil 时
+-- 若也缓存成 false，后续真注册出 glint 也永远不叠遮罩）。
+    if key ~= nil then cache[item] = key end
+    return key
 end
 -- 实例
 __MCF_SCOPE.ActorMT = {}

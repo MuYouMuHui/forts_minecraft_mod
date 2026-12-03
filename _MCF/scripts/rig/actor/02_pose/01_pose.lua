@@ -509,7 +509,14 @@ MCFActors.ComponentEffect = __MCF_SCOPE.ComponentEffect
 -- mirror true = 要 _flip 镜像版
 function __MCF_SCOPE.HoldEffectFor(kind, item, mirror, stage)
     if type(item) ~= "string" or item == "" then return nil end
+-- 工坊编号 / 外部模组常用 "命名空间:物品名" 注册（"3850058325:flame_sword"）。
+-- 手持贴图清单与 effects/tool_<name>.lua 都按基础名建文件，前缀不剥掉就会
+-- 整类物品回退成通用方块贴图（顺带也就没有可挂遮罩的手持模型）。
     local name = item
+    if type(MCF_ItemBase) == "function" then
+        local base = MCF_ItemBase(item)
+        if base ~= "" then name = base end
+    end
 -- ① 弓：按拉弓阶段换贴图（这是"拉弓阶段驱动的手持特效文件"的落点）
     if kind == "bow" then
         stage = math.floor(tonumber(stage) or 0)

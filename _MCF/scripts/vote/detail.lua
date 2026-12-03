@@ -504,6 +504,7 @@ function DV.Settle(frame)  -- 每组独立取票数最多者，平票取配置�
     -- 结算横幅：把每组结果拼一行
     if type(MCF_DynamicUI_Show) == "function" then
         local parts = {}
+        local rows = {}
         for index = 1, #groups do
             local group = groups[index]
             local optionId = results[group.id]
@@ -521,6 +522,10 @@ function DV.Settle(frame)  -- 每组独立取票数最多者，平票取配置�
                     and type(MCF_DuiLang) == "function")
                     and MCF_DuiLang(oDef.label_key, tostring(optionId)) or tostring(optionId)
                 parts[#parts + 1] = string.format("%s: %s", gText, oText)
+                rows[#rows + 1] = {
+                    group = tostring(group.id), option = tostring(optionId),
+                    g = gText, o = oText,
+                }
             end
         end
         local color = nil
@@ -528,8 +533,27 @@ function DV.Settle(frame)  -- 每组独立取票数最多者，平票取配置�
             local okC, c = pcall(Colour, 210, 235, 255, 255)
             if okC then color = c end
         end
+-- 俄文：DUI 宽接口只认 L"..." 字面量，动态拼串没法走宽接口。这里逐组
+-- 用 lang/dui.lua 的固定宽词条 detail_<组>_<选项>（一行一组），既保留具体
+-- 档位、又不会退回英文。英文 / 中文继续走下面的单行路径。
+        local handledRu = false
+        if type(MCF_Language) == "table" and MCF_Language.current == "Russian"
+            and type(MCF_DuiToast) == "function" and #rows > 0 then
+            local sent = 0
+            for index = 1, #rows do
+                local row = rows[index]
+                local key = "detail_" .. row.group .. "_" .. row.option
+                local fallback = string.format("%s: %s", row.g, row.o)
+                local okToast = MCF_DuiToast(key, "MCF_DETAIL_" .. row.group,
+                    fallback, 10, color)
+                if okToast == true then sent = sent + 1 end
+            end
+            if sent > 0 then handledRu = true end
+        end
+        if not handledRu then
         local text = table.concat(parts, "  ")  -- 带了组标题，分隔压成 2 空格防溢出
--- 中文环境显示整句宽字符"本局设置已更新"；英文 / 俄文环境保留逐项明细
+-- 中文环境显示整句宽字符"本局设置已更新"；俄文逐组显示宽词条；
+-- 英文环境保留逐项明细
         local wideReady = false
         if type(MCF_DuiTipText) == "function" then
             local _, wide = MCF_DuiTipText("toast_detail_updated", nil)
@@ -543,6 +567,7 @@ function DV.Settle(frame)  -- 每组独立取票数最多者，平票取配置�
 -- 2026-11 需求："延迟10秒消失" = 显示时长 6 → 10 秒（开局多停留一会儿，
 -- 玩家来得及看清本局设置；参数是 MCF_DynamicUI_Show 的第 4 个 = 秒）。
             MCF_Invoke(MCF_DynamicUI_Show, "HUD", "MCF_DETAIL_RESULT", text, 10, color)
+        end
         end
     end
     if type(Util) == "table" and type(Util.LogBoth) == "function" then

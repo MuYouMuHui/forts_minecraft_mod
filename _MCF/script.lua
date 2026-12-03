@@ -4,6 +4,20 @@ dofile(path .. "/sid.lua")
 MCFModules = MCFModules or {} -- 本机代码依赖，不写入共同 data
 MCFModules.core_entry = {} -- 本模块原有文件级局部变量
 local SID = MCF_SID -- 当前主包路径
+-- 附魔遮罩特效根路径：由 _MCF_enchant 装载时用自己真实的脚本根上报。
+-- 工坊订阅版里 _MCF 自己解析 "_mcf_enchant" 可能先拿到本地兜底路径，
+-- 而特效文件只在附魔模组目录下 —— 让附魔模组自报最可靠（本地 / 工坊编号通用）。
+local mcfGlintRootFromMod = nil
+function mcf_glint_set_root(root)
+    if type(root) == "string" and root ~= "" then
+        mcfGlintRootFromMod = root
+        return true
+    end
+    return false
+end
+function mcf_glint_root()
+    return mcfGlintRootFromMod
+end
 SID.Load("script/01_bootstrap.lua")
 SID.Load("script/02_world_api.lua")
 SID.Load("script/03_input_api.lua")

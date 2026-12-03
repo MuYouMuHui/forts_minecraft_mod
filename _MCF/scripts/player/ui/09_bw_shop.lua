@@ -90,8 +90,18 @@ local function LogLine(fmt, ...)
         local ok, formatted = pcall(string.format, text, ...)
         if ok then text = formatted end
     end
+-- 商店 UI 日志只落文件：面板每帧 / 每次刷新都会写例行行，走 Log 会刷控制台。
+    local line = "[MCF.BWShop] " .. text
+    if type(LogToFile) == "function" then
+        local ok = MCF_Invoke(LogToFile, line)
+        if ok then return end
+    end
+    if type(MCFLog) == "table" and type(MCFLog.Write) == "function" then
+        local ok = MCF_Invoke(MCFLog.Write, "", line, true)
+        if ok then return end
+    end
     if type(Log) == "function" then
-        MCF_Invoke(Log, "[MCF.BWShop] " .. text)
+        MCF_Invoke(Log, line)
     end
 end
 -- 例行日志只写首次：面板复用 / 背包随商店开关都是高频路径，
@@ -293,15 +303,18 @@ function S.PanelM()
     end
     if titlePx < 8 then titlePx = 12 end
     if textPx < 8 then textPx = 12 end
--- 上行 4px 顶距 + 标题字高 + 2px 间距 + 状态字高 + 4px 下距
-    local minTitleH = 4 + titlePx + 2 + textPx + 4
+-- 标题条现在放三行：标题 / 页码一行，页名单独一行，状态一行。
+-- ★ 页名必须独占一行：俄文 "Оружие и инструменты" 在 316px 面板里
+--   和标题挤同一行只能显示 "Оружие и инст…"（用户反馈"文本被大量省略"）。
+    local minTitleH = 4 + titlePx + 2 + textPx + 2 + textPx + 4
     if m.titleH < minTitleH then m.titleH = minTitleH end
 -- 余额行 + 提示行 + 上下各 4px
     local minFooterH = 4 + textPx + 2 + textPx + 4
     if m.footerH < minFooterH then m.footerH = minFooterH end
--- 两行文本的基线（面板内局部坐标）：第一行 4，第二行紧跟标题字高 + 2
+-- 三行文本的基线（面板内局部坐标）：标题 4，页名紧跟标题字高 + 2，状态再下一行
     m.titleLineY = 4
-    m.statusLineY = 4 + titlePx + 2
+    m.pageNameLineY = 4 + titlePx + 2
+    m.statusLineY = m.pageNameLineY + textPx + 2
 -- 底部条两行的行内偏移（相对"底部条顶边"）：余额 4，提示再下移一行
     m.footerRow1Y = 4
     m.footerRow2Y = 4 + textPx + 2

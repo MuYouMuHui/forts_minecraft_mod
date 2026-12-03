@@ -4,6 +4,8 @@ local N = __MCF_SCOPE.N
 local P = __MCF_SCOPE.P
 local SID = __MCF_SCOPE.SID
 local TxLog = __MCF_SCOPE.TxLog
+-- 兜底：01_sync 未装载完 / 旧版本缓存时也不能让日志把整帧打断
+if type(TxLog) ~= "function" then TxLog = function() end end
 local Split = __MCF_SCOPE.Split
 local ActorOf = __MCF_SCOPE.ActorOf
 -- 消失诅咒：死亡时直接销毁，不进入掉落 / 保留池。

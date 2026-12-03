@@ -77,8 +77,18 @@ local function UseLegacy()
     return type(cfg) == "table" and cfg.UseLegacyChestPanel == true
 end
 local function ShopLog(message)
+-- 商店日志只落文件：连点购买时 deny-buy 一行一发，走 Log 会把控制台刷满。
+    local line = "[MCF.BWShop] " .. tostring(message)
+    if type(LogToFile) == "function" then
+        local ok = Invoke(LogToFile, line)
+        if ok then return end
+    end
+    if type(MCFLog) == "table" and type(MCFLog.Write) == "function" then
+        local ok = Invoke(MCFLog.Write, "", line, true)
+        if ok then return end
+    end
     if type(Log) == "function" then
-        Invoke(Log, "[MCF.BWShop] " .. tostring(message))
+        Invoke(Log, line)
     end
 end
 -- 预检拒绝：广播一声 no（与成交 / 打开界面同一条村民音效路）

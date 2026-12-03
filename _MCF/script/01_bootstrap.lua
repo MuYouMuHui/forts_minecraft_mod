@@ -179,7 +179,7 @@ __MCF_SCOPE.SID.Load("scripts/rules/init.lua")  -- 规则模块（原 _MCF_rules
 MCF = {}
 MCF.Path = __MCF_SCOPE.SID.ModPath
 MCF.Name = "Forts Minecraft Beta"
-MCF.Version = "0.8.3"
+MCF.Version = "0.8.4"
 -- 开局标题：每局只显示一次（依赖 3806137280 的 DynamicUI）
 MCF.titleShown = false
 MCF.titleTryFrame = nil
@@ -261,7 +261,7 @@ end
 function MCF.ShowSprintHint()
     if MCF.sprintHintShown == true then return true end
     if type(MCF_DuiToast) ~= "function" then return false end
--- 中文环境取 lang/dui.lua 的宽字符词条；英文 / 俄文环境用英文兜底
+-- 中文 / 俄文环境取 lang/dui.lua 的宽字符词条；英文或缺失词条用英文兜底
     local ok, id = MCF_DuiToast("hint_run_mode_alt_b", "MCF_SPRINT_HINT",
         "Alt+B toggles sprint mode (toggle / hold), F8 opens the hotkey panel",
         10, Colour(180, 220, 255, 255))

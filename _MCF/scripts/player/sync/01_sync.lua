@@ -20,6 +20,19 @@ local function ValidEnchText(text)
     return true
 end
 local SID = MCF_SID  -- 主包加载器（装载期捕获，其他模组再次引导不会改写）
+-- 事务诊断统一出口：只写文件、不刷控制台。此前 02_sync 从这里取 TxLog，
+-- 但本文件从未定义过它（923 行只是转发），结果是每次羊毛归队 / 死亡掉落
+-- 兜底都会抛 "attempt to call upvalue 'TxLog' (a nil value)"，整帧脚本被打断。
+local function TxLog(text)
+    local line = "[MCF.Sync] " .. tostring(text)
+    if type(LogToFile) == "function" then
+        local ok = MCF_Invoke(LogToFile, line)
+        if ok then return end
+    end
+    if type(MCFLog) == "table" and type(MCFLog.Write) == "function" then
+        MCF_Invoke(MCFLog.Write, "", line, true)
+    end
+end
 N.shared = false  -- 当前是否处于共同事件内
 N.localData = nil  -- 本地预测副本 不参与引擎 data 序列化
 N.baselines = {}  -- 本地预测对应的已确认背包基线
