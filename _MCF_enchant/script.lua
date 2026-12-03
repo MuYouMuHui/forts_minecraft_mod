@@ -44,10 +44,10 @@ local function PublishGlintRoot()
         local how = type(MCF_TargetHow) == "function" and MCF_TargetHow("_mcf") or nil
         if how ~= "ping" and how ~= "static" then return false end
     end
--- 报给核心的是**特效文件系统根**（不是 CallScript 的 mods/<id> 脚本名）：
--- 工坊编号形态下 SID.ModPath 就是 ../../../workshop/content/410900/<id>，
--- 与 _MCF 自己生成护甲特效的根路径同一口径，SpawnEffectEx 才能找到文件。
-    local root = SID.ModPath
+-- 把本模组装载期的 path 原样交给核心：这是特效文件的实际根目录，
+-- 核心只做格式归一后缓存，拼接 effects/glint_*.lua 时直接用。
+    local root = path
+    if type(root) ~= "string" or root == "" then root = SID.ModPath end
     if type(root) ~= "string" or root == "" then return false end
     local ok, res = MCF_Invoke(MCF_CallScript, target, -1,
         "mcf_glint_set_root", { root }, false)

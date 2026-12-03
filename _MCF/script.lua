@@ -9,11 +9,17 @@ local SID = MCF_SID -- 当前主包路径
 -- 而特效文件只在附魔模组目录下 —— 让附魔模组自报最可靠（本地 / 工坊编号通用）。
 local mcfGlintRootFromMod = nil
 function mcf_glint_set_root(root)
-    if type(root) == "string" and root ~= "" then
-        mcfGlintRootFromMod = root
-        return true
+    if type(root) ~= "string" or root == "" then return false end
+-- 统一成引擎资源路径：_MCF_enchant 传来的是它装载期的 path（可能带反斜杠），
+-- 这里只做格式归一，保留实际目录层级（工坊的 ../../../workshop/... 也原样保留）。
+    root = string.gsub(root, "\\", "/")
+    root = string.gsub(root, "/+$", "")
+    if string.sub(root, -4) == ".lua" then
+        root = string.gsub(root, "/[^/]+%.lua$", "")
     end
-    return false
+    if root == "" then return false end
+    mcfGlintRootFromMod = root
+    return true
 end
 function mcf_glint_root()
     return mcfGlintRootFromMod
