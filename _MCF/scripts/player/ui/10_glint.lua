@@ -6,6 +6,19 @@ local GLINT_FRAMES = 30
 local GLINT_HOLD = 10  -- 30 帧 × 10 / 60 = 5 秒一圈
 local glintReal = nil  -- 上一次墙钟读数（秒）
 local glintSeconds = 0  -- 已累计的遮罩秒数
+-- 遮罩帧精灵全部由 _MCF_enchant 的 db/sprites.lua 注册；未装拓展时不生成遮罩 UI。
+local function EnchantAddonActive()
+    if type(MCFItems) == "table" and type(MCFItems.EnchantAddonActive) == "function" then
+        return MCFItems.EnchantAddonActive() == true
+    end
+    if type(ModActive) == "function" then
+        local ok, active = MCF_Invoke(ModActive, "3850058325")
+        if ok then return active == true end
+        ok, active = MCF_Invoke(ModActive, "_MCF_enchant")
+        if ok then return active == true end
+    end
+    return true
+end
 -- 本文件在背包与快捷栏两套模块上下文里都要可用：两张表互相独立，
 -- 而且快捷栏模块表由 hotbar.lua 在**本文件之后**重建（整表替换），
 -- 所以这里不能预先挂载 —— 提供 Install(scope) 由调用方在自己的装载末尾调。
@@ -38,6 +51,7 @@ function __MCF_SCOPE.EnchGlintNow(timeDelta)
 end
 -- 物品 -> glint 系列前缀；nil = 该物品没有遮罩层资产
 function __MCF_SCOPE.EnchGlintSeries(item)
+    if not EnchantAddonActive() then return nil end
     if type(item) ~= "string" or item == "" then return nil end
 -- 附魔书统一用普通书的遮罩，不按词条区分
     if string.find(item, "^ench_book_", 1) ~= nil then return "MCF_GLINT_BOOK" end
@@ -63,6 +77,7 @@ function __MCF_SCOPE.EnchGlintSprite(entry, counter)
     local hasEnch = (type(entry.ench) == "table" and next(entry.ench) ~= nil)
         or (type(entry.ench) == "string" and entry.ench ~= "")
     if not hasEnch and not isBook then return nil end
+    if not EnchantAddonActive() then return nil end
     local series
     if isBook then
         series = "MCF_GLINT_BOOK"
