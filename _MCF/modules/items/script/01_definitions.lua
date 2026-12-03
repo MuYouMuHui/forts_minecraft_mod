@@ -5,6 +5,27 @@ __MCF_SCOPE.SID = MCF_SID
 MCFItems = MCFItems or {}
 __MCF_SCOPE.Items = MCFItems
 __MCF_SCOPE.Items.version = "0.4.1-v035a"  -- 新增掉落物合堆（MergeNearby）
+-- 附魔三设备只在 _MCF_enchant 存在时可用：物品表、配方与图标都依赖该模组。
+__MCF_SCOPE.Items.enchantOnly = {
+    enchanting_table = true,
+    anvil = true,
+    bookshelf = true,
+}
+function __MCF_SCOPE.Items.EnchantAddonActive()
+    if type(ModActive) ~= "function" then return true end
+    local numbered, named
+    local ok, active = MCF_Invoke(ModActive, "3850058325")
+    if ok then numbered = active == true end
+    ok, active = MCF_Invoke(ModActive, "_MCF_enchant")
+    if ok then named = active == true end
+    if numbered == true or named == true then return true end
+    if numbered == false or named == false then return false end
+    return true
+end
+function __MCF_SCOPE.Items.IsAvailable(item)
+    if __MCF_SCOPE.Items.enchantOnly[item] ~= true then return true end
+    return __MCF_SCOPE.Items.EnchantAddonActive()
+end
 -- item -> { item, label, block, sprite, maxStack }
 __MCF_SCOPE.Items.items = {}
 __MCF_SCOPE.Items.itemOrder = {}
@@ -700,7 +721,7 @@ function __MCF_SCOPE.Items.ItemList()
     local out = {}
     for i = 1, #__MCF_SCOPE.Items.itemOrder do
         local def = __MCF_SCOPE.Items.items[__MCF_SCOPE.Items.itemOrder[i]]
-        if def ~= nil then
+        if def ~= nil and __MCF_SCOPE.Items.IsAvailable(def.item) then
 -- 对应语言的覆盖表（中文模式是 nil，直接用原定义）
             local en = __MCF_SCOPE.LangDef(def.item)
             local langLabelSet = false
@@ -771,6 +792,7 @@ function __MCF_SCOPE.Items.ItemList()
 end
 -- 掉落物 / 界面上显示用哪个精灵。
 function __MCF_SCOPE.Items.SpriteFor(item)
+    if not __MCF_SCOPE.Items.IsAvailable(item) then return "MCF_GRID_TEX" end
     local def = __MCF_SCOPE.Items.items[item]
     if def ~= nil then
         if type(def.blockIcon) == "string" and def.blockIcon ~= "" then

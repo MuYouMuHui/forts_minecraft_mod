@@ -284,6 +284,11 @@ end
 -- 图鉴收录所有物品。
 function JEI.ItemVisible(def)
     if type(def) ~= "table" then return false end
+    local item = def.item
+    if type(item) == "string" and type(MCFItems) == "table"
+        and type(MCFItems.IsAvailable) == "function" then
+        return MCFItems.IsAvailable(item) == true
+    end
     return true
 end
 -- 数据 -----------------------------------------------------------------------

@@ -5,6 +5,23 @@ local C = F.Craft
 local S = F.Smelt
 local R = F.Recipes or {}
 F.Recipes = R
+-- 附魔三设备由 _MCF_enchant 提供物品与图标；没有该拓展时不注册对应配方。
+local ENCHANT_ONLY_OUTPUT = {
+    enchanting_table = true,
+    anvil = true,
+    bookshelf = true,
+}
+local function EnchantAddonActive()
+    if type(ModActive) ~= "function" then return true end
+    local numbered, named
+    local ok, active = MCF_Invoke(ModActive, "3850058325")
+    if ok then numbered = active == true end
+    ok, active = MCF_Invoke(ModActive, "_MCF_enchant")
+    if ok then named = active == true end
+    if numbered == true or named == true then return true end
+    if numbered == false or named == false then return false end
+    return true
+end
 -- 群系 id -> 木板名（原木名 = "biomes_" .. id .. "_log"）
 local WOODS = {
     { "oak", "oak_planks" },
@@ -55,7 +72,13 @@ function R.RegisterDefaults()
     R.registered = true
     local made = 0
     local failed = 0
+    local enchantAddon = EnchantAddonActive()
     local function AddCraft(spec)
+        local output = type(spec) == "table" and spec.output or nil
+        if type(output) == "table" and ENCHANT_ONLY_OUTPUT[output.item] == true
+            and not enchantAddon then
+            return
+        end
         local recipe, err = C.Register(spec)
         if recipe ~= nil then
             made = made + 1
