@@ -5,7 +5,7 @@
 --   （onStep 每帧共享扫描，零新增同步），右键收杆把目标拉向自己 —— 走共同
 --   事件 MCF_RodPull（与爆炸破坏同机制），全端同帧 PJ.SetVelocity。
 -- ★ 状态全部从共享射弹记录推导，零新增同步协议：
---   抛竿 = PJ.CreateProjectile + R.Sync.SubmitShot（MCF_ArrowShot 共同发射事件）
+--   抛竿 = R.Sync.SubmitShot（MCF_ArrowShot 共同发射事件，各端同帧建鱼饵）
 --   勾中 = onHitPlayer 写 rec.hookedPid + rec.resting（全端确定性物理，同一帧同一结论）
 --   收回 / 拉拽 = PJ.Destroy（走既有 MCF_ArrowGone 通道）
 --   拉拽 = V.SendHit(pid, 0, "rod", frame, "x:y" 方向向量)——02_survival 的

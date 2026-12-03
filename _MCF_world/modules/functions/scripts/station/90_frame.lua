@@ -730,6 +730,10 @@ function ST.Update(frame)
         local okOrder, orderErr = MCF_Invoke(ST.EnchFlushOrders)
         if not okOrder then STLog("ench-order failed: " .. tostring(orderErr)) end
     end
+    if type(ST.EnchFlushDeliver) == "function" then
+        local okDeliver, deliverErr = MCF_Invoke(ST.EnchFlushDeliver)
+        if not okDeliver then STLog("ench-deliver failed: " .. tostring(deliverErr)) end
+    end
     if ST.kind == "ench" and frame % 5 == 0 and type(ST.EnchPullLevel) == "function" then
         MCF_Invoke(ST.EnchPullLevel)
     end
@@ -791,6 +795,9 @@ function ST.Reset()
     ST.enchBootFrame = nil  -- 新一局重新做一次台面遗留回收
     ST.enchSwept = nil
     ST.enchOrderRetry = nil
+    ST.enchOutbox = nil
+    ST.enchDelivered = nil
+    ST.enchDeliverRx = nil
     ST.enchHoverBtn = nil
     ST.selected = 1
     ST.page = 1

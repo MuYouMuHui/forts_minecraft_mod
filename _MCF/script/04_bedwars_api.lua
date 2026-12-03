@@ -526,12 +526,23 @@ local function settleEnchantment(spec) -- 先验证余额和出货位置，再�
     local pid, cost, token = spec.pid, spec.cost, spec.token
     local rec = MCFNet.Canonical(pid)
     if not rec or not MCFNet.Alive(pid) or tonumber(rec.worldIndex or 0) ~= (spec.dim or 0) then return false end
-    if Grid.BlockSync.NameAt(spec.dim or 0, spec.col, spec.row) ~= spec.block then return false end
+    local blockName = Grid.BlockSync.NameAt(spec.dim or 0, spec.col, spec.row)
+    if spec.applyOnly then
+-- 广播路径：收端方块视图可能慢一拍，nil = 尚未就绪，不当作不匹配
+        if blockName ~= nil and blockName ~= "" and blockName ~= spec.block then return false end
+    elseif blockName ~= spec.block then
+        return false
+    end
     local x, y = Grid.Grid.WorldFromCell(spec.col, spec.row)
     if not x or not y then return false end
     local receipts = data.mcfEnchantReceipts or {}
     data.mcfEnchantReceipts = receipts
-    if receipts[pid] == token then return true end
+    local applied = data.mcfEnchantDelivered
+    if type(applied) ~= "table" then
+        applied = {}
+        data.mcfEnchantDelivered = applied
+    end
+    if receipts[pid] == token or applied[token] == true then return true end
     local pool = data.mcfXP and data.mcfXP[pid] or 0
     if cost > 0 and Grid.ExpLevelFromTotal(pool) < cost then return false end
     local function pay() -- 扣费仍使用原经验等级公式和幂等入口
@@ -557,14 +568,24 @@ local function settleEnchantment(spec) -- 先验证余额和出货位置，再�
         end
     elseif not pay() then return false end
     receipts[pid] = token
+    applied[token] = true
+-- token 只保留最近 256 个：旧回执退役后仍由 receipts[pid] 挡住最近一发
+    local order = data.mcfEnchantDeliveredOrder
+    if type(order) ~= "table" then order = {}; data.mcfEnchantDeliveredOrder = order end
+    order[#order + 1] = token
+    if #order > 256 then
+        local drop = #order - 128
+        local i
+        for i = 1, drop do applied[order[i]] = nil end
+        local keep = {}
+        for i = drop + 1, #order do keep[#keep + 1] = order[i] end
+        data.mcfEnchantDeliveredOrder = keep
+    end
 -- 附魔台成功音效在玩家位置；铁砧成功音效在铁砧方块所在格。
 -- op 1..3 = 附魔台档位；op 0 = 铁砧合成 / 修复；其余（4..6）是取回材料，不播。
--- ★ settleEnchantment 只在发起结算的那个客户端执行，其他客户端根本不会
---   走到这里；直接调用 Grid.Sound.* 只有发起端能听到。改为把音效请求发进
---   共同事件队列，由根脚本 MCF_EnchantSuccess / MCF_AnvilSuccess 在每个
---   客户端各播一次（坐标从共同记录 / 方块格读取，各端一致）。
+-- 音效请求发进共同事件队列，由根脚本在每个客户端各播一次。
     local op = tonumber(spec.op)
-    if type(Grid.Api) == "table" and type(Grid.Api.SendEventLater) == "function" then
+    if not spec.applyOnly and type(Grid.Api) == "table" and type(Grid.Api.SendEventLater) == "function" then
         if spec.block == "enchanting_table" and op ~= nil and op >= 1 and op <= 3 then
             MCF_Invoke(Grid.Api.SendEventLater, "MCF_EnchantSuccess",
                 tostring(pid), MCF_Target("_mcf"))
@@ -583,6 +604,26 @@ function mcf_enchant_checkout(spec) -- 世界事务的核心侧入口
         or not MCFNet.Int(spec.col, 0, 1000000) or not MCFNet.Int(spec.row, 0, 1000000)
         or (spec.op ~= nil and not MCFNet.Int(spec.op, 0, 6))
         or (spec.block ~= "enchanting_table" and spec.block ~= "anvil") then return false end
+    return MCFNet.SharedCall(settleEnchantment, spec)
+end
+-- 世界包广播的结算结果：各端按同一份绝对值写入共同 data
+function mcf_enchant_deliver(spec)
+    if type(spec) ~= "table" or not MCFNet.Int(spec.pid, 1, 159999)
+        or not MCFNet.Int(spec.dim, 0, 255) or not MCFNet.Int(spec.cost, 0, 1000)
+        or not MCFNet.Int(spec.col, 0, 1000000) or not MCFNet.Int(spec.row, 0, 1000000)
+        or (spec.op ~= nil and not MCFNet.Int(spec.op, 0, 6))
+        or (spec.block ~= "enchanting_table" and spec.block ~= "anvil") then return false end
+    local token = spec.token
+    if type(token) ~= "string" or #token < 1 or #token > 64 or not token:match("^[%w_]+$") then return false end
+    local stack = spec.output
+    if type(stack) ~= "table" or type(stack.item) ~= "string"
+        or #stack.item < 1 or #stack.item > 64 or stack.item:find("[%c|]")
+        or not MCFNet.Int(stack.count, 1, 999) then return false end
+    if stack.dur ~= nil and not MCFNet.Int(stack.dur, 0, 1000000) then return false end
+    if stack.ench ~= nil then
+        if type(stack.ench) ~= "string" or #stack.ench > 240 or stack.ench:find("[^%w_+:]") then return false end
+    end
+    spec.applyOnly = true
     return MCFNet.SharedCall(settleEnchantment, spec)
 end
 -- 本机打开台面时采样已确认维度，仅写入将要发送的意图。

@@ -9,8 +9,7 @@
 --      收端用同一个格子尺寸还原 —— 浮点文本差异、区域设置差异都消失。
 --   3) 去重键 = (世界号, 玩家编号, 发射序号)，写进共同表 data.mcfRanged.shots，
 --      同一发箭回来两次也只建一支。
---   4) 发射端"按下即看到箭"靠本机预览表 SY.preview（纯表现、绝不进 data），
---      事件一到就按同一个 key 撤掉，换成真正的共同记录。
+--   4) 发射端不预画射弹：实体只由共同事件创建，绘制层只读共同记录。
 local __MCF_SCOPE = MCFModules.ranged
 local PJ = __MCF_SCOPE.Projectile
 local SY = {}
@@ -27,16 +26,10 @@ SY.seq = 0
 SY.shotSeq = {}
 -- 待发的销毁通知（物理帧里攒，帧末统一发）
 SY.pendingGone = {}
--- 本机预览（只画不判、绝不进 data）：key -> 预览记录
-SY.preview = {}
 -- 发射端独有的随附字段（物品耐久 / 附魔）：key -> 表。
 -- ★ 只有发射端知道这些，远端记录不需要（落地成掉落、忠诚回收只由发射者生成），
 --   所以**绝不进载荷**，只在本机建记录时贴到那一条记录上。
 SY.localExtras = {}
--- 预览加入顺序（数组，保证遍历顺序确定）
-SY.previewOrder = {}
--- 预览寿命（帧）：事件迟迟不到（掉线 / 通道没开）时自动消失
-SY.PREVIEW_FRAMES = 30
 -- 去重表保留帧数：16 秒足够覆盖乱序到达，又不至于让共同表无限膨胀
 SY.SHOT_TTL = 400
 -- 去重表条目上限：超过就按 TTL 清理一次
@@ -140,56 +133,10 @@ local function ShotSeen(key, frame)
     end
     return false
 end
--- 本机预览 -------------------------------------------------------------
--- 预览只回答"这一箭现在该画在哪"，不参与物理 / 碰撞 / 命中 / 伤害。
-function SY.AddPreview(key, spec, dim, cell)
-    local p = {
-        key = key,
-        arrow = spec.arrow,
-        x = tonumber(spec.x) or 0,
-        y = tonumber(spec.y) or 0,
-        vx = tonumber(spec.vx) or 0,
-        vy = tonumber(spec.vy) or 0,
-        dim = dim or 0,
-        charge = tonumber(spec.charge) or 0,
-        born = Frame(),
-        ttl = SY.PREVIEW_FRAMES,
-        potionBase = spec.potionBase,
-    }
-    SY.preview[key] = p
-    SY.previewOrder[#SY.previewOrder + 1] = key
-    return p
-end
-function SY.DropPreview(key)
-    if key ~= nil then SY.preview[key] = nil end
-end
-function SY.ClearPreviews()
-    SY.preview = {}
-    SY.previewOrder = {}
-end
--- 物理帧推进：预览直线飞行（只有几帧，重力可以忽略）
+-- 本机随附字段回收 -----------------------------------------------------
+-- 随附字段只挂在发射端，正常情况会被 SY.Build 取走；
+-- 若这一箭最终没建成记录（预检失败 / 事件被关），60 帧后清掉。
 function SY.Step(frame)
-    local n = #SY.previewOrder
-    if n == 0 then return end
-    local dt = 1 / 25
-    local keep = {}
-    for i = 1, n do
-        local key = SY.previewOrder[i]
-        local p = SY.preview[key]
-        if type(p) == "table" then
-            p.ttl = (p.ttl or 0) - 1
-            p.x = p.x + p.vx * dt
-            p.y = p.y + p.vy * dt
-            if p.ttl > 0 then
-                keep[#keep + 1] = key
-            else
-                SY.preview[key] = nil
-            end
-        end
-    end
-    SY.previewOrder = keep
--- 随附字段的兜底回收：只挂在发射端、正常情况会被 SY.Build 取走；
--- 若这一箭最终没建成记录（预检失败 / 事件被关），别让它一直留着
     local extras, stale = SY.localExtras, nil
     for k, v in pairs(extras) do
         local born = tonumber(type(v) == "table" and v.born or nil) or 0
@@ -197,13 +144,10 @@ function SY.Step(frame)
             stale = stale or {}
             stale[#stale + 1] = k
         end
-    end    if stale then
+    end
+    if stale then
         for i = 1, #stale do extras[stale[i]] = nil end
     end
-end
--- 绘制层遍历用（返回顺序表 + 记录表，调用方按 key 取）
-function SY.PreviewList()
-    return SY.previewOrder, SY.preview
 end
 --  发射：共同事件（发射端也走这里） -----------------------------------
 -- spec = {
@@ -281,8 +225,6 @@ function SY.SubmitShot(spec)
         PJ.Warn("shotlen", "shot payload too long: " .. #payload)
         return false
     end
--- 本地即时显示：发射端在事件回环前先看到自己这一箭（纯表现）
-    SY.AddPreview(key, spec, dim, cell)
 -- 发射端独有的随附字段（三叉戟的耐久 / 附魔）：只留在本机，等下建记录时贴上去
 -- ★ 字段名不能用 local（Lua 关键字），统一叫 extra；带出生帧用于兜底回收
     if type(spec.extra) == "table" then
@@ -323,16 +265,12 @@ function SY.Build(o)
     if arrowId == nil then return nil end
     if not PJ.CanCreate() then
         PJ.Warn("cap", "CreateProjectile skipped: cap reached")
-        SY.DropPreview(o.key)
         return nil
     end
     local frame = Frame()
     local rec = PJ.CreateProjectile(arrowId, o.x, o.y, o.vx, o.vy,
         o.owner, o.team, frame, nil, o.dim)
-    if rec == nil then
-        SY.DropPreview(o.key)
-        return nil
-    end
+    if rec == nil then return nil end
     rec.charge = tonumber(o.charge) or 0
 -- 以下是"共同的记录字段"：所有端都由同一份载荷写入，形状必然一致
     if o.colour ~= nil then rec.potionColourIndex = o.colour end
@@ -356,7 +294,6 @@ function SY.Build(o)
     end
 -- 登记发射键：MCF_ArrowGone 靠它反查要销毁的记录
     if o.key ~= nil then SY.shotSeq[rec.id] = o.key end
-    SY.DropPreview(o.key)
     return rec
 end
 --  接收：发射
@@ -403,11 +340,7 @@ function SY.OnShotCurrent(seg, params)
     end
     local key = tostring(pid) .. ":" .. tostring(seq)
     local frame = Frame()
-    if ShotSeen(key, frame) then
--- 重复包：本机若还挂着同键预览，一并撤掉 —— 真实记录已经在，预览不该继续画
-        SY.DropPreview(key)
-        return false
-    end
+    if ShotSeen(key, frame) then return false end
     local cell = CellSize()
     local colour, base, kind, loyalty, impaling, piercing = nil, nil, nil, 0, 0, 0
     for i = 14, #seg do
@@ -570,5 +503,4 @@ function SY.Reset()
     SY.shotSeq = {}
     SY.pendingGone = {}
     SY.localExtras = {}
-    SY.ClearPreviews()
 end

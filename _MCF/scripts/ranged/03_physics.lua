@@ -272,8 +272,7 @@ function PH.Step(frame)
             end
         end
     end
--- ★ 本机预览也在这里推进（只有几帧，直线飞行）：它是**表现层**，不参与
---   碰撞 / 命中 / 伤害，事件一到就按 key 撤掉换成真正的共同记录。
+-- ★ 发射端随附字段的兜底回收（长时间没建成记录时清掉本机残留）。
     local SY = __MCF_SCOPE.Sync
     if type(SY) == "table" and type(SY.Step) == "function" then
         MCF_Invoke(SY.Step, frame)

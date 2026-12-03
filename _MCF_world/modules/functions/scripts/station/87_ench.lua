@@ -1434,8 +1434,7 @@ function ST.EnchSeedReroll(teamId) -- 兼容外部主动刷新请求；共同接
     if ST.EnchBroadcast("MCF_EnchSeed", team .. "|" .. seed) then return seed end
     return 0
 end
--- 台面记录按玩家分桶，结算只在该玩家的那一端做：各端经验余额与背包空间并不相同，
--- 各自重跑结算会让"台面清空"分叉，重进时按主机基线把已经交付的物品又读回来。
+-- 台面记录按玩家分桶：结算由该玩家所在端发起，其余端按绝对值回执照抄。
 local function LocalSide()
     if type(GetLocalClientIndex) ~= "function" then return nil end
     local n = tonumber(GetLocalClientIndex())
@@ -1449,6 +1448,24 @@ local function IsMine(pid)
     local p = tonumber(pid)
     if p == nil then return false end
     return math.floor(p / 10000) == side
+end
+-- ===== 事件发送队列 =====
+-- 事件回调里直接 SendScriptEvent 可能被引擎丢弃，统一挪到物理帧再发。
+local DELIVER_TTL = 600
+local DELIVER_TRIES = 3
+local DELIVER_GAP = 10
+local OUTBOX_MAX = 128
+local function Outbox()
+    local q = ST.enchOutbox
+    if type(q) ~= "table" then q = {}; ST.enchOutbox = q end
+    return q
+end
+local function QueuePacket(payload)
+    if type(payload) ~= "string" or payload == "" then return false end
+    local q = Outbox()
+    if #q >= OUTBOX_MAX then return false end
+    q[#q + 1] = { payload = payload, expires = (ST.frame or 0) + DELIVER_TTL, tries = 0 }
+    return true
 end
 -- 清空结果按绝对值广播，其他端只照抄：T 带剩余物与青金石余量，V 带两格是否清空
 local function SendConsume(rec, kind, clearLeft, clearRight)
@@ -1468,7 +1485,7 @@ local function SendConsume(rec, kind, clearLeft, clearRight)
         seg[#seg + 1] = clearLeft == 1 and 1 or 0
         seg[#seg + 1] = clearRight == 1 and 1 or 0
     end
-    return ST.EnchBroadcast("MCF_EnchOrder", table.concat(seg, "|"))
+    return QueuePacket(table.concat(seg, "|"))
 end
 -- 收到清空回执：只写台面，不结算。版本号不大于本机的包直接丢（幂等）
 local function ApplyConsume(seg)
@@ -1503,12 +1520,126 @@ local function ApplyConsume(seg)
     if (tonumber(r.seq) or 0) < rev then r.seq = rev end
     return true
 end
+-- ===== 交付结果广播 =====
+-- 交付按绝对值写给所有端：单条事件参数按 112 字节封顶，物品串按 40 字节切段。
+local DELIVER_BYTES = 40
+local MAX_PARTS = 64
+function ST.EnchQueueDeliver(spec)
+    if type(spec) ~= "table" or type(spec.output) ~= "table" then return false end
+    local token = tostring(spec.token or "")
+    if token == "" or type(spec.output.item) ~= "string" or spec.output.item == "" then return false end
+    local sent = ST.enchDelivered
+    if type(sent) ~= "table" then sent = {}; ST.enchDelivered = sent end
+    if sent[token] then return true end
+    local stack = spec.output
+    local body = table.concat({ stack.item, math.floor(tonumber(stack.count) or 0),
+        math.floor(tonumber(stack.dur) or 0), PackEnch(stack.ench) or "" }, "|")
+    local total = math.max(1, math.ceil(#body / DELIVER_BYTES))
+    if total > MAX_PARTS then return false end
+    local head = table.concat({ "D", token, math.floor(tonumber(spec.pid) or 0),
+        math.floor(tonumber(spec.dim) or 0), math.floor(tonumber(spec.col) or 0),
+        math.floor(tonumber(spec.row) or 0), math.floor(tonumber(spec.cost) or 0),
+        math.floor(tonumber(spec.op) or 0), (spec.block == "anvil") and "V" or "T" }, "|")
+    local packets, i = {}, 1
+    while i <= total do
+        local chunk = string.sub(body, (i - 1) * DELIVER_BYTES + 1, i * DELIVER_BYTES)
+        local packet = head .. "|" .. i .. "|" .. total .. "|" .. chunk
+        if #string.format("%q", packet) > 112 then
+            STLog("ench deliver too long: " .. token)
+            return false
+        end
+        packets[#packets + 1] = packet
+        i = i + 1
+    end
+    local q = Outbox()
+    if #q + #packets > OUTBOX_MAX then return false end
+    for i = 1, #packets do
+        q[#q + 1] = { payload = packets[i], expires = (ST.frame or 0) + DELIVER_TTL, tries = 0 }
+    end
+    sent[token] = true
+    sent.n = (tonumber(sent.n) or 0) + 1
+    if sent.n > 512 then ST.enchDelivered = { [token] = true, n = 1 } end
+    return true
+end
+-- 收端按 token 重组分片；到齐后交给核心包写入共同 data
+local function ApplyDeliver(seg)
+    local token = seg[2]
+    local pid = math.floor(tonumber(seg[3]) or 0)
+    local dim = math.floor(tonumber(seg[4]) or 0)
+    local col = math.floor(tonumber(seg[5]) or 0)
+    local row = math.floor(tonumber(seg[6]) or 0)
+    local cost = math.floor(tonumber(seg[7]) or -1)
+    local op = math.floor(tonumber(seg[8]) or -1)
+    local kind = seg[9]
+    local part = math.floor(tonumber(seg[10]) or 0)
+    local total = math.floor(tonumber(seg[11]) or 0)
+    if type(token) ~= "string" or token == "" or #token > 64 or not token:match("^[%w_]+$")
+        or pid <= 0 or pid > 159999 or col < 0 or row < 0 or cost < 0 or op < 0 or op > 6
+        or (kind ~= "T" and kind ~= "V") or part < 1 or total < 1 or part > total or total > MAX_PARTS then
+        return false
+    end
+    local now = ST.frame or 0
+    local rx = ST.enchDeliverRx
+    if type(rx) ~= "table" then rx = {}; ST.enchDeliverRx = rx end
+    local k, v
+    for k, v in pairs(rx) do
+        if now > (tonumber(v.expires) or 0) then rx[k] = nil end
+    end
+    local buf = rx[token]
+    if type(buf) ~= "table" or buf.total ~= total then
+        buf = { total = total, got = 0, parts = {}, expires = now + DELIVER_TTL,
+            pid = pid, dim = dim, col = col, row = row, cost = cost, op = op, kind = kind }
+        rx[token] = buf
+    end
+    if buf.parts[part] ~= nil then return true end
+    buf.parts[part] = seg[12] or ""
+    buf.got = buf.got + 1
+    if buf.got < buf.total then return true end
+    rx[token] = nil
+    local body = table.concat(buf.parts)
+    local item, countS, durS, ench = body:match("^([^|]+)|(%d+)|(%d+)|(.*)$")
+    local count, dur = tonumber(countS), tonumber(durS)
+    if item == nil or count == nil or count < 1 or dur == nil then return false end
+    local spec = { token = token, pid = buf.pid, dim = buf.dim, col = buf.col, row = buf.row,
+        cost = buf.cost, op = buf.op, block = (buf.kind == "V") and "anvil" or "enchanting_table",
+        output = { item = item, count = count, dur = (dur > 0) and dur or nil,
+            ench = (ench ~= "") and ench or nil } }
+    return MCF_CallScript(MCF_Target("_mcf"), -1, "mcf_enchant_deliver", { spec }, nil) == true
+end
+-- 物理帧：每包先发一次，10 帧后再补发一次（收端按 token / 分片幂等）
+function ST.EnchFlushDeliver()
+    local q = ST.enchOutbox
+    if type(q) ~= "table" or #q == 0 then return end
+    local now = ST.frame or 0
+    local keep = {}
+    for i = 1, #q do
+        local job = q[i]
+        if now <= (job.expires or 0) then
+            if job.first == nil then
+                if ST.EnchBroadcast("MCF_EnchOrder", job.payload) then
+                    job.first = now
+                    keep[#keep + 1] = job
+                else
+                    job.tries = (tonumber(job.tries) or 0) + 1
+                    if job.tries < DELIVER_TRIES then keep[#keep + 1] = job end
+                end
+-- 补发一次就够：收端按 token / 分片幂等，多余的重复包只会白白占带宽
+            elseif now - job.first < DELIVER_GAP then
+                keep[#keep + 1] = job
+            else
+                ST.EnchBroadcast("MCF_EnchOrder", job.payload)
+            end
+        end
+    end
+    ST.enchOutbox = (#keep > 0) and keep or nil
+end
 local function payAndDeliver(pid, rec, anvil, cost, output, op) -- 核心包一次确认费用与出货
-    local token = string.format("ench_%d_%d_%d_%d_%d_%d_%d", pid, rec.dim or 0, rec.col, rec.row, rec.revision or 0,
-        anvil and 1 or 0, op)
+    local token = string.format("e%d_%d_%d%s", pid, rec.revision or 0, op, anvil and "v" or "t")
     local spec = { pid = pid, dim = rec.dim or 0, col = rec.col, row = rec.row, cost = cost, token = token,
         block = anvil and "anvil" or "enchanting_table", output = output, op = op }
-    return MCF_CallScript(MCF_Target("_mcf"), -1, "mcf_enchant_checkout", { spec }, nil) == true
+    local ok = MCF_CallScript(MCF_Target("_mcf"), -1, "mcf_enchant_checkout", { spec }, nil) == true
+    if ok then ST.EnchQueueDeliver(spec) end
+    return ok
 end
 local function orderTable(pid, rec, option) -- 余额、词条和青金石均通过后提交档位
     local pick = rec.offers and rec.offers[option]
@@ -1567,6 +1698,13 @@ function ST.EnchOrder(payload) -- 共同事件只接收位置、玩家、版本�
         local seg = {}
         for part in (payload .. "|"):gmatch("(.-)|") do seg[#seg + 1] = part end
         return ApplyConsume(seg)
+    end
+-- 交付包的分片正文里带 "|"，只能按头部定长段解析，剩下的整段当分片
+    if string.sub(payload, 1, 2) == "D|" then
+        local token, pidS, dimS, colS, rowS, costS, opS, kind, partS, totalS, chunk =
+            payload:match("^D|([^|]+)|(%d+)|(%d+)|(%d+)|(%d+)|(%d+)|(%d+)|([TV])|(%d+)|(%d+)|(.*)$")
+        if token == nil then return false end
+        return ApplyDeliver({ "D", token, pidS, dimS, colS, rowS, costS, opS, kind, partS, totalS, chunk })
     end
     local ps, dim, c, row, kind, rev, op = payload:match("^(%d+)|(%d+)|(%d+)|(%d+)|([TV])|(%d+)|(%d)$")
     local pid = tonumber(ps)

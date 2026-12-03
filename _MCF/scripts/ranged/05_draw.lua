@@ -6,8 +6,6 @@ local DR = {}
 __MCF_SCOPE.Draw = DR
 -- 本机绘制缓存：id -> { fxId, x, y, angle }
 DR.cache = {}
--- 本机预览的绘制缓存：发射键 -> { fxId, x, y }（预览不是共同记录，单独一张表）
-DR.previewCache = {}
 -- 命中特效列表（一次性，播完就丢）
 DR.hits = {}
 --  引擎调用（统一走 MCF_Invoke，失败不抛错）
@@ -217,45 +215,6 @@ function DR.Frame(timeDelta)
         if not alive[id] then
             KillEffect(entry.fxId)
             DR.cache[id] = nil
-        end
-    end
---  本机预览：发射端在共同事件回环前先看到自己这一箭。
---  ★ 这是**纯表现**：不进 data、不参与碰撞与命中；事件一到 SY 就把这条预览
---    删掉，下面这张缓存跟着回收，换成真正的共同记录的绘制实体。
-    local SY = __MCF_SCOPE.Sync
-    if type(SY) == "table" and type(SY.PreviewList) == "function" then
-        local order, map = SY.PreviewList()
-        local aliveP = {}
-        local pViewDim = math.floor((Blocks ~= nil and Blocks.viewDim) or 0)
-        if type(order) == "table" then
-            for i = 1, #order do
-                local key = order[i]
-                local p = (type(map) == "table") and map[key] or nil
-                if type(p) == "table" and math.floor(tonumber(p.dim) or 0) == pViewDim then
-                    aliveP[key] = true
-                    local entry = DR.previewCache[key]
-                    if entry == nil then
-                        local dx, dy = AimDir(p.vx or 0, p.vy or 0)
-                        local fxId = SpawnEffect(ProjectileEffectFile(p), p.x, p.y, dx, dy)
-                        if fxId ~= nil then
-                            DR.previewCache[key] = { fxId = fxId, x = p.x, y = p.y }
-                        end
-                    else
-                        entry.x = entry.x + ((p.x or entry.x) - entry.x) * 0.5
-                        entry.y = entry.y + ((p.y or entry.y) - entry.y) * 0.5
-                        local dx, dy = AimDir(p.vx or 0, p.vy or 0)
-                        if not MoveEffect(entry.fxId, entry.x, entry.y, dx, dy) then
-                            entry.fxId = SpawnEffect(ProjectileEffectFile(p), entry.x, entry.y, dx, dy)
-                        end
-                    end
-                end
-            end
-        end
-        for key, entry in pairs(DR.previewCache) do
-            if not aliveP[key] then
-                KillEffect(entry.fxId)
-                DR.previewCache[key] = nil
-            end
         end
     end
 --  顺带推进"插住的箭"的到期清理（08_stuck）
