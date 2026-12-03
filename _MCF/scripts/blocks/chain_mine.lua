@@ -205,6 +205,15 @@ function CM.Execute(record, pid, slot, col, row, name, generation, sequence)
     local definition = nil
     if entry ~= nil then definition = ActorCall("mcf_items_define", { entry.item }, nil) end  -- 手持物品定义
     local tool = definition and definition.tool or nil  -- 与普通破坏同口径：只影响速度与掉落过滤
+-- 连锁也复用玩家手持词条：时运 / 精准采集按同一份共同记录结算。
+    local heldEnch = nil
+    if type(entry) == "table" and entry.ench ~= nil then
+        heldEnch = entry.ench
+        if type(heldEnch) == "string" and type(MCF_ENCH) == "table"
+            and type(MCF_ENCH.Unpack) == "function" then
+            heldEnch = MCF_ENCH.Unpack(heldEnch)
+        end
+    end
 -- 工具规则终审：矿石必须镐子；原木空手或斧头（其它工具 / 物品一律不连锁）
     if not CM.ToolAllowed(targetDef, entry ~= nil and entry.item or "", tool) then return false end
 -- 起始格已经破坏，剩余连锁上限 = 总上限 - 1（起点那格已由普通挖掘结算）
@@ -230,13 +239,18 @@ function CM.Execute(record, pid, slot, col, row, name, generation, sequence)
                 Grid.Actions.shared = true
                 Grid.Actions.dropSeed = dropSeed
             end
-            local removed = Blocks.Remove(cell.col, cell.row, false, "player", tool)  -- 掉落/植物连根/钩子全复用
+            local removed = Blocks.Remove(cell.col, cell.row, false, "player", tool, heldEnch)  -- 掉落/植物连根/钩子全复用
             if Grid.Actions ~= nil then
                 Grid.Actions.shared = sharedSaved
                 Grid.Actions.dropSeed = seedSaved
             end
             if removed then
                 RememberEdit(cell.col, cell.row)
+-- 逐格经验球：与普通破坏同一口径，key 里的 dropSeed 已带格序号，逐格互不重复
+                if type(Grid.ExperienceOrbs) == "table"
+                    and type(Grid.ExperienceOrbs.SpawnOreXP) == "function" then
+                    Grid.ExperienceOrbs.SpawnOreXP(name, cell.col, cell.row, Blocks.viewDim, dropSeed)
+                end
                 broken = broken + 1
                 exhaustionTotal = exhaustionTotal + cfg.ExhaustionPerBlock
 -- 每格按普通破坏同口径扣工具耐久；工具中途挖断后续格自动空手继续（空槽调用无副作用）

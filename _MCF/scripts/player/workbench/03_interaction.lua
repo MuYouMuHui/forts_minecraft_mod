@@ -18,7 +18,8 @@ end
 local function BenchHandler(actor)
     return {
         cursorGet = function() return __MCF_SCOPE.WB.cursor end,
-        cursorSet = function(item, count, dur)
+-- 拖动平分引擎回调：写光标时把耐久 / 附魔一起带（否则工作台里拖动工具会洗耐久、掉词条）
+        cursorSet = function(item, count, dur, ench)
             local n = math.floor(tonumber(count) or 0)
             if type(item) ~= "string" or item == "" or n <= 0 then
                 __MCF_SCOPE.WB.cursor = nil
@@ -32,6 +33,7 @@ local function BenchHandler(actor)
             cursor.item = item
             cursor.count = n
             if dur ~= nil then cursor.dur = tonumber(dur) end
+            if ench ~= nil then cursor.ench = ench end
         end,
         maxStack = function(item) return __MCF_SCOPE.MaxStackOf(item) end,
         get = function(key)
@@ -44,17 +46,17 @@ local function BenchHandler(actor)
             end
             return __MCF_SCOPE.P.Slot(actor, key)
         end,
-        set = function(key, item, count, dur)
+        set = function(key, item, count, dur, ench)
             local n = math.floor(tonumber(count) or 0)
             if type(key) == "string" then
                 local index = tonumber(string.match(key, "^b(%d+)$"))
                 if index == nil then return false end
-                if n > 0 then return __MCF_SCOPE.SetCell(actor, index, item, n, dur) end
+                if n > 0 then return __MCF_SCOPE.SetCell(actor, index, item, n, dur, ench) end
                 return __MCF_SCOPE.SetCell(actor, index, nil, 0)
             end
             if type(__MCF_SCOPE.P.SetSlot) ~= "function" then return false end
             local ok
-            if n > 0 then ok = __MCF_SCOPE.P.SetSlot(actor, key, item, n, dur)
+            if n > 0 then ok = __MCF_SCOPE.P.SetSlot(actor, key, item, n, dur, ench)
             else ok = __MCF_SCOPE.P.SetSlot(actor, key, nil, 0) end
             if ok then __MCF_SCOPE.WB.BroadcastSlot(actor, key) end
             return ok
@@ -131,12 +133,14 @@ local function ShiftCellToBag(actor, cell)
     -- 表现出来就是"手持物品被凭空清除"（本轮修的 bug）。
     local held = __MCF_SCOPE.WB.cursor
     local item, count, dur = cur.item, math.floor(tonumber(cur.count) or 0), cur.dur
+    local ench = cur.ench
     __MCF_SCOPE.SetCell(actor, cell, nil, 0)
     __MCF_SCOPE.WB.cells[cell] = nil
-    __MCF_SCOPE.WB.cursor = { item = item, count = count, dur = dur }
+-- 耐久 / 附魔跟物走：借光标当临时载体时一并带上（否则退回背包时词条就没了）
+    __MCF_SCOPE.WB.cursor = { item = item, count = count, dur = dur, ench = ench }
     local left = __MCF_SCOPE.ReturnCursorToInventory(actor, count)
     if left > 0 then
-        __MCF_SCOPE.WB.cursor = { item = item, count = left, dur = dur }
+        __MCF_SCOPE.WB.cursor = { item = item, count = left, dur = dur, ench = ench }
         __MCF_SCOPE.WB.DropCursor(actor, left)
     end
     -- 退还的是"格子里的那摞"，手上原有的必须原样放回
@@ -160,8 +164,10 @@ local function ShiftSlotIntoCells(actor, slot)
             and cur.count < maxStack then
             local add = math.min(maxStack - cur.count, remaining)
             if add > 0 then
-                __MCF_SCOPE.SetCell(actor, i, item, cur.count + add, cur.dur or entry.dur)
-                __MCF_SCOPE.WB.cells[i] = { item = item, count = cur.count + add, dur = cur.dur or entry.dur }
+                local keepEnch = cur.ench or entry.ench
+                __MCF_SCOPE.SetCell(actor, i, item, cur.count + add, cur.dur or entry.dur, keepEnch)
+                __MCF_SCOPE.WB.cells[i] = { item = item, count = cur.count + add,
+                    dur = cur.dur or entry.dur, ench = keepEnch }
                 remaining = remaining - add
                 moved = true
             end
@@ -172,16 +178,17 @@ local function ShiftSlotIntoCells(actor, slot)
         if remaining <= 0 then break end
         if __MCF_SCOPE.WB.cells[i] == nil then
             local add = math.min(maxStack, remaining)
-            __MCF_SCOPE.SetCell(actor, i, item, add, entry.dur)
-            __MCF_SCOPE.WB.cells[i] = { item = item, count = add, dur = entry.dur }
+-- 耐久 / 附魔跟物走：整格搬进工作台带着背包格里的耐久与词条
+            __MCF_SCOPE.SetCell(actor, i, item, add, entry.dur, entry.ench)
+            __MCF_SCOPE.WB.cells[i] = { item = item, count = add, dur = entry.dur, ench = entry.ench }
             remaining = remaining - add
             moved = true
         end
     end
     if moved then
--- 残量回写带上原耐久（工具整组搬进工作台后，背包里的零头不回满）
+-- 残量回写带上原耐久与原附魔（工具整组搬进工作台后，背包里的零头不回满、不掉词条）
         if remaining > 0 then
-            __MCF_SCOPE.P.SetSlot(actor, slot, item, remaining, entry.dur)
+            __MCF_SCOPE.P.SetSlot(actor, slot, item, remaining, entry.dur, entry.ench)
         else
             __MCF_SCOPE.P.SetSlot(actor, slot, nil, 0)
         end
@@ -552,6 +559,20 @@ function __MCF_SCOPE.WB.OnFrame(timeDelta, shiftDown)
         end)
         return
     end
+-- 遮罩时钟优先共用背包的墙钟；取不到时再按显示帧步长自行累加
+    local clock = nil  -- 遮罩秒数
+    if type(MCFModules) == "table" and type(MCFModules.inventory_ui) == "table"
+        and type(MCFModules.inventory_ui.EnchGlintNow) == "function" then
+        clock = MCFModules.inventory_ui.EnchGlintNow(timeDelta)
+    end
+    if clock == nil then
+        local step = tonumber(timeDelta) or (1 / 60)  -- 兜底秒步长
+        if step > 1 then step = step / 1000 end
+        if step <= 0 or step > 0.25 then step = 1 / 60 end
+        clock = (tonumber(__MCF_SCOPE.WB.glintClock) or 0) + step
+    end
+    __MCF_SCOPE.WB.glintClock = clock
+    __MCF_SCOPE.WB.glintCounter = clock * 60
 -- 右键拖动：Shift = 平分；否则 = 逐格放 1 个（每帧按当前 Shift 现判）
     if __MCF_SCOPE.WB.rightHeld then
         local actor = __MCF_SCOPE.WB.actor

@@ -94,6 +94,7 @@ __MCF_SCOPE.SID.Load("scripts/blocks/chest_break.lua")  -- 箱子被破坏时吐
 __MCF_SCOPE.SID.Load("scripts/blocks/bucket.lua")  -- 桶：对水/岩浆右键收集与倾倒
 __MCF_SCOPE.SID.Load("scripts/blocks/bottle.lua")  -- 玻璃瓶：对水方块右键装水成水瓶
 __MCF_SCOPE.SID.Load("scripts/blocks/fluid.lua")  -- 液体流动模拟（MC 式扩散/断源消退）
+__MCF_SCOPE.SID.Load("scripts/blocks/gravity.lua")  -- 沙子 / 铁砧下落（主机权威 + 落地结算）
 __MCF_SCOPE.SID.Load("scripts/selection.lua")  -- 鼠标方块选框（黑色 / 彩色切换）
 -- 快捷键绑定真源：必须在所有读按键的脚本（selection / debugdump / input）之前装载。
 -- 它只提供"这个键是不是某个动作"和修饰键状态，不改任何游戏数据。
@@ -140,6 +141,8 @@ __MCF_SCOPE.SID.Load("scripts/bedwars/shop_catalog.lua")  -- 配置编译 / 物�
 __MCF_SCOPE.SID.Load("scripts/bedwars/shop.lua")  -- 购买 UI（主包自建，不依赖 _MCF_world）
 __MCF_SCOPE.SID.Load("scripts/bedwars/drops.lua")  -- 岛屿资源掉落发生器（帧号计时器）
 __MCF_SCOPE.SID.Load("scripts/bedwars/experience.lua")  -- 经验 / 等级 / 经验条
+__MCF_SCOPE.SID.Load("scripts/player/experience_orbs.lua")
+__MCF_SCOPE.SID.Load("scripts/player/orb_view.lua")
 __MCF_SCOPE.SID.Load("scripts/bedwars/deathexp.lua")  -- 死亡经验：保留 / 一半 / 全部（击中句柄 + 转移给击杀者）
 __MCF_SCOPE.SID.Load("scripts/bedwars/return_charge.lua")  -- 回城火药：右键读条 5 秒回主岛
 -- 起床战争：持有量上限的定期兜底清扫。
@@ -176,7 +179,7 @@ __MCF_SCOPE.SID.Load("scripts/rules/init.lua")  -- 规则模块（原 _MCF_rules
 MCF = {}
 MCF.Path = __MCF_SCOPE.SID.ModPath
 MCF.Name = "Forts Minecraft Beta"
-MCF.Version = "0.8.2"
+MCF.Version = "0.8.3"
 -- 开局标题：每局只显示一次（依赖 3806137280 的 DynamicUI）
 MCF.titleShown = false
 MCF.titleTryFrame = nil
@@ -609,6 +612,19 @@ function mcf_api_IsSolidWorld(x, y)
     if top == nil then return true end
     return (top - y) * mcf_api_GetUpSign() >= 0
 end
+-- 掉落物共同碰撞以实体维度查询地形，预测格和摄像机不参与。
+function mcf_api_ItemTerrain(dim, kind, x, y)
+    local fn = kind == "solid" and mcf_api_IsSolidWorld or kind == "surface" and mcf_api_SurfaceAtWorld
+        or kind == "liquid" and mcf_api_LiquidAtWorld
+    if not fn then return nil end
+    local previous = Blocks.SetPredictBlind(true)
+    local ok, value
+    if Blocks.viewDim == dim then ok, value = pcall(fn, x, y, 1)
+    else ok, value = pcall(Blocks.WithViewDim, dim, fn, x, y, 1) end
+    Blocks.SetPredictBlind(previous)
+    if not ok then error(value, 0) end
+    return value
+end
 -- 某个网格格是否参与碰撞（人物物理用；床这类半格方块仍然算实心）
 function mcf_api_IsSolidCell(col, row)
     return Blocks.IsSolid(col, row)
@@ -751,7 +767,7 @@ function mcf_api_SetMiningActor(x, y)
     end
     return false
 end
-function mcf_api_SetHeldBlock(name, tool, tier)
+function mcf_api_SetHeldBlock(name, tool, tier, ench)
     if Blocks.Mining == nil then return false end
     if type(name) ~= "string" then name = "" end
     Blocks.Mining.heldBlock = name
@@ -769,6 +785,13 @@ function mcf_api_SetHeldBlock(name, tool, tier)
     end
     if lv > maxTier then lv = maxTier end
     Blocks.Mining.heldTier = lv
+-- 手持词条：效率 / 精准采集 / 时运 都从这里取；打包字符串当场解成表。
+    local e = ench
+    if type(e) == "string" and type(MCF_ENCH) == "table"
+        and type(MCF_ENCH.Unpack) == "function" then
+        e = MCF_ENCH.Unpack(e)
+    end
+    Blocks.Mining.heldEnch = (type(e) == "table") and e or nil
     return true
 end
 -- 鼠标指着的这一格现在能不能挖：

@@ -187,8 +187,8 @@ function mcf_dim_request(dim)
     end
     local pid = mcf_dim_self_pid()
     if pid == nil then return { ok = false, err = "no_player" } end
-    local seq = (tonumber(Dim.switchSeq) or 0) + 1
-    Dim.switchSeq = seq
+    local seq = Dim.Switch.NextSequence(pid)
+    if not seq then return { ok = false, err = "sequence" } end
     local payload = tostring(pid) .. "|" .. tostring(seq) .. "|" .. tostring(target)
     Grid.Api.SendEventLater("MCF_DimSwitch", payload, MCF_Target("_mcf"))
     return { ok = true, pid = pid, seq = seq, dim = target }

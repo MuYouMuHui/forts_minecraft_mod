@@ -12,7 +12,24 @@ local function IsRetired(state, key)
     local expires = state.retiredKeys and state.retiredKeys[key]
     return expires ~= nil and (tonumber(data.mcfFrame) or 0) <= expires
 end
+local fragments
+function __MCF_SCOPE.Items.BindSpawnFragments()
+    local world = Grid.Api.WorldSerial()
+    if not data.mcfDropFragments or data.mcfDropFragments.world ~= world then
+        data.mcfDropFragments = { world = world, byKey = {}, count = 0 }
+    end
+    fragments = data.mcfDropFragments
+end
+local function pruneFragments(frame)
+    for key, record in pairs(fragments.byKey) do
+        if frame - record.stamp > spawnTTL then
+            fragments.byKey[key] = nil
+            fragments.count = fragments.count - 1
+        end
+    end
+end
 function __MCF_SCOPE.Items.PruneSpawnKeys(frame)
+    if fragments and fragments.count > 0 and frame % 25 == 0 then pruneFragments(frame) end
     local state = data and data.mcfItems
     if not state or not state.retiredKeys then return end
     for key, expires in pairs(state.retiredKeys) do
@@ -146,15 +163,13 @@ function __MCF_SCOPE.Items.TakeStrict(id, amount, pid, frame, seq)
         Retire(state, it.key)
         __MCF_SCOPE.DeleteView(id)
         -- 共同拾取已在此帧扣账，不再广播迟到的绝对删除。
-        __MCF_SCOPE.ItemsLog(string.format("take id=%s item=%s x%d -> REMOVED strict total=%d",
-            tostring(id), tostring(item), take, #state.items))
+        if MCFLog then MCFLog.Count("drop_claim") end
         return { ok = true, item = item, granted = take, left = 0, token = token }
     end
     it.count = left
 -- 数量变了再同步一次：capacity 至少 = consumed + left，后续部分拾取仍有额度
     __MCF_SCOPE.Items.SyncCapacity(state, it)
-    __MCF_SCOPE.ItemsLog(string.format("take id=%s item=%s x%d -> left=%d strict total=%d",
-        tostring(id), tostring(item), take, left, #state.items))
+    if MCFLog then MCFLog.Count("drop_claim") end
     return { ok = true, item = item, granted = take, left = left, token = token }
 end
 -- 玩家拾取的权威入口（共同事件里调用；外部模组也可以直接调）：
@@ -184,6 +199,7 @@ function mcf_items_get(id)
         pickupDelay = it.pickupDelay,
         dim = __MCF_SCOPE.ItemDimOf(it),
         dur = it.dur,
+        ench = it.ench,
     }
 end
 function __MCF_SCOPE.Items.CanSpawn(item, x, y, key, state)
@@ -192,7 +208,8 @@ function __MCF_SCOPE.Items.CanSpawn(item, x, y, key, state)
     local s = state or (data and data.mcfItems) or {}
     return not key or key == "" or (not (s.byKey and s.byKey[key]) and not IsRetired(s, key))
 end
-function __MCF_SCOPE.Items.Spawn(item, count, x, y, key, vx, vy, pickupDelay, drag, dim, dur)
+function __MCF_SCOPE.Items.Spawn(item, count, x, y, key, vx, vy, pickupDelay, drag, dim, dur, ench)
+    if item == "experience_orb" then return Grid.ExperienceOrbs.Spawn(count, x, y, dim, key) end
     if __MCF_SCOPE.Config.Enabled == false then return false end
     if type(item) ~= "string" or item == "" then return false end
     x, y = tonumber(x), tonumber(y)
@@ -202,7 +219,7 @@ function __MCF_SCOPE.Items.Spawn(item, count, x, y, key, vx, vy, pickupDelay, dr
 -- 不该在主世界被看见、也不该在主世界被捡走。调用方没显式给维度时，
 -- 按本机当前视图维度兜底（本机生成 = 在眼前发生的事）。
     dim = tonumber(dim)
-    if dim == nil then dim = __MCF_SCOPE.CurrentViewDim() else dim = math.floor(dim) end
+    dim = math.floor(dim or 0)
     if dim < 0 then dim = 0 end
     count = math.max(1, math.floor(tonumber(count) or 1))
     local state = __MCF_SCOPE.EnsureShared()
@@ -243,6 +260,8 @@ function __MCF_SCOPE.Items.Spawn(item, count, x, y, key, vx, vy, pickupDelay, dr
         dim = dim,
 -- 耐久随掉落保留（丢地 / 死亡掉落再捡回来不回满）；nil = 满耐久
         dur = (tonumber(dur) ~= nil and tonumber(dur) > 0) and math.floor(tonumber(dur)) or nil,
+-- 附魔随掉落保留（丢地 / 死亡掉落再捡回来不丢词条）；包串在此统一解包
+        ench = __MCF_SCOPE.EnchOf(ench),
     }
     state.items[#state.items + 1] = it
     if it.key ~= nil then state.byKey[it.key] = id end
@@ -250,11 +269,7 @@ function __MCF_SCOPE.Items.Spawn(item, count, x, y, key, vx, vy, pickupDelay, dr
 -- "这条记录最多能发多少"永远从 consumed + capacity 算，不再依赖某个瞬时 count。
     __MCF_SCOPE.Items.SyncCapacity(state, it)
     MCF_Invoke(__MCF_SCOPE.CreateView, it)
-    __MCF_SCOPE.ItemsLog(string.format("spawn id=%d item=%s x%d at=%.0f,%.0f key=%s",
-        id, tostring(item), count, it.x, it.y, tostring(it.key or "")))
-    if __MCF_SCOPE.Config.Debug then
-        __MCF_SCOPE.ItemsLog("spawn " .. item .. " x" .. count .. " id=" .. tostring(id) .. " key=" .. tostring(key))
-    end
+    if MCFLog then MCFLog.Count("drop_spawn") end
     return true, it
 end
 function __MCF_SCOPE.Items.Remove(id)
@@ -344,30 +359,51 @@ function __MCF_SCOPE.SpawnNum(value, decimals, blankWhenEmpty)
     if d < 0 then d = 0 elseif d > 6 then d = 6 end
     return string.format("%." .. tostring(d) .. "f", n)
 end
--- 生成正文：item|count|x|y|key|vx|vy|dim|delay|drag[|dur]。
-function __MCF_SCOPE.BuildSpawnPayload(item, count, x, y, key, vx, vy, delay, drag, dim, dur)
+-- 附魔数据规范值：包串/表 -> 数字等级表（掉落生成与载荷解析共用，非法归 nil）
+function __MCF_SCOPE.EnchOf(ench)
+    if ench == nil then return nil end
+    if type(ench) == "string" then
+        if ench == "" then return nil end
+        if type(MCF_ENCH) == "table" and type(MCF_ENCH.Unpack) == "function" then
+            return MCF_ENCH.Unpack(ench)
+        end
+        return nil
+    end
+    if type(ench) ~= "table" or next(ench) == nil then return nil end
+    if type(MCF_ENCH) == "table" and type(MCF_ENCH.Clone) == "function" then
+        return MCF_ENCH.Clone(ench)
+    end
+    return ench
+end
+-- 生成正文：item|count|x|y|key|vx|vy|dim|delay|drag[|dur[|ench]]。
+-- 附魔为包串（MCF_ENCH.Pack），排在耐久段之后；没耐久写 0 占位。
+function __MCF_SCOPE.BuildSpawnPayload(item, count, x, y, key, vx, vy, delay, drag, dim, dur, ench)
     local number = __MCF_SCOPE.SpawnNum -- 定点格式化
     local body = table.concat({ item, count, number(x, 2), number(y, 2), key or "",
         number(vx, 1), number(vy, 1), math.floor(tonumber(dim) or 0),
         number(delay, 2, true), number(drag, 3, true) }, "|")
     local d = tonumber(dur)
-    if d and d > 0 then return body .. "|" .. math.floor(d) end
+    if d and d > 0 then body = body .. "|" .. math.floor(d) end
+    local pack = (type(MCF_ENCH) == "table" and type(MCF_ENCH.Pack) == "function")
+        and MCF_ENCH.Pack(ench) or nil
+    if pack ~= nil then
+        if not (d and d > 0) then body = body .. "|0" end
+        body = body .. "|" .. pack
+    end
     return body
 end
--- 生成载荷保留维度、延迟与耐久；长载荷分片，短载荷沿用单包。
-local dropPartBytes, dropMaxParts = 56, 8 -- 掉落分片预算
-local dropRx, dropRxCount, dropRxWorld = {}, 0, nil -- 仅本机收片状态
-local dropRxFrame = 0 -- 回放定位检测
+-- 生成载荷保留维度、延迟、耐久与附魔；长载荷分片，短载荷沿用单包。
+local dropPartBytes, dropMaxParts = 56, 16 -- 掉落分片预算（长载荷：工具耐久 + 词条）
 -- 排队前预检全部载荷，避免只发送半条记录。
-function __MCF_SCOPE.QueueSpawnBroadcast(item, count, x, y, key, vx, vy, delay, drag, what, dim, dur)
-    local body = __MCF_SCOPE.BuildSpawnPayload(item, count, x, y, key, vx, vy, delay, drag, dim, dur) -- 完整生成记录
+function __MCF_SCOPE.QueueSpawnBroadcast(item, count, x, y, key, vx, vy, delay, drag, what, dim, dur, ench)
+    local body = __MCF_SCOPE.BuildSpawnPayload(item, count, x, y, key, vx, vy, delay, drag, dim, dur, ench) -- 完整生成记录
     local target = MCF_Target("_mcf_items") -- 同主包广播接收入口
     local frame, world = tonumber(data.mcfFrame) or 0, Grid.Api.WorldSerial()
     local short = world .. "|" .. frame .. "|" .. Grid.Api.SyncHash(body) .. "|" .. body
     if Grid.Api.IsSyncPacket(short) then return __MCF_SCOPE.QueueEvent("MCF_DropSpawn", short, target) end
     local total = math.ceil(#body / dropPartBytes) -- 同一正文的原始字节切片数
     if total > dropMaxParts or #__MCF_SCOPE.Items.outbox + total > 512 then
-        __MCF_SCOPE.ItemsLog("spawn queue rejected bytes=" .. #body .. " source=" .. tostring(what))
+        MCFLog.Count("drop_queue_reject", 1, "Warn")
         return false
     end
     local seq = (__MCF_SCOPE.Items.wireSeq or 0) + 1 -- 本机序号仅用于分片重组键
@@ -401,7 +437,7 @@ function __MCF_SCOPE.Items.FlushOutbox()
         if not e then break end
         if not Grid.Api.SendSyncPacket(e.name, e.payload, e.script) then
             e.tries = (e.tries or 0) + 1
-            if e.tries >= 25 then table.remove(q, 1); __MCF_SCOPE.ItemsLog("send expired event=" .. e.name) end
+            if e.tries >= 25 then table.remove(q, 1); MCFLog.Count("drop_send_expired", 1, "Warn") end
             break
         end
         table.remove(q, 1)
@@ -410,9 +446,12 @@ function __MCF_SCOPE.Items.FlushOutbox()
     return n
 end
 -- 本机来源只发送意图，收到共同事件后生成。
-function MCFItems.SpawnBroadcast(item, count, x, y, key, vx, vy, pickupDelay, drag, dim, dur)
+function MCFItems.SpawnBroadcast(item, count, x, y, key, vx, vy, pickupDelay, drag, dim, dur, ench)
     local state = data and data.mcfItems or {} -- 只读共同掉落索引
-    if not __MCF_SCOPE.Items.CanSpawn(item, tonumber(x), tonumber(y), key, state) then return false, nil end
+    if not __MCF_SCOPE.Items.CanSpawn(item, tonumber(x), tonumber(y), key, state) then
+        local dup = key ~= nil and key ~= "" and type(state.byKey) == "table" and state.byKey[key] ~= nil
+        return dup == true, nil
+    end
     dim = tonumber(dim) or __MCF_SCOPE.CurrentViewDim()
     local quant = __MCF_SCOPE.SpawnNum -- 稳定小数编码
     x, y = tonumber(quant(x, 2)), tonumber(quant(y, 2))
@@ -420,19 +459,21 @@ function MCFItems.SpawnBroadcast(item, count, x, y, key, vx, vy, pickupDelay, dr
     vy = tonumber(quant(vy or __MCF_SCOPE.UpSign() * (tonumber(__MCF_SCOPE.Config.SpawnPopSpeed) or 118), 1))
     pickupDelay = pickupDelay and tonumber(quant(pickupDelay, 2, true)) or nil
     drag = drag and tonumber(quant(drag, 3, true)) or nil
-    if type(SendScriptEvent) == "function" then
-        if not key or key == "" then return false end
-        return __MCF_SCOPE.QueueSpawnBroadcast(item, count, x, y, key, vx, vy, pickupDelay, drag, "spawn", dim, dur)
-    end
-    return __MCF_SCOPE.Items.Spawn(item, count, x, y, key, vx, vy, pickupDelay, drag, dim, dur)
+-- 本机先落地：事件丢失也不会出现"扣了背包却没掉东西"
+    local spawned = __MCF_SCOPE.Items.Spawn(item, count, x, y, key, vx, vy, pickupDelay, drag, dim, dur, ench)
+    if type(SendScriptEvent) ~= "function" or not key or key == "" then return spawned == true end
+-- 一次丢弃 = 一次广播：入队后立刻发出，不等下一帧的批量预算
+    local queued = __MCF_SCOPE.QueueSpawnBroadcast(item, count, x, y, key, vx, vy, pickupDelay, drag, "spawn", dim, dur, ench)
+    if queued then __MCF_SCOPE.Items.FlushOutbox() end
+    return spawned == true or queued == true
 end
 -- 跨脚本本机入口仅排队，由主包物理帧发送。
-function mcf_items_spawn_later(item, count, x, y, key, dim, dur)
-    return MCFItems.SpawnBroadcast(item, count, x, y, key, 0, 0, 0.5, 0.8, dim, dur) == true
+function mcf_items_spawn_later(item, count, x, y, key, dim, dur, ench)
+    return MCFItems.SpawnBroadcast(item, count, x, y, key, 0, 0, 0.5, 0.8, dim, dur, ench) == true
 end
 -- 玩家与外部脚本使用的生成入口。
-function mcf_items_drop_from_player(item, count, x, y, key, vx, vy, pickupDelay, drag, dim, dur)
-    return MCFItems.SpawnBroadcast(item, count, x, y, key, vx, vy, pickupDelay, drag, dim, dur) == true
+function mcf_items_drop_from_player(item, count, x, y, key, vx, vy, pickupDelay, drag, dim, dur, ench)
+    return MCFItems.SpawnBroadcast(item, count, x, y, key, vx, vy, pickupDelay, drag, dim, dur, ench) == true
 end
 -- 单个物品掉落接口。
 function mcf_items_drop(item, x, y, key, vx, vy)
@@ -455,8 +496,11 @@ function __MCF_SCOPE.SpawnFromPayload(params, via)
     if type(params) ~= "string" then return false end
     local parts = SplitPayload(params)
     local total = #parts
-    local item, count, x, y, key, vx, vy, dim, delay, drag, dur
-    if total == 11 then
+    local item, count, x, y, key, vx, vy, dim, delay, drag, dur, ench
+    if total == 12 then
+        item, count, x, y, key, vx, vy = parts[1], parts[2], parts[3], parts[4], parts[5], parts[6], parts[7]
+        dim, delay, drag, dur, ench = parts[8], parts[9], parts[10], parts[11], parts[12]
+    elseif total == 11 then
         item, count, x, y, key, vx, vy = parts[1], parts[2], parts[3], parts[4], parts[5], parts[6], parts[7]
         dim, delay, drag, dur = parts[8], parts[9], parts[10], parts[11]
     elseif total == 10 then
@@ -473,18 +517,16 @@ function __MCF_SCOPE.SpawnFromPayload(params, via)
         item, count, x, y, key, vx, vy = parts[1], parts[2], parts[3], parts[4], parts[5], parts[6], parts[7]
     end
     if item == nil then
-        __MCF_SCOPE.ItemsLog("recv spawn 解析失败 via=" .. tostring(via) .. " params=" .. tostring(params))
+        MCFLog.Count("drop_decode", 1, "Warn")
         return false
     end
     local ok, it = __MCF_SCOPE.Items.Spawn(item, tonumber(count), tonumber(x), tonumber(y),
         key ~= "" and key or nil, tonumber(vx), tonumber(vy),
-        tonumber(delay), tonumber(drag), tonumber(dim), tonumber(dur))
+        tonumber(delay), tonumber(drag), tonumber(dim), tonumber(dur), ench)
 -- 现在 log 里直接看得到 "recv spawn via=... key=..." 这些行。
     __MCF_SCOPE.Items.recvCount = (__MCF_SCOPE.Items.recvCount or 0) + 1
     if __MCF_SCOPE.Items.recvCount <= 30 or __MCF_SCOPE.Items.recvCount % 25 == 0 then
-        __MCF_SCOPE.ItemsLog(string.format("recv spawn #%d via=%s ok=%s key=%s item=%s x%s id=%s",
-            __MCF_SCOPE.Items.recvCount, tostring(via), tostring(ok), tostring(key),
-            tostring(item), tostring(count), tostring(it and it.id or "-")))
+        MCFLog.Count("drop_receive")
     end
     return ok == true
 end
@@ -492,7 +534,7 @@ function MCF_DropSpawn(params)
     if not Grid.Api.IsSyncPacket(params) then return false end
     local w, f, h, body = params:match("^(%d+)|(%d+)|(%d+)|(.+)$")
     local stamp, frame = tonumber(f), tonumber(data.mcfFrame) or 0
-    if tonumber(w) ~= Grid.Api.WorldSerial() or not stamp or stamp > frame + 1 or frame - stamp > spawnTTL
+    if tonumber(w) ~= Grid.Api.WorldSerial() or not stamp or stamp > frame + 25 or frame - stamp > spawnTTL
         or Grid.Api.SyncHash(body) ~= tonumber(h) then return false end
     return __MCF_SCOPE.SpawnFromPayload(body, "event")
 end
@@ -502,22 +544,17 @@ function MCF_DropSpawnPart(packet)
     local w, f, c, s, p, n, h, text = packet:match("^(%d+)|(%d+)|(%d+)|(%d+)|(%d+)|(%d+)|(%d+)|(.*)$") -- 片段信封
     local world, stamp, part, total, hash = tonumber(w), tonumber(f), tonumber(p), tonumber(n), tonumber(h) -- 包边界
     local frame = tonumber(data.mcfFrame) or 0 -- 当前共同帧
-    if world ~= Grid.Api.WorldSerial() or not stamp or frame - stamp > spawnTTL or stamp > frame + 1
+    if world ~= Grid.Api.WorldSerial() or not stamp or frame - stamp > spawnTTL or stamp > frame + 25
         or not part or not total or part < 1 or part > total or total > dropMaxParts
         or #text == 0 or #text > dropPartBytes or (part < total and #text ~= dropPartBytes) then return false end
-    if dropRxWorld ~= world or frame < dropRxFrame then dropRx, dropRxCount, dropRxWorld = {}, 0, world end
-    if frame ~= dropRxFrame then
-        for k, b in pairs(dropRx) do
-            if frame - b.stamp > spawnTTL then dropRx[k] = nil; dropRxCount = dropRxCount - 1 end
-        end
-    end
-    dropRxFrame = frame
-    local key = table.concat({ f, c, s }, "|") -- 发送者局部序号与帧组成的缓存键
-    local b = dropRx[key] -- 这条消息的重组状态
+    if not fragments or fragments ~= data.mcfDropFragments or fragments.world ~= world then return false end
+    local key = table.concat({ f, c, s }, "|")
+    local b = fragments.byKey[key]
     if not b then
-        if dropRxCount >= 512 then return false end
+        if fragments.count >= 512 then pruneFragments(frame) end
+        if fragments.count >= 512 then return false end
         b = { stamp = stamp, total = total, hash = hash, parts = {}, got = 0 }
-        dropRx[key], dropRxCount = b, dropRxCount + 1
+        fragments.byKey[key], fragments.count = b, fragments.count + 1
     end
     if b.done or b.total ~= total or b.hash ~= hash then return false end
     if b.parts[part] then return b.parts[part] == text end
@@ -577,19 +614,17 @@ function MCF_DropPickup(params)
     local id = (kind ~= "k") and tonumber(s) or nil
     if id ~= nil then
         local ok = __MCF_SCOPE.Items.Remove(id)
-        __MCF_SCOPE.ItemsLog(string.format("sync-remove id=%s found=%s total=%d",
-            s, tostring(ok), #state.items))
+        MCFLog.Count("drop_remove_id")
         return
     end
 -- 新格式：按 key 删（跨端唯一）；老的 id 格式仍然兼容
     local byKey = state.byKey[s]
     if byKey ~= nil then
         __MCF_SCOPE.Items.Remove(byKey)
-        __MCF_SCOPE.ItemsLog(string.format("sync-remove key=%s id=%s total=%d",
-            s, tostring(byKey), #state.items))
+        MCFLog.Count("drop_remove_key")
     else
         Retire(state, s)
-        __MCF_SCOPE.ItemsLog("sync-remove key=" .. s .. " MISSING total=" .. tostring(#state.items))
+        MCFLog.Count("drop_remove_key")
     end
 end
 -- 玩家模块转进来的拾取 / 数量同步
@@ -622,8 +657,7 @@ function MCF_DropCount(params)
 -- 部分拾取后的剩余数量只能变大或变小，capacity 必须跟着抬到 consumed + n：
 -- 只按本地算不刷新的话，之后别人再捡会被"超发"误判成重复拾取。
         __MCF_SCOPE.Items.SyncCapacity(state, it)
-        __MCF_SCOPE.ItemsLog(string.format("sync-count token=%s -> %d total=%d",
-            token, n, #state.items))
+        MCFLog.Count("drop_count")
     end
 end
 -- 方块系统 -> 本模块（由 _MCF 的 ItemsBridge 批量调用）
@@ -645,7 +679,7 @@ function mcf_items_spawn_batch(events)  -- 旧批量接口仅排队 共同事件
             if type(item) == "string" and item:match("^[%w_]+$") and x and y and x == x and y == y and amount > 0 and amount < 65536 then
                 -- 与常规生成共用带校验值的信封。
                 if __MCF_SCOPE.QueueSpawnBroadcast(item, math.floor(amount), x, y, key,
-                    event.vx, event.vy, event.pickupDelay, event.drag, "batch", dim, event.dur) then
+                    event.vx, event.vy, event.pickupDelay, event.drag, "batch", dim, event.dur, event.ench) then
                     count = count + 1
                 end
             end
@@ -673,11 +707,20 @@ function mcf_items_resync_broadcast()  -- 房主重发全部在场掉落物
                 pickupDelay = it.pickupDelay or "", drag = it.drag or "",
 -- 重发必须带维度：中途加入的端只拿到这一份广播，缺了 dim 会把下界的
 -- 掉落物当成主世界的掉落在自己视口里画出来（且位置全靠基岩盖附近）。
-                dim = __MCF_SCOPE.ItemDimOf(it), dur = it.dur,
+                dim = __MCF_SCOPE.ItemDimOf(it), dur = it.dur, ench = it.ench,
             }
         end
     end
     return mcf_items_spawn_batch(events)
+end
+-- 某端掉落生成失败时向房主请求一次全量重发（限频 5 秒），按 key 去重。
+function MCF_DropResyncRequest(params)
+    if not __MCF_SCOPE.IsAuthority() then return false end
+    local frame = tonumber(type(data) == "table" and data.mcfFrame or nil) or 0
+    if frame - (tonumber(data.mcfDropResyncAt) or -9999) < 125 then return false end
+    data.mcfDropResyncAt = frame
+    mcf_items_resync_broadcast()
+    return true
 end
 -- 这颗掉落是不是这名玩家自己丢出来的。
 -- 判定丢出者：掉落 key 形如 "drop:<客户端号>:…"（第二段是客户端号
@@ -725,10 +768,9 @@ function mcf_items_collect_near(x, y, radius, playerId)
     local out = {}
     local r2 = radius * radius
     local frame = math.floor(tonumber(data and data.mcfFrame) or 0)
--- 维度闸门（需求：掉落物增加不同维度的生成渲染拾取检查）：
--- 本机只能捡"当前视图维度"里的东西。共同账本里混着各维度的记录，
--- 若只按距离判定，站在下界同一个世界坐标上就能把主世界的掉落物吸进包。
-    local viewDim = __MCF_SCOPE.CurrentViewDim()
+    local player = MCFNet.Canonical(playerId)
+    if not player then return out end
+    local viewDim = tonumber(player.worldIndex) or 0
 -- 先把候选 id 抓成快照：TakeStrict 会删记录，边遍历边删会跳行
     local ids = {}
     for i = 1, #state.items do
@@ -805,18 +847,7 @@ function mcf_items_peek_near(x, y, radius, playerId)
             }
         end
     end
--- 诊断：每次查询都留痕（有货必打；没货每 25 次打一次，避免刷屏）
-    __MCF_SCOPE.Items.peekCalls = (__MCF_SCOPE.Items.peekCalls or 0) + 1
-    if #out > 0 or __MCF_SCOPE.Items.peekCalls % 25 == 0 then
-        local sample = ""
-        if #out > 0 then
-            local a = out[1]
-            sample = string.format(" first=%s x%d id=%s key=%s",
-                tostring(a.item), a.count, tostring(a.id), tostring(a.key))
-        end
-        __MCF_SCOPE.ItemsLog(string.format("peek call=%d x=%.0f y=%.0f r=%.0f found=%d total=%d%s",
-            __MCF_SCOPE.Items.peekCalls, x, y, radius, #out, #state.items, sample))
-    end
+    if MCFLog then MCFLog.Count("pickup_scan") end
     return out
 end
 mcf_drops_peek_near = mcf_items_peek_near
@@ -829,7 +860,7 @@ function mcf_items_take(id, amount)
     id = math.floor(tonumber(id) or 0)
     amount = math.floor(tonumber(amount) or 0)
     if id <= 0 or amount <= 0 then
-        __MCF_SCOPE.ItemsLog("take rejected id=" .. tostring(id) .. " amount=" .. tostring(amount))
+        MCFLog.Count("drop_take_reject", 1, "Warn")
         return nil
     end
     local res = __MCF_SCOPE.Items.TakeStrict(id, amount, nil, nil, nil)
@@ -838,8 +869,7 @@ function mcf_items_take(id, amount)
     end
     if res.reason == "missing" or res.reason == "taken"
         or res.reason == "exhausted" or res.reason == "empty" then
-        __MCF_SCOPE.ItemsLog("take MISSING id=" .. tostring(id)
-            .. " reason=" .. tostring(res.reason))
+        MCFLog.Count("drop_take_missing", 1, "Warn")
         return { missing = true }
     end
     return nil
@@ -850,6 +880,21 @@ function mcf_items_list()
     return __MCF_SCOPE.Items.ItemList()
 end
 mcf_drops_items = mcf_items_list
+-- 物品表版本号：外部模组（附魔拓展 / 维度拓展）在**运行期**才注册物品，
+-- 而 JEI 在 Load 阶段只取一次 mcf_items_list。没有版本号时后注册的东西
+-- 永远进不了图鉴（表现：JEI 里一本附魔书都没有）。
+-- 每次有新物品落进 itemOrder 就把版本号 +1，JEI 比对到变化就重取。
+function __MCF_SCOPE.Items.BumpRevision()
+    local cfg = __MCF_SCOPE.Config
+    if type(cfg) ~= "table" then return 0 end
+    cfg.itemRevision = (tonumber(cfg.itemRevision) or 0) + 1
+    return cfg.itemRevision
+end
+function mcf_items_revision()
+    local cfg = __MCF_SCOPE.Config
+    if type(cfg) ~= "table" then return 0 end
+    return math.floor(tonumber(cfg.itemRevision) or 0)
+end
 -- 单个物品定义；未知物品返回默认定义（不会返回 nil）
 function mcf_items_define(item)
     if type(item) ~= "string" or item == "" then return nil end
@@ -867,6 +912,21 @@ function mcf_items_define(item)
         if type(en.description) == "string" and en.description ~= "" then
             copy.description = en.description
         end
+        def = copy
+    end
+-- 语言表里没有这条物品（外部模组注册的方块 / 附魔书都不在表里）时，
+-- 退到定义自带的外语简介 —— 与 LabelFor 对 labelEn / labelRu 的处理同一套口径。
+-- 漏了这一段，英文 / 俄语模式下这几件东西的提示框就只剩标题。
+    local mode = __MCF_SCOPE.ItemLang()
+    if mode == "en" and type(def.descriptionEn) == "string" and def.descriptionEn ~= "" then
+        local copy = {}
+        for key, value in pairs(def) do copy[key] = value end
+        copy.description = def.descriptionEn
+        def = copy
+    elseif mode == "ru" and type(def.descriptionRu) == "string" and def.descriptionRu ~= "" then
+        local copy = {}
+        for key, value in pairs(def) do copy[key] = value end
+        copy.description = def.descriptionRu
         def = copy
     end
 -- 模式化名称 / 简介：与 ItemList / LabelFor 同一套规则（见 01_definitions.lua 的
@@ -916,10 +976,5 @@ function __MCF_SCOPE.RemoveAt(state, i, it, reason)
     table.remove(state.items, i)
     Retire(state, it.key)
     __MCF_SCOPE.DeleteView(it.id)
-    __MCF_SCOPE.ItemsLog("remove id=" .. tostring(it.id)
-        .. " item=" .. tostring(it.item)
-        .. " x" .. tostring(it.count)
-        .. " reason=" .. tostring(reason or "?")
-        .. " age=" .. string.format("%.1f", tonumber(it.age) or 0)
-        .. " at=" .. string.format("%.0f,%.0f", tonumber(it.x) or 0, tonumber(it.y) or 0))
+    MCFLog.Count("drop_remove")
 end

@@ -583,6 +583,10 @@ C.World = {
     enderChestOpen = {
         "Minecraft/Sounds/EnderChest_open"
     },
+    -- 铁砧落地：坠落结束时按落点播一次（读取方 scripts/blocks/gravity.lua）
+    anvilLand = {
+        "Minecraft/Sounds/anvil/Anvil_land"
+    },
 }
 -- 五点五、床被破坏音效（起床战争拆床 / blocks/bed.lua 的 OnCellRemoved 上报）
 -- 事件名取自 audio/Minecraft.strings.bank 的字符串表（"b" + "ed_breaking"），
@@ -867,5 +871,17 @@ C.Brew = {
 C.BedWarsShop = {
     buy = {
         "Minecraft/Sounds/bed_pling"
+    },
+}
+-- 十二、附魔台 / 铁砧成功音效
+-- 附魔台按玩家位置播，铁砧按方块所在格播；读取方 scripts/sound.lua 的 S.EnchantAtPid / S.AnvilUseAt。
+C.Enchant = {
+    -- 附魔台出货成功
+    success = {
+        "Minecraft/Sounds/enchanting_table"
+    },
+    -- 铁砧合成 / 修复成功
+    anvilUse = {
+        "Minecraft/Sounds/anvil/Anvil_use"
     },
 }

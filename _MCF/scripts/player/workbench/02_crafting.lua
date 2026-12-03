@@ -130,6 +130,14 @@ end
 function __MCF_SCOPE.IconName(index)
     return __MCF_SCOPE.CELL_PREFIX .. tostring(index)
 end
+-- 工作台格 / 背包格的附魔遮罩：复用背包 UI 的共享实现，子控件挂在图标下。
+-- 工作台自己维护计数器和缓存，帧号不会和背包 / 快捷栏互相带快。
+local function PaintGlint(parent, entry, size)
+    local ui = MCFModules and MCFModules.inventory_ui
+    if type(ui) ~= "table" or type(ui.EnchGlintPaint) ~= "function" then return end
+    ui.EnchGlintPaint(parent, "__glint", entry, size or 40,
+        __MCF_SCOPE.WB.glintCache, __MCF_SCOPE.WB.glintCounter or 0)
+end
 -- 物品栏图标 + 数量：把玩家背包当前内容画到容器贴图自带的槽位上
 function __MCF_SCOPE.RefreshInventory(actor)
     local total = __MCF_SCOPE.INV_COLS * (__MCF_SCOPE.INV_ROWS + 1)
@@ -150,6 +158,7 @@ function __MCF_SCOPE.RefreshInventory(actor)
         end
         __MCF_SCOPE.SetSprite(__MCF_SCOPE.ROOT, __MCF_SCOPE.SLOT_ICON .. tostring(slot), sprite)
         __MCF_SCOPE.SetText(__MCF_SCOPE.SLOT_ICON .. tostring(slot), __MCF_SCOPE.SLOT_COUNT .. tostring(slot), text)
+        PaintGlint(__MCF_SCOPE.SLOT_ICON .. tostring(slot), entry, g.iconSize)
 -- 耐久条：背包格里的工具 / 护具显示耐久（与背包面板同一口径，案板记状态不每帧重写）
         if ui ~= nil then
             local barFrac = nil
@@ -183,6 +192,7 @@ function __MCF_SCOPE.WB.Refresh()
             end
             __MCF_SCOPE.SetSprite(__MCF_SCOPE.ROOT, __MCF_SCOPE.IconName(i), sprite)
             __MCF_SCOPE.SetText(__MCF_SCOPE.IconName(i), __MCF_SCOPE.COUNT_PREFIX .. tostring(i), text)
+            PaintGlint(__MCF_SCOPE.IconName(i), entry, g.iconSize)
 -- 耐久条：3x3 合成格里的工具显示耐久（放在格子里等合成时也能看到剩余量）
             if ui ~= nil then
                 local barFrac = nil
@@ -220,12 +230,14 @@ function __MCF_SCOPE.WB.Destroy()
     __MCF_SCOPE.ResetSetterCache()
     __MCF_SCOPE.WithScreen(function()
         for i = 1, __MCF_SCOPE.CELLS do
+            __MCF_SCOPE.DeleteOne(__MCF_SCOPE.IconName(i), "__glint")
             __MCF_SCOPE.DeleteOne(__MCF_SCOPE.IconName(i), WB_BAR .. tostring(i))
             __MCF_SCOPE.DeleteOne(__MCF_SCOPE.IconName(i), WB_BARBG .. tostring(i))
             __MCF_SCOPE.DeleteOne(__MCF_SCOPE.IconName(i), __MCF_SCOPE.COUNT_PREFIX .. tostring(i))
             __MCF_SCOPE.DeleteOne("", __MCF_SCOPE.IconName(i))
         end
         for slot = 1, __MCF_SCOPE.INV_COLS * (__MCF_SCOPE.INV_ROWS + 1) do
+            __MCF_SCOPE.DeleteOne(__MCF_SCOPE.SLOT_ICON .. tostring(slot), "__glint")
             __MCF_SCOPE.DeleteOne(__MCF_SCOPE.SLOT_ICON .. tostring(slot), WB_SBAR .. tostring(slot))
             __MCF_SCOPE.DeleteOne(__MCF_SCOPE.SLOT_ICON .. tostring(slot), WB_SBARBG .. tostring(slot))
             __MCF_SCOPE.DeleteOne(__MCF_SCOPE.SLOT_ICON .. tostring(slot), __MCF_SCOPE.SLOT_COUNT .. tostring(slot))
@@ -249,6 +261,9 @@ function __MCF_SCOPE.WB.Destroy()
     __MCF_SCOPE.WB.built = false
     __MCF_SCOPE.WB.cellBars = {}
     __MCF_SCOPE.WB.slotBars = {}
+    __MCF_SCOPE.WB.glintCache = {}
+    __MCF_SCOPE.WB.glintClock = 0
+    __MCF_SCOPE.WB.glintCounter = 0
 end
 function __MCF_SCOPE.WB.Build()
     __MCF_SCOPE.WB.Destroy()
@@ -257,7 +272,7 @@ function __MCF_SCOPE.WB.Build()
     if type(__MCF_SCOPE.ResetPanelOrigin) == "function" then
         MCF_Invoke(__MCF_SCOPE.ResetPanelOrigin)
     end
-    local g = __MCF_SCOPE.Geometry()
+    local g = __MCF_SCOPE.Geometry(true)
     local ok = __MCF_SCOPE.WithScreen(function()  -- 处理工作台界面中的回调逻辑 ok为调用成功标记
         local addOk, addRes = MCF_Invoke(AddSpriteControl, "", __MCF_SCOPE.ROOT, "MCFF_UI_CRAFTING",
             __MCF_SCOPE.ANCHOR_TL, { x = g.width, y = g.height, z = 0 },
@@ -302,18 +317,7 @@ function __MCF_SCOPE.WB.Build()
                 barUI.DurBarBuild(icon, WB_SBAR .. tostring(slot), WB_SBARBG .. tostring(slot), w, h)
             end
         end
--- 标题 / 关闭按钮：放在贴图顶部那条留白里，别压住 3x3 格子
--- ★ 文字的 parent 必须是底板控件：挂在 HUD 根节点的纯文本会被底板整块盖住
--- （表现为"标题 / 底部提示看不见"），和背包 UI 的 TITLE 挂 ROOT 是同一套规则。
--- 标题文字（“工作台”）不再画（面板上不放文本字体）；
--- Destroy 里按名字删 TITLE 是安全空操作。
--- 顶部两行操作提示横幅已按需求移除（含 TIPS_BG 底板）；快捷键总览另见 F8 面板。
-        MCF_Invoke(AddTextButtonControl, "", __MCF_SCOPE.CLOSE,
-            MCFPlayers.LangPick("关闭", "Close"), __MCF_SCOPE.ANCHOR_TL,
-            { x = g.x + 118 * g.unitX, y = g.y + 3 * g.unitY, z = 3 }, false, "Normal")
-        if type(SetControlSize) == "function" then
-            MCF_Invoke(SetControlSize, "", __MCF_SCOPE.CLOSE, { x = 46 * g.unitX, y = 15 * g.unitY, z = 0 })
-        end
+        MCF_AddPanelClose("", __MCF_SCOPE.CLOSE, g.x, g.y, g.width, g.unitX, 4)
 -- 提示文字放在物品栏下面剩的那点位置（贴图 166 高，快捷栏到 158）
         MCF_Invoke(AddTextControl, __MCF_SCOPE.ROOT, __MCF_SCOPE.HINT, "", __MCF_SCOPE.ANCHOR_TL,
             { x = 8 * g.unitX, y = 158 * g.unitY, z = 3 }, false, "Fine")
@@ -371,15 +375,15 @@ function __MCF_SCOPE.WB.Close(actor)  -- 关闭工作台并清理整次按键周
 -- 1) 抢救手上的东西
     local held = __MCF_SCOPE.WB.cursor
     __MCF_SCOPE.WB.cursor = nil
--- 2) 格子里的剩余材料：借一个临时 cursor 走同一条退还逻辑
-    local function ReturnVia(item, count, dur)
+-- 2) 格子里的剩余材料：借一个临时 cursor 走同一条退还逻辑（耐久 / 附魔跟物走）
+    local function ReturnVia(item, count, dur, ench)
         if type(item) ~= "string" or item == "" then return end
         local n = math.floor(tonumber(count) or 0)
         if n <= 0 then return end
-        __MCF_SCOPE.WB.cursor = { item = item, count = n, dur = dur }
+        __MCF_SCOPE.WB.cursor = { item = item, count = n, dur = dur, ench = ench }
         local left = __MCF_SCOPE.ReturnCursorToInventory(actor, n)
         if left > 0 then
-            __MCF_SCOPE.WB.cursor = { item = item, count = left, dur = dur }
+            __MCF_SCOPE.WB.cursor = { item = item, count = left, dur = dur, ench = ench }
             __MCF_SCOPE.WB.DropCursor(actor, left)
         end
         __MCF_SCOPE.WB.cursor = nil
@@ -389,14 +393,15 @@ function __MCF_SCOPE.WB.Close(actor)  -- 关闭工作台并清理整次按键周
             local entry = __MCF_SCOPE.WB.cells[i]
             if type(entry) == "table" and type(entry.item) == "string" then
                 local item, count, dur = entry.item, entry.count, entry.dur
+                local ench = entry.ench
                 __MCF_SCOPE.SetCell(actor, i, nil, 0)
-                ReturnVia(item, count, dur)
+                ReturnVia(item, count, dur, ench)
             end
         end
     end
 -- 3) 最后退还手上那一摞（成品）
     if held ~= nil and type(held.item) == "string" and (tonumber(held.count) or 0) > 0 then
-        ReturnVia(held.item, held.count, held.dur)
+        ReturnVia(held.item, held.count, held.dur, held.ench)
     end
     __MCF_SCOPE.WB.cursor = nil
     __MCF_SCOPE.WB.Destroy()
@@ -429,17 +434,18 @@ function __MCF_SCOPE.ClickSlot(actor, slot, button)
     if actor == nil or type(__MCF_SCOPE.P.Slot) ~= "function" then return false end
     local entry = __MCF_SCOPE.P.Slot(actor, slot)
     local cursor = __MCF_SCOPE.WB.cursor
+-- 耐久 / 附魔跟摞走：工作台物品栏这一侧的拿放 / 交换同样原样搬（不回满、不掉词条）
     if button == "mouse left" then
         if cursor == nil then
             if entry == nil then return false end
-            __MCF_SCOPE.WB.cursor = { item = entry.item, count = entry.count, dur = entry.dur }
+            __MCF_SCOPE.WB.cursor = { item = entry.item, count = entry.count, dur = entry.dur, ench = entry.ench }
 -- 拿起：只改本机，不广播（关面板时统一补发）
             if type(__MCF_SCOPE.P.SetSlot) == "function" then __MCF_SCOPE.P.SetSlot(actor, slot, nil, 0) end
             return true
         end
         if entry == nil then
             if type(__MCF_SCOPE.P.SetSlot) ~= "function" then return false end
-            __MCF_SCOPE.P.SetSlot(actor, slot, cursor.item, cursor.count, cursor.dur)
+            __MCF_SCOPE.P.SetSlot(actor, slot, cursor.item, cursor.count, cursor.dur, cursor.ench)
             __MCF_SCOPE.WB.BroadcastSlot(actor, slot)
             __MCF_SCOPE.WB.cursor = nil
         elseif entry.item == cursor.item then
@@ -451,8 +457,8 @@ function __MCF_SCOPE.ClickSlot(actor, slot, button)
             cursor.count = cursor.count - move
             if cursor.count <= 0 then __MCF_SCOPE.WB.cursor = nil end
         else
-            local old = { item = entry.item, count = entry.count, dur = entry.dur }
-            __MCF_SCOPE.P.SetSlot(actor, slot, cursor.item, cursor.count, cursor.dur)
+            local old = { item = entry.item, count = entry.count, dur = entry.dur, ench = entry.ench }
+            __MCF_SCOPE.P.SetSlot(actor, slot, cursor.item, cursor.count, cursor.dur, cursor.ench)
             __MCF_SCOPE.WB.BroadcastSlot(actor, slot)
             __MCF_SCOPE.WB.cursor = old
         end
@@ -462,7 +468,7 @@ function __MCF_SCOPE.ClickSlot(actor, slot, button)
     if cursor == nil then
         if entry == nil then return false end
         local take = math.ceil(entry.count / 2)
-        __MCF_SCOPE.WB.cursor = { item = entry.item, count = take, dur = entry.dur }
+        __MCF_SCOPE.WB.cursor = { item = entry.item, count = take, dur = entry.dur, ench = entry.ench }
         local left = entry.count - take
         if left > 0 then
             __MCF_SCOPE.P.SetSlot(actor, slot, entry.item, left, entry.dur)
@@ -476,7 +482,7 @@ function __MCF_SCOPE.ClickSlot(actor, slot, button)
     if entry ~= nil and entry.item ~= cursor.item then return false end
     if entry ~= nil and entry.count >= __MCF_SCOPE.MaxStackOf(entry.item) then return false end
     if entry == nil then
-        __MCF_SCOPE.P.SetSlot(actor, slot, cursor.item, 1, cursor.dur)
+        __MCF_SCOPE.P.SetSlot(actor, slot, cursor.item, 1, cursor.dur, cursor.ench)
     else
         __MCF_SCOPE.P.SetSlot(actor, slot, entry.item, entry.count + 1)
     end
@@ -497,7 +503,7 @@ function __MCF_SCOPE.PaintSlotInto(actor, slot)
     if entry ~= nil and entry.count >= __MCF_SCOPE.MaxStackOf(entry.item) then return false end
     __MCF_SCOPE.WB.paintDone["s" .. tostring(slot)] = true
     if entry == nil then
-        __MCF_SCOPE.P.SetSlot(actor, slot, cursor.item, 1, cursor.dur)
+        __MCF_SCOPE.P.SetSlot(actor, slot, cursor.item, 1, cursor.dur, cursor.ench)
     else
         __MCF_SCOPE.P.SetSlot(actor, slot, entry.item, entry.count + 1)
     end
@@ -629,10 +635,11 @@ function __MCF_SCOPE.WB.QuickToHotbar(n, craftFirstPress)
     if type(cursor) == "table" then
         local dst = __MCF_SCOPE.P.Slot(actor, target)
         local item, count, dur = dst and dst.item, dst and dst.count, dst and dst.dur
--- 对调双方各自带原耐久（工具在光标 ↔ 快捷栏之间交换不回满）
-        if not __MCF_SCOPE.P.SetSlot(actor, target, cursor.item, cursor.count, cursor.dur) then return false end
+        local ench = dst and dst.ench
+-- 对调双方各自带原耐久与原附魔（工具在光标 ↔ 快捷栏之间交换不回满、不掉词条）
+        if not __MCF_SCOPE.P.SetSlot(actor, target, cursor.item, cursor.count, cursor.dur, cursor.ench) then return false end
         __MCF_SCOPE.WB.BroadcastSlot(actor, target)
-        __MCF_SCOPE.WB.cursor = item and { item = item, count = count, dur = dur } or nil
+        __MCF_SCOPE.WB.cursor = item and { item = item, count = count, dur = dur, ench = ench } or nil
         __MCF_SCOPE.WB.Refresh()
         __MCF_SCOPE.WB.UpdateCursor()
         return true
@@ -654,10 +661,11 @@ function __MCF_SCOPE.WB.QuickToHotbar(n, craftFirstPress)
     if type(src) ~= "table" and type(dst) ~= "table" then return false end
     local srcItem, srcCount, srcDur = src and src.item or nil, src and src.count or 0, src and src.dur
     local dstItem, dstCount, dstDur = dst and dst.item or nil, dst and dst.count or 0, dst and dst.dur
--- 数字键整组对调：双方各自带原耐久（工具交换不回满）
-    if not __MCF_SCOPE.P.SetSlot(actor, target, srcItem, srcCount, srcDur) then return false end
+    local srcEnch, dstEnch = src and src.ench, dst and dst.ench
+-- 数字键整组对调：双方各自带原耐久与原附魔（工具交换不回满、不掉词条）
+    if not __MCF_SCOPE.P.SetSlot(actor, target, srcItem, srcCount, srcDur, srcEnch) then return false end
     __MCF_SCOPE.WB.BroadcastSlot(actor, target)
-    if not __MCF_SCOPE.P.SetSlot(actor, slot, dstItem, dstCount, dstDur) then return false end
+    if not __MCF_SCOPE.P.SetSlot(actor, slot, dstItem, dstCount, dstDur, dstEnch) then return false end
     __MCF_SCOPE.WB.BroadcastSlot(actor, slot)
     __MCF_SCOPE.WB.Refresh()
     return true

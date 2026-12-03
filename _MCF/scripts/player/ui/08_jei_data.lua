@@ -19,6 +19,29 @@ local GROUP_FOOD = 9
 local GROUP_MISC = 10
 -- 药水组：跟食物同属"能消费的东西"，排在食物后面、杂项前面
 local GROUP_POTION = 11
+-- 附魔书组：排在药水之后、杂项之前。附魔书每个等级各是一件独立物品
+-- （ench_book_<词条>_<等级>，满级那本不带等级后缀，见 _MCF_enchant/02_register.lua），
+-- 一共 129 件。不单独成组的话它们会落进 GROUP_MISC，按物品名字母序和
+-- 桶 / 打火石这些杂物混在一起，翻起来毫无规律。
+local GROUP_ENCH_BOOK = 12
+-- 附魔书的组内次序：按词条分组（剑 -> 工具 -> 全物品 -> 弓 -> 弩 -> 三叉戟 -> 护甲 -> 重锤 -> 钓竿），
+-- 同词条内按等级升序。这张表与 sid.lua 的 MCF_ENCH.Register 清单顺序一致。
+local ENCH_BOOK_ORDER = {
+    sharpness = 1, smite = 2, bane_of_arthropods = 3,
+    knockback = 4, fire_aspect = 5, looting = 6,
+    sweeping = 7, lunge = 8,
+    efficiency = 9, silk_touch = 10, fortune = 11,
+    unbreaking = 12, mending = 13, vanishing_curse = 14,
+    power = 15, punch = 16, flame = 17, infinity = 18,
+    quick_charge = 19, piercing = 20, multishot = 21,
+    loyalty = 22, impaling = 23, channeling = 24, riptide = 25,
+    protection = 26, fire_protection = 27, projectile_protection = 28,
+    blast_protection = 29, feather_falling = 30, thorns = 31,
+    respiration = 32, aqua_affinity = 33, depth_strider = 34,
+    frost_walker = 35, soul_speed = 36, swift_sneak = 37, binding_curse = 38,
+    density = 39, breach = 40, wind_burst = 41,
+    lure = 42, luck_of_the_sea = 43,
+}
 -- 药水在组内的次序：先普通，再喷溅；同族按色表顺序
 local POTION_FORM_ORDER = { potion = 1, splash = 2 }
 -- 药水在组内的次序按**效果**排，同一种效果的普通 / 喷溅挨在一起。
@@ -58,6 +81,8 @@ local ARMOR_ORDER = { head = 1, chest = 2, legs = 3, feet = 4 }
 -- "ender_chest" 正好插进 cyan_bed 与 gray_bed 之间 —— 看起来像随机乱入。
 local FUNCTIONAL_ORDER = {
     crafting_table = 1, chest = 2, ender_chest = 3, furnace = 4,
+-- 附魔三设备跟在熔炉后面：附魔台 -> 铁砧 -> 书架（书架是耗材，放最后）
+    enchanting_table = 5, anvil = 6, bookshelf = 7,
 }
 -- 材质顺序：木头 -> 石头 -> 铜 -> 铁 -> 金 -> 钻石 -> 下界合金。
 -- 不能拿物品定义里的 tier 排：石头和铜的 tier 都是 2，同分再按名字排会把 copper_*
@@ -100,6 +125,8 @@ function JEI.GroupOf(def)
     if type(def) ~= "table" then return GROUP_MISC end
     local item = Lower(def.item)
     local cat = Lower(def.category)
+-- 附魔书必须排在最前：它们 category = "item"，不先拦就会掉进 GROUP_MISC
+    if string.find(item, "^ench_book_", 1) ~= nil then return GROUP_ENCH_BOOK end
     if cat == "food" or def.food ~= nil or def.heal ~= nil then return GROUP_FOOD end
     if cat == "potion" or def.potionBase ~= nil then return GROUP_POTION end
     if cat == "armor" or def.armor ~= nil then return GROUP_ARMOR end
@@ -227,6 +254,22 @@ function JEI.GroupRank(def)
         local form = POTION_FORM_ORDER[Lower(def.potionKind) or "potion"] or 1
         local color = POTION_COLOR_ORDER[Lower(def.potionBase)] or 500
         return form * 1000 + color
+    end
+-- 附魔书：词条顺序 * 100 + 等级。等级从 id 尾部的 _<n> 取；
+-- 满级那本不带后缀，用定义里的 enchLevel（注册时写入）兜底，再不行按 1。
+    if group == GROUP_ENCH_BOOK then
+        local body = string.sub(item, #("ench_book_") + 1)
+        local base, digits = string.match(body, "^(.+)_(%d+)$")
+        local level = 1
+        if digits ~= nil then
+            level = math.floor(tonumber(digits) or 1)
+        else
+            base = body
+            local tag = tonumber(def.enchLevel)
+            if tag ~= nil then level = math.floor(tag) end
+        end
+        local order = ENCH_BOOK_ORDER[base] or 90
+        return order * 100 + level
     end    local rank = MISC_ORDER[item]
     if rank ~= nil then return rank end
     return 500

@@ -52,10 +52,14 @@ function Load(gameStart)
     Dispatch("Load", gameStart)
 end
 function Update(frame)
+    if type(MCFLog) == "table" and type(MCFLog.Tick) == "function" then
+        MCF_Invoke(MCFLog.Tick, frame)
+    end
     if type(frame) == "number" then
         MCF_TargetRewarm(frame)
     end
     Dispatch("Update", frame)
+    if MCFLog and MCFLog.FlushCounts then MCFLog.FlushCounts(frame) end
 end
 function OnUpdate(timeDelta)
     Dispatch("OnUpdate", timeDelta)
@@ -64,9 +68,15 @@ function OnDraw(timeDelta)
     Dispatch("OnDraw", timeDelta)
 end
 function OnRestart()
+    if type(MCFLog) == "table" and type(MCFLog.CacheFlush) == "function" then
+        MCF_Invoke(MCFLog.CacheFlush)
+    end
     Dispatch("OnRestart")
 end
 function Cleanup()
+    if type(MCFLog) == "table" and type(MCFLog.CacheFlush) == "function" then
+        MCF_Invoke(MCFLog.CacheFlush)
+    end
     Dispatch("Cleanup")
 end
 -- 控制台 / 聊天输入框正在收字时，所有快捷键都必须让路
@@ -105,3 +115,7 @@ function MCF_LogDebug(params)  -- 关键错误日志（MCFLog.Err）不受开关
     return on
 end
 SID.Load("scripts/container_sync.lua")  -- 载入共同容器事务和本地预测隔离
+-- 附魔选择在所有实例的同一事件内校验并提交。
+function MCF_EnchOrder(payload)
+    return MCFunctions.Stations.EnchOrder(payload)
+end

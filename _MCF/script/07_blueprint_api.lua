@@ -143,14 +143,8 @@ function mcf_portal_request(recordKey)
     if Dim == nil or Dim.Switch == nil then
         return { ok = false, err = "dim_missing" }
     end
--- 重进后本地计数可能落后于共享 data 里的已处理序号，取两者较大值
-    local seen = nil
-    if type(data) == "table" and type(data.mcfDimSwitch) == "table" then
-        seen = data.mcfDimSwitch[tostring(math.floor(selfPid))]
-    end
-    local baseSeq = math.max(tonumber(Dim.switchSeq) or 0, tonumber(seen) or 0)
-    local seq = baseSeq + 1
-    Dim.switchSeq = seq
+    local seq = Dim.Switch.NextSequence(selfPid)
+    if not seq then return { ok = false, err = "sequence" } end
     local payload = tostring(math.floor(selfPid)) .. "|" .. tostring(seq) .. "|" .. recordKey
     if #payload > 128 or type(Grid.Api.SendEventLater) ~= "function" then
         Log("request reject: size key=" .. tostring(recordKey))

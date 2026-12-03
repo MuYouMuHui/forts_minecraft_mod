@@ -501,6 +501,43 @@ function R.RegisterDefaults()
         },
         category = "weapon",
     })
+-- 2.96) 床 / 书架 / 附魔台 / 铁砧
+    local BED_COLORS = {
+        "white", "orange", "magenta", "light_blue", "yellow", "lime",
+        "pink", "gray", "light_gray", "cyan", "purple", "blue",
+        "brown", "green", "red", "black",
+    }
+    for i = 1, #BED_COLORS do
+        local color = BED_COLORS[i]
+        AddCraft({
+            id = "craft_" .. color .. "_bed",
+            output = { item = color .. "_bed", count = 1 },
+            pattern = { "WWW", "PPP" },
+            key = { W = { item = color .. "_wool" }, P = { tag = "planks" } },
+            category = "functional",
+        })
+    end
+    AddCraft({
+        id = "craft_bookshelf",
+        output = { item = "bookshelf", count = 1 },
+        pattern = { "PPP", "BBB", "PPP" },
+        key = { P = { tag = "planks" }, B = { item = "book" } },
+        category = "functional",
+    })
+    AddCraft({
+        id = "craft_enchanting_table",
+        output = { item = "enchanting_table", count = 1 },
+        pattern = { " B ", "DOD", "OOO" },
+        key = { B = { item = "book" }, D = { item = "diamond" }, O = { item = "obsidian" } },
+        category = "functional",
+    })
+    AddCraft({
+        id = "craft_anvil",
+        output = { item = "anvil", count = 1 },
+        pattern = { "BBB", " I ", "III" },
+        key = { B = { item = "iron_block" }, I = { item = "iron_ingot" } },
+        category = "functional",
+    })
 -- 3) 熔炼：矿石 -> 锭 / 圆石 -> 石头 / 深板岩圆石 -> 深板岩
     for i = 1, #SMELT do
         local pair = SMELT[i]

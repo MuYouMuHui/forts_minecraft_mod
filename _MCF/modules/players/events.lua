@@ -282,7 +282,8 @@ end
 -- 掉落物广播的接收端（本模组自己转发）。
 -- _MCF_items 的生成/删除广播是发给它自己根脚本的，跨模组投递不到；
 -- 所以玩家模块这边用本模组的通道收，再 MCF_CallScript 交给物品模块在本端生成。
--- 参数就是物品模块约定的 9 段 payload：item|count|x|y|key|vx|vy|pickupDelay|drag
+-- 旧转发入口：玩家丢弃已改走原子事务，N.Install 会把它注册成 no-op。
+-- 兼容载荷：item|count|x|y|key|vx|vy|dim|pickupDelay|drag|dur|ench
 function MCF_PlayerDrop(params)
     if type(params) ~= "string" then return end
     local ok, ret = MCF_Invoke(mcf_items_receive_spawn, params)

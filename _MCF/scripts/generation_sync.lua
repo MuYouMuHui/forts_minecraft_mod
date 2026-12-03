@@ -109,31 +109,43 @@ function G.Restore()  -- 进入和回放定位后恢复当前阶段 不重新投
     return true
 end
 local oldLoad = Load  -- 根脚本原有进入入口
--- entryFrame 必须原样转发：框架靠它区分"全新一局（frame<=1）/ 重进（frame>1）"，
--- 在这一层吞掉的话 Grid.Api.OnLoad 只会收到 nil。
-function Load(gameStart, entryFrame)  -- 每次进入都恢复必要的本地运行对象 共同状态不重置
+-- 每次进入都恢复必要的本地运行对象，共同状态不重置。
+-- ★ 进入帧号只原样转发（框架的诊断日志要用），**不再拿它做任何判定**：
+--   它是本机发散值。有没有生成检查点、本局是不是新局，留给第一次物理 Update
+--   去问框架的本局标记（Grid.Api.EnsureBattle / IsNewBattle）。
+function Load(gameStart, entryFrame)
     G.restored = false
     G.exportRevision = nil
+    G.missingChecked = false
     oldLoad(gameStart, entryFrame)
--- ★ 开局判据按同步规则（Update frame==1 为开局、>1 为游戏已开始）：
--- 重进端（entryFrame>1）却没有生成存档时，绝不重跑生成——采样/矿石/波形
--- 流水线一旦重跑会从共享流抽取成百上千笔，重进必被判 desync。
--- 世界方块本就来自引擎存档，直接置与 G.Restore 同款闸门，让 StepGeneration
--- 的既有闸门（terrainFromData/lateJoin）把流水线整体跳过。
-    if type(data.mcfGeneration) ~= "table"
-        and (tonumber(entryFrame) or 0) > 1
-        and type(Grid.Api) == "table" then
-        Grid.Api.terrainFromData = true
-        Grid.Api.lateJoin = true
-        if Grid.Utils ~= nil and type(Grid.Utils.LogFile) == "function" then
-            MCF_Invoke(Grid.Utils.LogFile, "[MCF] generation save missing on rejoin: skip regen (terrain from engine world)")
-        end
-    end
-    if type(data.mcfGeneration) == "table" then G.Restore() end
+    if type(data) == "table" and type(data.mcfGeneration) == "table" then G.Restore() end
 end
 local oldUpdate = Update  -- 根脚本原有物理帧入口
 function Update(frame)  -- 在物理帧完整推进之后保存可恢复状态
-    if not G.restored and type(data.mcfGeneration) == "table" and not G.Restore() then return end
+    if not G.restored and type(data) == "table"
+        and type(data.mcfGeneration) == "table" and not G.Restore() then return end
+-- ★ 无检查点旧档：绝不重跑生成。判据改成本局标记（框架的 data.mcfBattle）：
+--   · fresh = true  → 真是新局，照常走生成流水线
+--   · fresh = false → 已有对局但没有检查点（旧版本存档 / 检查点丢失）：
+--     直接置与 G.Restore 同款的闸门，让 StepGeneration 的既有闸门
+--     （terrainFromData / lateJoin）把采样 / 矿石 / 波形整体跳过 ——
+--     这些流水线一旦重跑会从共享流里抽走成百上千笔随机数，重进必被判 desync。
+    if G.missingChecked ~= true then
+        G.missingChecked = true
+        if type(data) ~= "table" or type(data.mcfGeneration) ~= "table" then
+            if type(Grid.Api) == "table" and type(Grid.Api.EnsureBattle) == "function" then
+                MCF_Invoke(Grid.Api.EnsureBattle, frame)
+            end
+            if type(Grid.Api) == "table" and Grid.Api.IsNewBattle() ~= true then
+                Grid.Api.terrainFromData = true
+                Grid.Api.lateJoin = true
+                if Grid.Utils ~= nil and type(Grid.Utils.LogFile) == "function" then
+                    MCF_Invoke(Grid.Utils.LogFile,
+                        "[MCF] generation save missing on rejoin: skip regen (battle marker says existing)")
+                end
+            end
+        end
+    end
     oldUpdate(frame)
     G.restored = true
     G.Save(frame)
@@ -154,6 +166,7 @@ function OnRestart()  -- 新局清理上一局检查点 然后执行正常初始
     data.mcfVote = nil
     G.restored = false
     G.exportRevision = nil
+    G.missingChecked = false
     if type(oldRestart) == "function" then oldRestart() end
 end
 function Ore.Generate.Start()  -- 矿石生成整批完成 不保存无法序列化的协程中间状态

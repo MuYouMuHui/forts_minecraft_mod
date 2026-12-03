@@ -268,10 +268,14 @@ function Blocks.SyncLayout()
 end
 -- 格子 -> 索引（调用前先 Blocks.SyncLayout 一次，热循环里别每格调）
 function Blocks.Index(col, row)
+    if type(col) ~= "number" then col = tonumber(col) or col end  -- 数字串按数字算
+    if type(row) ~= "number" then row = tonumber(row) or row end
     return col * Blocks.stride + row + 1
 end
 -- 带范围检查的格子索引：越界返回 nil
 function Blocks.IndexSafe(col, row)
+    if type(col) ~= "number" then col = tonumber(col) end
+    if type(row) ~= "number" then row = tonumber(row) end
     if col == nil or row == nil then return nil end
     local stride = Blocks.stride
     if stride == 0 then return nil end
@@ -470,7 +474,7 @@ end
 -- support 白名单里，就把植物一起移除。菌 / 菌索 / 苗 / 藤都靠这条规则。
 -- supportGone = true 用于“支撑格被挖掉”的场合：此时白名单天然包含被挖的方块名，
 -- 不能拿它当“还受支撑”的依据，否则菌类会悬空（只按白名单判会直接 return）。
-local function RemoveUnsupportedAbove(col, row, supportName, silent, source, heldTool, supportGone)
+local function RemoveUnsupportedAbove(col, row, supportName, silent, source, heldTool, supportGone, heldEnch)
     if type(supportName) ~= "string" or supportName == "" then return end
     local aboveRow = row + SkyStepSign()
     if not GridGrid.InRange(col, aboveRow) then return end
@@ -485,17 +489,17 @@ local function RemoveUnsupportedAbove(col, row, supportName, silent, source, hel
             if aboveDef.support[i] == supportName then return end
         end
     end
-    Blocks.Remove(col, aboveRow, silent, source, heldTool)
+    Blocks.Remove(col, aboveRow, silent, source, heldTool, heldEnch)
 end
 -- 悬挂植物（藤）：靠上方支撑，上方方块没了就往下逐节移除。
 -- 放在这里而不是并进 support：支撑方向相反（support 管上方、hangs 管下方），
 -- 而且藤要求“任何支撑方块被拆都会掉”，不该用白名单判断。
-local function RemoveHangingBelow(col, row, silent, source, heldTool)
+local function RemoveHangingBelow(col, row, silent, source, heldTool, heldEnch)
     local belowRow = row - SkyStepSign()
     if not GridGrid.InRange(col, belowRow) then return end
     local belowDef = Blocks.byId[Blocks.At(col, belowRow)]
     if belowDef ~= nil and belowDef.hangs == true then
-        Blocks.Remove(col, belowRow, silent, source, heldTool)
+        Blocks.Remove(col, belowRow, silent, source, heldTool, heldEnch)
     end
 end
 -- 方块总数硬上限（0 = 不封顶）：饥饿游戏每局 9000 格。
@@ -593,34 +597,46 @@ end
 -- SpawnBroadcast 广播同步，其余端不做本次抽取也不会分叉。
 -- 缺省（nil/false）：共同路径（玩家挖掘共同事件 / 编辑重放，全端按同一顺序走到），
 -- 用引擎**确定性**随机 GetRandomInteger，各端消费同一条共享流 → 同值。
-function Blocks.RollDropCount(dropCount, blockName, col, row, localRoll)
+function Blocks.RollDropCount(dropCount, blockName, col, row, localRoll, fortuneLv)
+-- 时运：在基础数量上追加 25%/级 的额外数量（四舍五入）。
+-- 固定 1 颗的钻石矿在 3 级时约 2 颗；范围掉落按区间放大。
+    local function ApplyFortune(n)
+        local f = math.floor(tonumber(fortuneLv) or 0)
+        if f <= 0 or n <= 0 then return n end
+        if f > 3 then f = 3 end
+-- 固定掉 1 个的矿石（钻石 / 绿宝石等）在 I 级也必须看到变化：
+-- 先按 25%/级 算额外数量，至少 +1。
+        local extra = math.floor(n * 0.25 * f + 0.5)
+        if extra < 1 then extra = 1 end
+        return n + extra
+    end
     if type(dropCount) == "number" then
         local n = math.floor(dropCount)
         if n < 0 then return 0 end
-        return n
+        return ApplyFortune(n)
     end
     if type(dropCount) ~= "table" then return 0 end
     local lo = math.floor(tonumber(dropCount[1]) or tonumber(dropCount.min) or 1)
     local hi = math.floor(tonumber(dropCount[2]) or tonumber(dropCount.max) or lo)
     if lo < 0 then lo = 0 end
     if hi < lo then hi = lo end
-    if hi == lo then return lo end
+    if hi == lo then return ApplyFortune(lo) end
     if localRoll == true then
-        if type(GetRandomIntegerLocal) ~= "function" then return lo end
+        if type(GetRandomIntegerLocal) ~= "function" then return ApplyFortune(lo) end
         local okL, vL = MCF_Invoke(GetRandomIntegerLocal, lo, hi)
         if okL and type(vL) == "number" and vL == vL then
-            return math.max(lo, math.min(hi, math.floor(vL)))
+            return ApplyFortune(math.max(lo, math.min(hi, math.floor(vL))))
         end
-        return lo
+        return ApplyFortune(lo)
     end
     -- 共同路径（挖掘共同事件 / 编辑重放，全端按同一顺序走到）：走**共享随机池**
     -- （开局阶段从引擎 GetRandomInteger 系抽满存进 data，游戏中按 data 游标取用）。
     -- ★ world dump 实证：引擎在玩家重进时不恢复共享随机流，重进端直接抽流
     -- 必然分叉并被判 desync；池随 data 恢复，重进端与各端一致。
     if type(MCFRandPool) == "table" and type(MCFRandPool.TakeInt) == "function" then
-        return MCFRandPool.TakeInt(lo, hi)
+        return ApplyFortune(MCFRandPool.TakeInt(lo, hi))
     end
-    return lo
+    return ApplyFortune(lo)
 end
 -- 树叶掉苹果的诊断账（本机，绝不写 data）。
 -- 这条链路上任何一环静默返回 false，表现都是"什么都不发生" ——
@@ -675,7 +691,7 @@ end
 --   挖矿者工具，不套剪刀过滤（与旧口径一致）。
 -- ★ 剪刀过滤必须用它而不是本机 Blocks.Mining.heldTool：本函数跑在共同事件里，
 --   全端都会执行，读本机手持物会把"别的端自己拿的东西"当成挖矿者的工具。
-function Blocks.QueueLeafApple(col, row, def, source, heldTool)
+function Blocks.QueueLeafApple(col, row, def, source, heldTool, heldEnch)
     local cfg = Blocks.config
     local chance = tonumber(cfg and cfg.LeafAppleChance) or 0
     if chance <= 0 then return false end
@@ -685,7 +701,13 @@ function Blocks.QueueLeafApple(col, row, def, source, heldTool)
     local edits = type(data) == "table" and data.mcfBlockEdits or nil
     local edit = type(edits) == "table" and edits[Blocks.EditKey(Blocks.viewDim, col, row)] or nil
     if type(edit) == "table" and edit.playerLeaf == true then return false end
-    if source == "player" and (heldTool == "shears" or heldTool == "silk_touch") then return false end -- [Codex 2026-11-20]
+    if source == "player" and heldTool == "shears" then return false end -- [Codex 2026-11-20]
+-- 时运：苹果概率按每级 +25% 放大；精准采集已在调用处跳过苹果。
+    if source == "player" and type(heldEnch) == "table" then
+        local f = math.floor(tonumber(heldEnch.fortune) or 0)
+        if f > 3 then f = 3 end
+        if f > 0 then chance = chance * (1 + 0.25 * f) end
+    end
     -- 概率骰：引擎**本地**随机 GetRandomFloatLocal（非确定性、不碰共享流）。
     -- ★ 苹果本来就是"每个端都会各自算一遍、谁都能代发"的设计：哪一端掷中，
     --   哪一端就把苹果排进桥队列（dropKey 幂等去重），其余端照收广播 ——
@@ -760,7 +782,7 @@ function Blocks.QueueLeafApple(col, row, def, source, heldTool)
         LeafDiag.queued, tostring(accepted), wx, wy, dropKey))
     return accepted ~= false
 end
-function Blocks.Remove(col, row, silent, source, heldTool)
+function Blocks.Remove(col, row, silent, source, heldTool, heldEnch)
     if Blocks.stride == 0 and not Blocks.SyncLayout() then return false end
     local idx = Blocks.IndexSafe(col, row)
     if idx == nil then return false end
@@ -770,6 +792,27 @@ function Blocks.Remove(col, row, silent, source, heldTool)
 -- 先查注册表，再把世界坐标/唯一 key 交给 ItemsBridge 异步发送，
 -- 避免方块被删掉后查不到类型。
     local def = Blocks.byId[old]
+-- 玩家手持词条：精准采集 / 时运。heldEnch 可能是 table 或打包字符串。
+    local heldEnchTable = heldEnch
+    if type(heldEnchTable) == "string" and type(MCF_ENCH) == "table"
+        and type(MCF_ENCH.Unpack) == "function" then
+        heldEnchTable = MCF_ENCH.Unpack(heldEnchTable)
+    end
+    if type(heldEnchTable) ~= "table" then heldEnchTable = nil end
+    local silk = (type(heldEnchTable) == "table")
+        and math.floor(tonumber(heldEnchTable.silk_touch) or 0) > 0 or false
+    local fortuneLv = (type(heldEnchTable) == "table")
+        and math.floor(tonumber(heldEnchTable.fortune) or 0) or 0
+    if fortuneLv < 0 then fortuneLv = 0 elseif fortuneLv > 3 then fortuneLv = 3 end
+-- 时运只作用于矿石 / 作物；泥土、石头等普通方块不能因为附魔多掉一份。
+    local fortuneBlockLv = fortuneLv
+    if def ~= nil then
+        local n = tostring(def.name)
+        if def.category ~= "ore" and def.category ~= "crop"
+            and n:match("_ore$") == nil and n ~= "ancient_debris" then
+            fortuneBlockLv = 0
+        end
+    end
 -- 注册器钩子：外部模组给某种方块挂过 block.break 的话，这里先问一遍。
 -- ctx.cancelled = true 就把这块当"打不烂"（守护方块 / 上锁的箱子）。
 -- silent = true 是地形清理，不触发。
@@ -789,8 +832,8 @@ function Blocks.Remove(col, row, silent, source, heldTool)
 -- 行号大的方向不一定是天空，统一用 SkyStepSign 判断“上方”。
     if not Blocks.syncRepair and def ~= nil then
 -- 支撑格没了（不是被换成别的方块）：上方植物必须一起掉，不能再按白名单放行
-        RemoveUnsupportedAbove(col, row, def.name, silent, source, heldTool, true)
-        RemoveHangingBelow(col, row, silent, source, heldTool)
+        RemoveUnsupportedAbove(col, row, def.name, silent, source, heldTool, true, heldEnchTable)
+        RemoveHangingBelow(col, row, silent, source, heldTool, heldEnchTable)
     end
 -- 草方块上面的树苗跟着草一起被破坏：
 -- 行号大的方向不一定是天空，用地形模块算出来的 skyStep 判断“上方”。
@@ -806,13 +849,18 @@ function Blocks.Remove(col, row, silent, source, heldTool)
             if aboveDef ~= nil
                 and (aboveDef.sapling == true
                     or tostring(aboveDef.name):match("_sapling$") ~= nil) then
-                Blocks.Remove(col, aboveRow, silent, source, heldTool)
+                Blocks.Remove(col, aboveRow, silent, source, heldTool, heldEnchTable)
             end
         end
     end
     local drop = (def ~= nil) and Blocks.drops[def.name] or nil
+-- 精准采集：直接掉方块本体（物品名与方块名一致），不再走原掉落表。
+    if silk and def ~= nil
+        and (type(MCFItems) ~= "table" or type(MCFItems.items) ~= "table"
+            or MCFItems.items[def.name] ~= nil) then
+        drop = { item = def.name, count = 1 }
     -- [Codex 2026-11-20] Ordinary mining does not drop the leaf block itself.
-    if def ~= nil and def.category == "leaves" and heldTool ~= "shears" and heldTool ~= "silk_touch" then
+    elseif def ~= nil and def.category == "leaves" and heldTool ~= "shears" then
         drop = nil
     end
 -- 掉落过滤钩子：模式层可以说不掉（起床战争里床被拆 = 不掉床），
@@ -833,7 +881,8 @@ function Blocks.Remove(col, row, silent, source, heldTool)
         local wx, wy = GridGrid.WorldFromCell(col, row)
         if wx ~= nil then
 -- 掉落数量：支持固定值和随机区间
-            local count = Blocks.RollDropCount(drop.count, def.name, col, row)
+            local useFortune = (silk == true) and 0 or fortuneBlockLv
+            local count = Blocks.RollDropCount(drop.count, def.name, col, row, false, useFortune)
             if count > 0 then
 -- key 的组成：块名:格子:局号:来源:序号
                 local serial = 0
@@ -886,8 +935,8 @@ function Blocks.Remove(col, row, silent, source, heldTool)
         end
     end
 -- 树叶额外掉苹果（概率与剪刀规则见 config/blocks.lua 的 LeafAppleChance）
-    if silent ~= true and def ~= nil then
-        Blocks.QueueLeafApple(col, row, def, source, heldTool)
+    if silent ~= true and def ~= nil and not silk then
+        Blocks.QueueLeafApple(col, row, def, source, heldTool, heldEnchTable)
     end
     if not Blocks.syncRepair and Grid.Actions and Grid.Actions.shared and Grid.BlockSync then
         Grid.BlockSync.Remember(Blocks.viewDim, col, row, "")

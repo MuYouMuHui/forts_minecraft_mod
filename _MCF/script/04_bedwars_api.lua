@@ -330,7 +330,13 @@ local function BuyApply(rec, island, skuId, session)
         slots = Trade.Plan(rec, item, qty)
         if not slots then return false end
     end
-    if worn then rec.worn, rec.wornDur = worn, wornDur else rec.slots = slots; MCFNet.Aggregate(rec) end
+    if worn then
+-- 买的是一整套新护具：护具附魔并行表必须一起重置（旧套装的词条不能挂到新护具上）
+        rec.worn, rec.wornDur, rec.wornEnch = worn, wornDur, {}
+    else
+        rec.slots = slots
+        MCFNet.Aggregate(rec)
+    end
     d.mcfLevel[pid] = level - price
     if stockLimit then
         if not bucket then bucket = {}; d.mcfBWShopStock[islandKey] = bucket end
@@ -369,21 +375,116 @@ function MCF_BW_AddExp(params)
         pidS, amountS, xS, yS, token = pid2, amt2, x2, y2, tok2
         levelS = nil
     end
-    local pid, amount = tonumber(pidS), tonumber(amountS)
-    local x, y = tonumber(xS) or 0, tonumber(yS) or 0
-    if pid == nil or pid <= 0 or amount == nil or amount <= 0
-        or type(token) ~= "string" then return false end
+    return Grid.BedWarsExp.Credit(tonumber(pidS), tonumber(amountS), tonumber(levelS),
+        tonumber(xS) or 0, tonumber(yS) or 0, token)
+end
+-- 经验修补：拿到经验后，用经验池修复带 mending 的背包 / 护具。
+-- 原版口径 1 点经验修 2 点耐久；这里只消耗 d.mcfXP 的经验点，不动等级。
+local function MCF_MendingRepair(pid, amount)
+    if type(MCFPlayers) ~= "table"
+        or type(MCFPlayers.MaxDurOf) ~= "function"
+        or type(MCFPlayers.Slot) ~= "function"
+        or type(MCFPlayers.SetSlotDur) ~= "function" then return end
+    if type(MCFPlayers.DurabilityDisabled) == "function"
+        and MCFPlayers.DurabilityDisabled() == true then return end
+    local rec = MCFNet.Canonical(pid)
+    if type(rec) ~= "table" then return end
     local d = EnsureTables()
-    if d.mcfBWExpTokens[token] == true then return false end
-    d.mcfBWExpTokens[token] = true
+    local pool = math.floor(tonumber(d.mcfXP and d.mcfXP[pid]) or 0)
+    if pool <= 0 then return end
+    local remaining = pool
+    local changed = false
+    local function EnchOf(value)
+        local e = value
+        if type(e) == "string" and type(MCF_ENCH) == "table"
+            and type(MCF_ENCH.Unpack) == "function" then
+            e = MCF_ENCH.Unpack(e)
+        end
+        return type(e) == "table" and e or nil
+    end
+    local total = math.floor(tonumber(MCFPlayers.SLOT_COUNT) or 36)
+    for slot = 1, total do
+        local entry = MCFPlayers.Slot(pid, slot)
+        if type(entry) == "table" and type(entry.item) == "string" and entry.item ~= "" then
+            local ench = EnchOf(entry.ench)
+            if ench and math.floor(tonumber(ench.mending) or 0) > 0 then
+                local maxDur = math.floor(tonumber(MCFPlayers.MaxDurOf(entry.item)) or 0)
+                local dur = math.floor(tonumber(entry.dur) or maxDur)
+                local deficit = maxDur - dur
+                if maxDur > 0 and deficit > 0 and remaining > 0 then
+                    local repair = math.min(deficit, remaining * 2)
+                    local cost = math.ceil(repair / 2)
+                    remaining = math.max(0, remaining - cost)
+                    MCFPlayers.SetSlotDur(pid, slot, dur + repair)
+                    changed = true
+                end
+            end
+        end
+    end
+-- 护具槽使用字符串键（head / chest / legs / feet），不是 1..4。
+    local armorOrder = MCFPlayers.ARMOR_SLOT_ORDER
+    if type(armorOrder) == "table" and type(MCFPlayers.SetWornDur) == "function" then
+        for i = 1, #armorOrder do
+            local slot = armorOrder[i]
+            local item = rec.worn and rec.worn[slot] or nil
+            if type(item) == "string" and item ~= "" then
+                local ench = EnchOf(rec.wornEnch and rec.wornEnch[slot])
+                if ench and math.floor(tonumber(ench.mending) or 0) > 0 then
+                    local maxDur = math.floor(tonumber(MCFPlayers.MaxDurOf(item)) or 0)
+                    local dur = math.floor(tonumber(rec.wornDur and rec.wornDur[slot]) or maxDur)
+                    local deficit = maxDur - dur
+                    if maxDur > 0 and deficit > 0 and remaining > 0 then
+                        local repair = math.min(deficit, remaining * 2)
+                        local cost = math.ceil(repair / 2)
+                        remaining = math.max(0, remaining - cost)
+                        MCFPlayers.SetWornDur(pid, slot, dur + repair)
+                        changed = true
+                    end
+                end
+            end
+        end
+    end
+    if remaining ~= pool then d.mcfXP[pid] = remaining end
+    if changed then MCFNet.BumpInventory(rec) end
+end
+-- 同一共同动作直接入账；旧事件格式由上面的接收器适配。
+function Grid.BedWarsExp.Credit(pid, amount, level, x, y, token)
+    if type(pid) ~= "number" or pid <= 0 or type(amount) ~= "number" or amount < 1
+        or type(token) ~= "string" or token == "" then return false end
+    local d = EnsureTables()
+-- ★ token 幂等表要退役（同步规范 §7.8 长局）：旧实现只增不减，一局打久了
+--   共同 data 里的 token 会无限膨胀（还会被整体写进存档 / 快照）。
+--   现在用先进先出队列按数量封顶，淘汰最老的一批（512 个）。
+    local tokens = d.mcfBWExpTokens
+    if type(d.mcfBWExpTokenOrder) ~= "table" then d.mcfBWExpTokenOrder = {} end
+    local order = d.mcfBWExpTokenOrder
+    if tokens[token] == true then return false end
+    tokens[token] = true
+    order[#order + 1] = token
+    if #order > 2048 then
+        local keep, drop = {}, 0
+        for i = 1, #order do
+            if i <= 512 then
+                tokens[order[i]] = nil -- 退役旧 token
+                drop = drop + 1
+            else
+                keep[#keep + 1] = order[i]
+            end
+        end
+        d.mcfBWExpTokenOrder = keep
+        if drop > 0 and type(LogToFile) == "function" then
+            MCF_Invoke(LogToFile, "[MCF.BedWars] exp token retired=" .. drop)
+        end
+    end
     d.mcfXP[pid] = math.floor(tonumber(d.mcfXP[pid]) or 0) + math.floor(amount)
     d.mcfTotalXP[pid] = math.floor(tonumber(d.mcfTotalXP[pid]) or 0) + math.floor(amount)
+-- 经验修补：用刚入账的经验修一次带 mending 的装备。
+    MCF_MendingRepair(pid, math.floor(amount))
     -- 等级直加：铁 +1 / 金 +10 / 钻石 +100 / 绿宝石 +200。
     -- 这里只按发送端给的 level 加，LevelGain=false 时退回"按阈值推导"的老算法。
     local cfg = (type(Grid) == "table") and Grid.ExpConfig or nil
     local directGain = (type(cfg) == "table" and cfg.LevelGain ~= false)
-    local gain = math.floor(tonumber(levelS) or 0)
-    if levelS == nil then gain = math.floor(amount) end
+    local gain = math.floor(level or amount)
     if directGain and gain > 0 then
         local have = math.max(0, math.floor(tonumber(d.mcfLevel[pid]) or 1))
         d.mcfLevel[pid] = have + gain
@@ -414,4 +515,142 @@ function MCF_BW_ReturnCancel(params)
     end
     local ok, applied = MCF_Invoke(Grid.BedWarsReturn.Cancel, params)
     return ok and applied == true
+end
+-- 世界包在共同事件内按同一快照调用；购物和经验余额仍归核心包。
+function mcf_enchant_draws() -- 每组档位使用已存档的 API 随机池
+    local values = {}
+    for i = 1, 10 do values[i] = MCFRandPool.TakeInt(1, 1000000) end
+    return values
+end
+local function settleEnchantment(spec) -- 先验证余额和出货位置，再一次提交
+    local pid, cost, token = spec.pid, spec.cost, spec.token
+    local rec = MCFNet.Canonical(pid)
+    if not rec or not MCFNet.Alive(pid) or tonumber(rec.worldIndex or 0) ~= (spec.dim or 0) then return false end
+    local blockName = Grid.BlockSync.NameAt(spec.dim or 0, spec.col, spec.row)
+    if spec.applyOnly then
+-- 广播路径：收端方块视图可能慢一拍，nil = 尚未就绪，不当作不匹配
+        if blockName ~= nil and blockName ~= "" and blockName ~= spec.block then return false end
+    elseif blockName ~= spec.block then
+        return false
+    end
+    local x, y = Grid.Grid.WorldFromCell(spec.col, spec.row)
+    if not x or not y then return false end
+    local receipts = data.mcfEnchantReceipts or {}
+    data.mcfEnchantReceipts = receipts
+    local applied = data.mcfEnchantDelivered
+    if type(applied) ~= "table" then
+        applied = {}
+        data.mcfEnchantDelivered = applied
+    end
+    if receipts[pid] == token or applied[token] == true then return true end
+    local pool = data.mcfXP and data.mcfXP[pid] or 0
+    if cost > 0 and Grid.ExpLevelFromTotal(pool) < cost then return false end
+    local function pay() -- 扣费仍使用原经验等级公式和幂等入口
+        if cost == 0 then return true end
+        return MCF_XP_Spend(string.format("%d|%d|%s", pid, cost, token))
+    end
+    local stack = spec.output
+    if stack then
+        local function accept(n)
+            if n == stack.count and pay() then return n end
+            return 0
+        end
+        if MCFPlayers.AddItem(pid, stack.item, stack.count, stack.dur, stack.ench, accept) == stack.count then
+            MCFNet.BumpInventory(rec)
+        else
+            local key = "enchout_" .. token
+            if not MCFItems.CanSpawn(stack.item, x, y, key, data.mcfItems) or not pay() then return false end
+            if not mcf_items_spawn_shared(stack.item, stack.count, x, y, key, 0, 0, 0, 0.94, spec.dim or 0,
+                stack.dur, stack.ench) then
+                if cost > 0 then data.mcfXP[pid] = pool; data.mcfXPSpendTokens[token] = nil end
+                return false
+            end
+        end
+    elseif not pay() then return false end
+    receipts[pid] = token
+    applied[token] = true
+-- token 只保留最近 256 个：旧回执退役后仍由 receipts[pid] 挡住最近一发
+    local order = data.mcfEnchantDeliveredOrder
+    if type(order) ~= "table" then order = {}; data.mcfEnchantDeliveredOrder = order end
+    order[#order + 1] = token
+    if #order > 256 then
+        local drop = #order - 128
+        local i
+        for i = 1, drop do applied[order[i]] = nil end
+        local keep = {}
+        for i = drop + 1, #order do keep[#keep + 1] = order[i] end
+        data.mcfEnchantDeliveredOrder = keep
+    end
+-- 附魔台成功音效在玩家位置；铁砧成功音效在铁砧方块所在格。
+-- op 1..3 = 附魔台档位；op 0 = 铁砧合成 / 修复；其余（4..6）是取回材料，不播。
+-- 音效请求发进共同事件队列，由根脚本在每个客户端各播一次。
+    local op = tonumber(spec.op)
+    if not spec.applyOnly and type(Grid.Api) == "table" and type(Grid.Api.SendEventLater) == "function" then
+        if spec.block == "enchanting_table" and op ~= nil and op >= 1 and op <= 3 then
+            MCF_Invoke(Grid.Api.SendEventLater, "MCF_EnchantSuccess",
+                tostring(pid), MCF_Target("_mcf"))
+        elseif spec.block == "anvil" and op == 0 then
+            local packet = string.format("%d|%d|%d",
+                math.floor(tonumber(spec.dim) or 0), spec.col, spec.row)
+            MCF_Invoke(Grid.Api.SendEventLater, "MCF_AnvilSuccess",
+                packet, MCF_Target("_mcf"))
+        end
+    end
+    return true
+end
+function mcf_enchant_checkout(spec) -- 世界事务的核心侧入口
+    if type(spec) ~= "table" or type(spec.token) ~= "string" or not spec.token:match("^[%w_]+$")
+        or not MCFNet.Int(spec.pid, 1, 159999) or not MCFNet.Int(spec.cost, 0, 1000)
+        or not MCFNet.Int(spec.col, 0, 1000000) or not MCFNet.Int(spec.row, 0, 1000000)
+        or (spec.op ~= nil and not MCFNet.Int(spec.op, 0, 6))
+        or (spec.block ~= "enchanting_table" and spec.block ~= "anvil") then return false end
+    return MCFNet.SharedCall(settleEnchantment, spec)
+end
+-- 世界包广播的结算结果：各端按同一份绝对值写入共同 data
+function mcf_enchant_deliver(spec)
+    if type(spec) ~= "table" or not MCFNet.Int(spec.pid, 1, 159999)
+        or not MCFNet.Int(spec.dim, 0, 255) or not MCFNet.Int(spec.cost, 0, 1000)
+        or not MCFNet.Int(spec.col, 0, 1000000) or not MCFNet.Int(spec.row, 0, 1000000)
+        or (spec.op ~= nil and not MCFNet.Int(spec.op, 0, 6))
+        or (spec.block ~= "enchanting_table" and spec.block ~= "anvil") then return false end
+    local token = spec.token
+    if type(token) ~= "string" or #token < 1 or #token > 64 or not token:match("^[%w_]+$") then return false end
+    local stack = spec.output
+    if type(stack) ~= "table" or type(stack.item) ~= "string"
+        or #stack.item < 1 or #stack.item > 64 or stack.item:find("[%c|]")
+        or not MCFNet.Int(stack.count, 1, 999) then return false end
+    if stack.dur ~= nil and not MCFNet.Int(stack.dur, 0, 1000000) then return false end
+    if stack.ench ~= nil then
+        if type(stack.ench) ~= "string" or #stack.ench > 240 or stack.ench:find("[^%w_+:]") then return false end
+    end
+    spec.applyOnly = true
+    return MCFNet.SharedCall(settleEnchantment, spec)
+end
+-- 本机打开台面时采样已确认维度，仅写入将要发送的意图。
+function mcf_enchant_player_dim(pid)
+    local rec = MCFNet.Canonical(pid)
+    return rec and rec.worldIndex or 0
+end
+-- 书架只查指定维度的共同方块，跳过本机视口和放置预测。
+function mcf_enchant_shelves(dim, col, row, radius, cap)
+    local n = 0
+    for dc = -radius, radius do
+        for dr = -radius, radius do
+            if (dc ~= 0 or dr ~= 0) and Grid.BlockSync.NameAt(dim, col + dc, row + dr) == "bookshelf" then
+                n = n + 1
+                if n >= cap then return cap end
+            end
+        end
+    end
+    return n
+end
+-- 世界包脱离拆除回调栈后提交确定性掉落。
+function mcf_enchant_drop_contents(job)
+    local x, y = Grid.Grid.WorldFromCell(job.col, job.row)
+    if not x or not y then return false end
+    local stack = job.stack
+    local state = data.mcfItems
+    if state and ((state.byKey and state.byKey[job.token]) or (state.retiredKeys and state.retiredKeys[job.token])) then return true end
+    return mcf_items_spawn_shared(stack.item, stack.count, x, y, job.token, 0, 0, 0, 0.94,
+        job.dim, stack.dur, stack.ench) == true
 end

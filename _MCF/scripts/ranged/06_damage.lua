@@ -54,6 +54,13 @@ function DM.DamageFor(rec, charge)
 -- 上限保护：速度被外力（爆炸冲击波）加到离谱时，伤害不该无限涨
     if ratio > 1.5 then ratio = 1.5 end
     local dmg = base * (ratio ^ power)
+-- 力量（power）：每级 +25%，最高 6 级 +150%。只由发射端记录携带，
+-- 远端不需要参与伤害计算（命中结算走发射端权威）。
+    local powerLv = math.floor(tonumber(rec and rec.power) or 0)
+    if powerLv > 0 then
+        if powerLv > 6 then powerLv = 6 end
+        dmg = dmg * (1 + 0.25 * powerLv)
+    end
 -- 暴击：满蓄力（charge 仍保留在 rec 上，用于判定"是不是拉满射的"）
     local c = tonumber(charge) or 0
     if c < 0 then c = 0 end
@@ -80,6 +87,12 @@ function DM.KnockbackFor(rec, charge)
     if ratio < 0 then ratio = 0 end
     if ratio > 1.5 then ratio = 1.5 end
     local v = base * ratio
+-- 冲击（punch）：每级追加固定击退量，实际倍率在 V.OnHit 的玩家击退段放大。
+    local punchLv = math.floor(tonumber(rec and rec.punch) or 0)
+    if punchLv > 0 then
+        if punchLv > 2 then punchLv = 2 end
+        v = v + punchLv * 2
+    end
     return math.floor(v + 0.5)
 end
 -- 命中玩家：发同步命中请求
@@ -155,6 +168,13 @@ function DM.IsAuthority(rec)
 end
 function DM.OnHitPlayer(rec, hit, frame)
     if rec == nil or hit == nil then return end
+-- 穿透（piercing）：每命中一名玩家消耗一层；层数用尽后让物理层在本次命中后销毁。
+-- 只处理显式写了 pierceLeft 的弩箭，避免把忠诚三叉戟的 pierce 状态一起吃掉。
+    if rec.pierceLeft ~= nil then
+        local left = math.floor(tonumber(rec.pierceLeft) or 0) - 1
+        rec.pierceLeft = left
+        if left <= 0 then rec.pierce = false end
+    end
 -- 零伤害射弹（末影珍珠等）：完全跳过伤害/击退/火花（命中钩子在 03_physics 已接手）
     if (tonumber(rec.damage) or 0) <= 0 then return end
     local charge = tonumber(rec.charge) or 0
@@ -212,9 +232,19 @@ function DM.OnHitPlayer(rec, hit, frame)
         PJ.Warn("nohit", "V.SendHit unavailable, arrow damage dropped")
         return
     end
-    local ok, err = MCF_Invoke(sender, hit.pid, dmg, "arrow", frame or 0, dir)
+-- 冲击（punch）：来源带等级，接收端拆成 arrow + 击退等级。
+    local punchLv = math.floor(tonumber(rec.punch) or 0)
+    if punchLv > 2 then punchLv = 2 end
+    local hitSource = (punchLv > 0) and ("arrow_punch" .. tostring(punchLv)) or "arrow"
+    local ok, err = MCF_Invoke(sender, hit.pid, dmg, hitSource, frame or 0, dir)
     if not ok then
         PJ.Warn("hitfail", "SendHit failed: " .. tostring(err))
+    end
+-- 火矢（flame）：每级追加 1 点火焰伤害，走既有 fire 免护甲来源。
+    local flameLv = math.floor(tonumber(rec.flame) or 0)
+    if flameLv > 0 then
+        if flameLv > 1 then flameLv = 1 end
+        MCF_Invoke(sender, hit.pid, flameLv, "fire", frame or 0, dir)
     end
 -- 记录最近一次箭伤明细（调试/核对数值用，不参与判定）
     DM.lastArrowHit = {

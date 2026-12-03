@@ -12,10 +12,11 @@ Ore.config.DensityScale = 1
 -- 于是整片矿层连成一片、只剩零星石柱 —— 看起来就是蜂窝/条纹。
 -- 这里按体积封顶，密度倍率再大也只是把矿脉铺得更密，不会把岩层吃掉。
 -- 登记表 share 总和
--- 约 36.6%（2026-11：红石 0.95 → 2.5 后），这个封顶必须跟着抬，
--- 否则等比压缩会让提升全部白费。
+-- 约 38.9%（2026-12：红石 2.5 → 5.0 后），这个封顶必须跟着抬，
+-- 否则等比压缩会让提升全部白费，而且会把其它矿一起压小。
+-- 40 × 38.89 / 36.39 ≈ 42.7，取整 43（余量 < 0.6%，在脉数取整噪声之内）。
 -- hard cap on how much of the rock layer can become ore
-Ore.config.MaxFillPercent = 40
+Ore.config.MaxFillPercent = 43
 -- 一条脉没长到 veinMin 的这个比例就算"碎点"，整条撤销
 -- 碎点是最刺眼的那种：一格一格散在石头里，像噪点
 -- veins that fail to reach this fraction of veinMin are rolled back entirely
@@ -53,10 +54,10 @@ Ore.config.SmallMapCells = 6000
 -- upper bound of the small-map boost
 Ore.config.SmallMapMaxBoost = 1.0
 -- 小图单独的矿物占岩层上限（低于 MaxFillPercent）
--- 小图岩石格少，跟着 MaxFillPercent 一起抬（21:17 ≈ 34:27 ≈ 36:28）
+-- 小图岩石格少，跟着 MaxFillPercent 一起抬（21:17 ≈ 34:27 ≈ 38.9:30）
 -- 保持同比例，小图与大图的"拥挤观感"才一致。
 -- tighter cap for small maps so they don't look like swiss cheese
-Ore.config.SmallMapFillPercent = 28
+Ore.config.SmallMapFillPercent = 30
 Ore.config.XrayMode = 1
 -- 下界岩浆的矿物剔除：0 = 关闭（岩浆始终可见）/ 1 = 随透视（按 Xray 规则遮挡）/ 2 = 始终遮挡
 -- 只影响非主世界；主世界的水 / 岩浆湖保持原样

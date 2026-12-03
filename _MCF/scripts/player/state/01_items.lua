@@ -2,6 +2,12 @@
 local __MCF_SCOPE = MCFModules.player_records -- 本机模块上下文
 MCFPlayers = MCFPlayers or {}
 __MCF_SCOPE.P = MCFPlayers
+-- 副手总开关（config/inventory.lua 的 offhandDisabled）
+function __MCF_SCOPE.P.OffhandDisabled()
+    local settings = type(MCFActors) == "table" and MCFActors.Settings or nil
+    local inv = type(settings) == "table" and settings.Inventory or nil
+    return type(inv) == "table" and inv.offhandDisabled == true
+end
 -- 背包格数：跟随 config.lua 的 Settings.Inventory（默认 3x9 + 9 = 36）。
 -- 上限 256 是防御值，正常配置不会碰到。
 __MCF_SCOPE.P.MAX_STACK = 64
@@ -475,29 +481,47 @@ function __MCF_SCOPE.P.ArmorSlotLabel(slot)  -- 护甲槽名（按语言）
     return MCFPlayers.LangPick(zh, en or zh)
 end
 -- 开局物品（Settings.Inventory.startItems + BonusStartItems）
--- 格式：{ "物品名", 数量 } 或 { item = "物品名", count = 数量 }
+-- 格式：{ "物品名", 数量 } 或 { item =, count =, dur =, ench = }
 -- 返回规范化后的数组；配置写错就返回空表，不会影响模组启动。
--- 规范化一张物品表：混写格式统一成 { item=, count= }，非法项直接丢弃
-function __MCF_SCOPE.NormalizeItemList(list)  -- 混写格式统一成 { item=, count= }
+-- 附魔数据原样保留（数字等级表或包串），由填槽 / 补差逻辑负责比对。
+function __MCF_SCOPE.NormalizeItemList(list)  -- 混写格式统一成 { item=, count=, dur=, ench= }
     local out = {}
     if type(list) ~= "table" then return out end
     for i = 1, #list do
         local entry = list[i]
-        local item, count = nil, 1
+        local item, count, dur, ench = nil, 1, nil, nil
         if type(entry) == "string" then
             item = entry
         elseif type(entry) == "table" then
             item = entry.item or entry[1]
             count = tonumber(entry.count or entry[2]) or 1
+            dur = tonumber(entry.dur)
+            ench = entry.ench
         end
         if type(item) == "string" and item ~= "" then
             count = math.floor(count)
             if count >= 1 then
-                out[#out + 1] = { item = item, count = count }
+                local spec = { item = item, count = count }
+                if dur ~= nil and dur > 0 then spec.dur = math.floor(dur) end
+                if type(ench) == "string" then
+                    if ench ~= "" then spec.ench = ench end
+                elseif type(ench) == "table" and next(ench) ~= nil then
+                    spec.ench = ench
+                end
+                out[#out + 1] = spec
             end
         end
     end
     return out
+end
+-- 附魔数据打包成包串（无附魔返回 nil），用于同词条判定
+function __MCF_SCOPE.P.EnchPackOf(ench)
+    if ench == nil or ench == "" then return nil end
+    if type(MCF_ENCH) == "table" and type(MCF_ENCH.Pack) == "function" then
+        local ok, pack = pcall(MCF_ENCH.Pack, ench)
+        if ok then return pack end
+    end
+    return (type(ench) == "string") and ench or nil
 end
 -- 条件开局包（config/inventory.lua 的 BonusStartItems）：
 -- · BonusStartItemsMod 非空 -> 必须装了那个模组（ModActive）才发；
@@ -764,6 +788,14 @@ function __MCF_SCOPE.NormalizeRecord(rec)
             end
         end
     end
+-- 护具附魔（wornEnch 并行表，和 wornDur 同一套口径）：
+-- 只保留"还穿着的槽位"；空表 / 非法值直接清掉，读档不留下幽灵词条。
+    if type(rec.wornEnch) ~= "table" then rec.wornEnch = {} end
+    for key, value in pairs(rec.wornEnch) do
+        if rec.worn[key] == nil or type(value) ~= "table" or next(value) == nil then
+            rec.wornEnch[key] = nil
+        end
+    end
 -- 副手槽：单格数组，非法项清掉；数量夹到物品堆叠上限
     if rec.offhand ~= nil and type(rec.offhand) ~= "table" then rec.offhand = nil end
     if type(rec.offhand) == "table" then
@@ -813,6 +845,10 @@ function __MCF_SCOPE.NormalizeRecord(rec)
                     end
                 else
                     entry.dur = nil  -- 无耐久定义的物品不保留 dur 字段
+                end
+-- 附魔字段校验：只接受非空数字等级表；非法 / 空表一律清掉（旧存档脏数据）
+                if type(entry.ench) ~= "table" or next(entry.ench) == nil then
+                    entry.ench = nil
                 end
             end
             if entry ~= nil then

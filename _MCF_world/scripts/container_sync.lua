@@ -17,7 +17,7 @@ C.localStates = {}  -- 本机未确认的容器副本
 C.appliedSeq = {}  -- 每个玩家已提交到共同容器的最大事务号 同号重放直接跳过
 local furnaceFields = { "input", "fuel", "output" }  -- 固定顺序的熔炉槽位
 local FURNACE_DEPOSIT_BOUNCE = false  -- 熔炉放入弹回开关 已关闭（曾开启导致放入必被拒） 要临时禁用熔炉收纳再改 true
-local CSYNC_DEBUG = false  -- 容器事务调试日志开关 排查熔炉放入被拒 排查完改 false
+local ROOTS = { H = "mcfChests", E = "mcfEnderChests", F = "mcfFurnace" } -- 稳定容器键
 local function FrameTag()
 -- _mcf_world 自己的 data 没有 mcfFrame（那在 _MCF_actors 的 data 里），
     local frame = nil  -- 帧号
@@ -60,16 +60,8 @@ local function LangPickCs(zh, en)  -- 容器状态文案按语言三选一
     end
     return en
 end
-local function CSLog(text)  -- 容器事务调试日志 只吃ASCII 高频事务流水 改走 LogToFile 不刷控制台
-    if CSYNC_DEBUG ~= true then return end
-    local safe = string.gsub(tostring(text), "[^\32-\126]", "?")
-    if type(MCFLog) == "table" and type(MCFLog.Write) == "function" then
-        MCFLog.Write("[MCF.CSync] ", safe, true)
-    elseif type(LogToFile) == "function" then
-        if type(MCF_Invoke) == "function" then MCF_Invoke(LogToFile, "[MCF.CSync] " .. safe) else LogToFile("[MCF.CSync] " .. safe) end
-    elseif type(Log) == "function" then
-        if type(MCF_Invoke) == "function" then MCF_Invoke(Log, "[MCF.CSync] " .. safe) else Log("[MCF.CSync] " .. safe) end
-    end
+local function CSLog(text) -- 容器诊断走现有 Debug 入口
+    if MCFLog then MCFLog.Debug("Container", text) end
 end
 local function Copy(value)  -- 复制容器纯数据 防止本地界面写回共同表
     if type(value) ~= "table" then return value end
@@ -78,6 +70,7 @@ local function Copy(value)  -- 复制容器纯数据 防止本地界面写回共
     return result
 end
 local function Stack(value)  -- 规范化容器格子
+    if type(value) == "number" and value > 0 then return "lapis_lazuli", value end
     if type(value) ~= "table" or type(value.item) ~= "string" or (tonumber(value.count) or 0) <= 0 then return "", 0 end
     return value.item, math.floor(value.count)
 end
@@ -91,12 +84,35 @@ local function DurOf(value)  -- 提取格子耐久（0 / 缺失 = 无耐久）
     if d == nil or d == 0 then return nil end
     return math.floor(d)
 end
-local function SameSlot(a, b)  -- 物品 + 数量 + 耐久都一致才算没变化
--- 只看物品/数量时，"同物品工具互换（耐久不同）"不会进事务，各端耐久分叉。
-    return Equal(a, b) and DurOf(a) == DurOf(b)
+-- 提取格子词条并统一成包串：界面写进来可能是等级表（附魔台 / 光标带表），
+-- 共同容器里存包串（字符串跨事务、跨脚本都稳定）。空表 / 空串 = 没有词条。
+-- 需求 2026-12-01：放入箱子 / 末影箱后附魔消失 —— 容器事务原来只搬物品和耐久。
+local function EnchOf(value)
+    if type(value) ~= "table" then return nil end
+    local ench = value.ench
+    if type(ench) == "string" then
+        if ench == "" then return nil end
+        return ench
+    end
+    if type(ench) == "table" and type(MCF_ENCH) == "table"
+        and type(MCF_ENCH.Pack) == "function" then
+        local pack = MCF_ENCH.Pack(ench)
+        if type(pack) == "string" and pack ~= "" then return pack end
+    end
+    return nil
 end
-local function Key(col, row)  -- 生成不依赖本地身份的容器坐标键
-    return tostring(col) .. ":" .. tostring(row)
+local function SameSlot(a, b)  -- 物品 + 数量 + 耐久 + 词条都一致才算没变化
+-- 只看物品/数量时，"同物品工具互换（耐久不同）"不会进事务，各端耐久分叉。
+-- 词条同理：同物品同耐久、只是一件有附魔另一件没有，也必须进事务。
+    return Equal(a, b) and DurOf(a) == DurOf(b) and EnchOf(a) == EnchOf(b)
+end
+local function Key(col, row, dim, pid)  -- 生成不依赖本地身份的容器坐标键
+    local plain = tostring(col) .. ":" .. tostring(row)
+-- 附魔台 / 铁砧按玩家分桶：同一方块上每名玩家各一份，键必须带 owner
+    if pid ~= nil then
+        plain = tostring(math.floor(tonumber(pid) or 0)) .. ":" .. plain
+    end
+    return dim and dim > 0 and (dim .. ":" .. plain) or plain
 end
 -- 末影箱的"容器键"：它按玩家区分（每人一份仓库），所以用 pid 而不是坐标。
 -- pid 是共同数据里就有的稳定编号，各端算出来一致。
@@ -105,16 +121,22 @@ local function EnderKey(pid)
 end
 local function Store(kind)  -- 取得共同容器集合 不创建本地独有记录
     if type(data) ~= "table" then return nil end
-    local keys = { H = "mcfChests", E = "mcfEnderChests", F = "mcfFurnace" }
-    return data[keys[kind]]
+    if kind == "T" or kind == "V" then
+        local r = data.mcfEnchStation
+        return r and r[kind == "T" and "table" or "anvil"]
+    end
+    return data[ROOTS[kind]]
 end
 local function Blank(kind, col, row)  -- 创建用于预测或共同提交的空容器值
     if kind == "H" or kind == "E" then return { col = col, row = row, slots = {} } end
+    if kind == "T" or kind == "V" then return {col = col, row = row, revision = 0} end
     return { col = col, row = row, burn = 0, burnMax = 0, cook = 0, lit = false }
 end
 local function Each(kind, callback)  -- 按固定次序处理容器槽位
     if kind == "H" or kind == "E" then
-        for index = 1, 27 do callback(index) end  -- 箱子 / 末影箱固定 27 格
+        for index = 1, 27 do callback(index) end
+    elseif kind == "T" then callback("item"); callback("lapis")
+    elseif kind == "V" then callback("left"); callback("right")
     else
         for index = 1, #furnaceFields do callback(furnaceFields[index]) end  -- 熔炉固定槽位名称
     end
@@ -133,16 +155,25 @@ local function LocalPlayer()  -- 取得本地操控人物的稳定编号 仅用�
 end
 function C.Local(kind, col, row, create)  -- UI 只能拿到预测副本 永远不能得到共同容器引用
 -- 末影箱按玩家分桶：同一玩家所有末影箱共用一份仓库，所以缓存键用 pid
+-- 附魔台 / 铁砧同样按玩家分桶，但键仍带方块坐标，避免不同方块互相串台
     local owner = LocalPlayer()
-    local key = (kind == "E") and EnderKey(owner) or Key(col, row)  -- 共同表里的容器键
+    local dim = (kind == "T" or kind == "V") and (ST.enchDim or 0) or 0
+    if (kind == "T" or kind == "V") and owner == nil then return nil end
+    local key = (kind == "E") and EnderKey(owner)
+        or ((kind == "T" or kind == "V") and Key(col, row, dim, owner) or Key(col, row, dim))  -- 共同表里的容器键
     local id = kind .. ":" .. key  -- 本地缓存键
     local all = Store(kind)  -- 共同容器集合
     local common = all and all[key]  -- 当前共同容器状态
+-- 旧存档的附魔台 / 铁砧没有 owner 键：只读借给第一个打开的人，事务确认后由 apply 收编
+    if not common and (kind == "T" or kind == "V") then
+        local legacy = all and all[Key(col, row, 0)]
+        if type(legacy) == "table" and legacy.owner == nil then common = legacy end
+    end
     local cached = C.localStates[id]  -- 本地预测缓存
     if not cached then
         if not common and not create then return nil end
         local state = Copy(common or Blank(kind, col, row))  -- 初始预测容器
-        cached = { kind = kind, col = col, row = row, state = state, base = Copy(state), owner = owner }
+        cached = { kind = kind, col = col, row = row, dim = dim, state = state, base = Copy(state), owner = owner }
         C.localStates[id] = cached
     end
     if cached.owner == nil then cached.owner = owner end  -- 引擎接口绑定前建的缓存要补回归属
@@ -160,6 +191,11 @@ function C.Local(kind, col, row, create)  -- UI 只能拿到预测副本 永远�
         cached.state.burnMax = common.burnMax
         cached.state.cook = common.cook
         cached.state.lit = common.lit
+    end
+    if common and (kind == "T" or kind == "V") then
+        cached.state.revision = common.revision
+        cached.state.team, cached.state.shelves = common.team, common.shelves
+        cached.state.offers = SameSlot(cached.state.item, common.item) and common.offers or nil
     end
     return cached.state
 end
@@ -179,18 +215,26 @@ function mcf_container_pending(pid)  -- 返回本机容器变化 供背包事务
                     local ni, nc = Stack(after[index])  -- 新值
 -- 末影箱：col 段写"仓库归属玩家编号"，row 段固定 0（仓库与格子无关）
                     local colField = tostring(cached.col)
+                    if cached.dim and cached.dim > 0 then colField = cached.dim .. ":" .. colField end
                     local rowField = tostring(cached.row)
                     if cached.kind == "E" then
                         colField = tostring(math.floor(tonumber(cached.owner) or 0))
                         rowField = "0"
                     end
 -- 需求 2026-11-22：耐久随事务走（第 9/10 段可选，空 = 无耐久；0 视为无耐久）
+-- 需求 2026-12-01：词条同理（第 11/12 段可选，空 = 无词条）。
+-- 段位不够时不补尾段：老格式（8 / 10 段）继续有效，只有真的有词条变化才写 12 段。
                     local od = tonumber(type(before[index]) == "table" and before[index].dur or nil)
                     local nd = tonumber(type(after[index]) == "table" and after[index].dur or nil)
+                    local oe = EnchOf(before[index])
+                    local ne = EnchOf(after[index])
                     local line = table.concat({ cached.kind, colField, rowField, tostring(index), oi, tostring(oc), ni, tostring(nc) }, ",")
-                    if od ~= nil or nd ~= nil then
+                    if od ~= nil or nd ~= nil or oe ~= nil or ne ~= nil then
                         line = line .. "," .. (od ~= nil and tostring(math.floor(od)) or "")
                             .. "," .. (nd ~= nil and tostring(math.floor(nd)) or "")
+                        if oe ~= nil or ne ~= nil then
+                            line = line .. "," .. (oe or "") .. "," .. (ne or "")
+                        end
                     end
                     lines[#lines + 1] = line
                 end
@@ -198,7 +242,7 @@ function mcf_container_pending(pid)  -- 返回本机容器变化 供背包事务
         end
     end
     if #lines > 0 then
-        CSLog("frame=" .. FrameTag() .. " pending pid=" .. tostring(pid) .. " lines=" .. tostring(#lines))
+        if MCFLog then MCFLog.Count("container_pending", #lines) end
     end
     return lines
 end
@@ -206,9 +250,14 @@ local function Decode(line)  -- 解析一个容器操作 不执行载荷代码
     local values = {}  -- 操作字段数组
     for value in (tostring(line) .. ","):gmatch("(.-),") do values[#values + 1] = value end  -- 保留空物品名称
 -- 需求 2026-11-22：8 段 = 基础格式；10 段 = 追加耐久（第 9 段旧耐久 / 第 10 段新耐久，空 = 无）
-    if (#values ~= 8 and #values ~= 10)
-        or (values[1] ~= "H" and values[1] ~= "F" and values[1] ~= "E") then return nil end
-    local col, row = tonumber(values[2]), tonumber(values[3])  -- 共同格子坐标
+-- 需求 2026-12-01：12 段 = 再追加词条（第 11 段旧词条 / 第 12 段新词条，包串，空 = 无）
+    if (#values ~= 8 and #values ~= 10 and #values ~= 12)
+        or (values[1] ~= "H" and values[1] ~= "F" and values[1] ~= "E" and values[1] ~= "T" and values[1] ~= "V") then return nil end
+    local dimText, colText = values[2]:match("^(%d+):(%d+)$")
+    if dimText and values[1] ~= "T" and values[1] ~= "V" then return nil end
+    local dim = tonumber(dimText) or 0
+    if dim > 255 then return nil end
+    local col, row = tonumber(colText or values[2]), tonumber(values[3])  -- 共同格子坐标
     local oldCount, newCount = tonumber(values[6]), tonumber(values[8])  -- 预期数量和目标数量
 -- 末影箱不看坐标：col 段在这里承载的是"仓库归属玩家编号"
     if values[1] == "E" then
@@ -224,10 +273,16 @@ local function Decode(line)  -- 解析一个容器操作 不执行载荷代码
     if values[1] == "H" or values[1] == "E" then
         index = tonumber(index)
         if not index or index < 1 or index > 27 or index ~= math.floor(index) then return nil end
+    elseif values[1] == "T" then
+        if index ~= "item" and index ~= "lapis" then return nil end
+        if index == "lapis" and newCount > 0 and values[7] ~= "lapis_lazuli" then return nil end
+        if index == "item" and newCount > 0 and not ST.EnchSlotAccepts("item", values[7]) then return nil end
+    elseif values[1] == "V" then
+        if index ~= "left" and index ~= "right" then return nil end
     elseif index ~= "input" and index ~= "fuel" and index ~= "output" then return nil end
 -- 需求 2026-11-22：耐久段（可选）：空串 = 无耐久；0 也视为无耐久（与事务通道口径一致）
     local oldDur, newDur = nil, nil
-    if #values == 10 then
+    if #values == 10 or #values == 12 then
         if not values[9]:match("^%d*$") or not values[10]:match("^%d*$") then return nil end
         oldDur = tonumber(values[9])
         newDur = tonumber(values[10])
@@ -236,13 +291,27 @@ local function Decode(line)  -- 解析一个容器操作 不执行载荷代码
         if oldDur == 0 then oldDur = nil end
         if newDur == 0 then newDur = nil end
     end
-    if (oldCount == 0 and oldDur) or (newCount == 0 and newDur) then return nil end
-    return { kind = values[1], col = col, row = row, index = index, oldItem = values[5], oldCount = oldCount, item = values[7], count = newCount, oldDur = oldDur, newDur = newDur }
+-- 需求 2026-12-01：词条段（可选）：空串 = 无词条。字符集与 MCF_ENCH 包串一致（id:等级+…），
+-- 逐段校验，避免把任意文本灌进共同容器数据。
+    local oldEnch, newEnch = nil, nil
+    if #values == 12 then
+        if values[11] ~= "" then
+            if #values[11] > 240 or values[11]:find("[^%w_%+:%%]") then return nil end
+            oldEnch = values[11]
+        end
+        if values[12] ~= "" then
+            if #values[12] > 240 or values[12]:find("[^%w_%+:%%]") then return nil end
+            newEnch = values[12]
+        end
+    end
+    if (oldCount == 0 and (oldDur or oldEnch)) or (newCount == 0 and (newDur or newEnch))
+        or (values[5] == "" and oldEnch) or (values[7] == "" and newEnch) then return nil end
+    return { kind = values[1], col = col, row = row, dim = dim, index = index, oldItem = values[5], oldCount = oldCount, item = values[7], count = newCount, oldDur = oldDur, newDur = newDur, oldEnch = oldEnch, newEnch = newEnch }
 end
 local function IsDepositOp(op)  -- 判断容器操作是否属于放入类 只有变少且物品名不变或清空才算取走
     return not (op.count < op.oldCount and (op.item == op.oldItem or op.item == ""))
 end
-local roots = { H = "mcfChests", E = "mcfEnderChests", F = "mcfFurnace" } -- 容器所属共同表
+local roots = ROOTS
 -- 先验证并计划全部槽，溢出或竞争均不部分提交。
 local function Plan(lines, pid, caps)
     if type(lines) ~= "table" or #lines > 128 or type(caps) ~= "table" then return nil end
@@ -251,17 +320,33 @@ local function Plan(lines, pid, caps)
         local op = Decode(lines[i])
         if not op or (op.kind == "E" and tonumber(op.col) ~= tonumber(pid))
             or (FURNACE_DEPOSIT_BOUNCE and op.kind == "F" and IsDepositOp(op)) then return nil end
-        local key = op.kind == "E" and EnderKey(op.col) or Key(op.col, op.row)
+        local key
+        if op.kind == "E" then
+            key = EnderKey(op.col)
+        elseif op.kind == "T" or op.kind == "V" then
+            key = Key(op.col, op.row, op.dim, pid)
+        else
+            key = Key(op.col, op.row, op.dim)
+        end
         local field = op.kind .. ":" .. key .. ":" .. op.index
         if seen[field] then return nil end
         seen[field] = true
-        local all = Store(op.kind) -- 当前共同槽
-        local old = Slots(op.kind, all and all[key])[op.index]
+        local all = Store(op.kind) -- 当前共同槽；附魔台首次写入时允许空根
+        local state = all and all[key]
+-- 旧存档的台面记录没有 owner：让第一条事务把它收编到该玩家名下
+        if not state and (op.kind == "T" or op.kind == "V") then
+            local legacy = all and all[Key(op.col, op.row, 0)]
+            if type(legacy) == "table" and legacy.owner == nil then state = legacy end
+        end
+        local old = Slots(op.kind, state)[op.index]
         local item, count = Stack(old)
-        local nextItem, nextCount, dur = op.item, op.count, op.newDur
-        if item ~= op.oldItem or count ~= op.oldCount or DurOf(old) ~= op.oldDur then
-            -- 只在熔炉同物品数量推进时保留独立差量；交换与耐久改写使用精确旧值。
+        local nextItem, nextCount, dur, ench = op.item, op.count, op.newDur, op.newEnch
+-- 需求 2026-12-01：词条也是格子状态，旧值必须精确对上才允许写（否则各端会分歧）
+        if item ~= op.oldItem or count ~= op.oldCount or DurOf(old) ~= op.oldDur
+            or EnchOf(old) ~= op.oldEnch then
+            -- 只在熔炉同物品数量推进时保留独立差量；交换 / 耐久 / 词条改写一律走精确旧值。
             if op.kind ~= "F" or op.oldDur or op.newDur or DurOf(old)
+                or op.oldEnch or op.newEnch or EnchOf(old)
                 or (op.oldItem ~= "" and op.item ~= "" and op.oldItem ~= op.item) then return nil end
             local expected = op.oldItem ~= "" and op.oldItem or op.item
             if item ~= "" and item ~= expected then return nil end
@@ -271,13 +356,13 @@ local function Plan(lines, pid, caps)
         end
         local limit = caps[nextItem] -- 堆叠定义由主包在进入跨脚本调用前解析
         if nextCount < 0 or (nextCount > 0 and (type(limit) ~= "number" or nextCount > limit)) then return nil end
-        local value = nextCount > 0 and { item = nextItem, count = nextCount, dur = dur } or nil
+        local value = nextCount > 0 and { item = nextItem, count = nextCount, dur = dur, ench = ench } or nil
         writes[#writes + 1] = { op = op, key = key, value = value }
     end
     return writes
 end
 -- 在容器自己所属脚本内预检并一次提交。
-function mcf_container_apply(lines, pid, seq, frame, world, caps)
+function mcf_container_apply(lines, pid, seq, frame, world, caps, team)
     if type(frame) ~= "number" or type(world) ~= "number" then return false end
     if C.world ~= world or frame < (C.frame or 0) then
         C.world, C.appliedSeq = world, {}
@@ -291,10 +376,46 @@ function mcf_container_apply(lines, pid, seq, frame, world, caps)
     for i = 1, #writes do
         local change = writes[i]
         local op, root = change.op, roots[change.op.kind]
-        data[root] = data[root] or {}
-        local state = data[root][change.key] or Blank(op.kind, op.col, op.row)
-        data[root][change.key] = state
-        Slots(op.kind, state)[op.index] = change.value
+        local all = Store(op.kind)
+        if not all then
+            if op.kind == "T" or op.kind == "V" then
+                local r = type(data) == "table" and data.mcfEnchStation or nil
+                if type(r) ~= "table" then
+                    r = { table = {}, anvil = {}, seq = 0, seeds = {} }
+                    data.mcfEnchStation = r
+                end
+                r.table, r.anvil = r.table or {}, r.anvil or {}
+                all = r[op.kind == "T" and "table" or "anvil"]
+            elseif root then
+                data[root] = {}
+                all = data[root]
+            else
+                return false
+            end
+        end
+        local state = all[change.key]
+        if not state and (op.kind == "T" or op.kind == "V") then
+            local legacyKey = Key(op.col, op.row, 0)
+            local legacy = all[legacyKey]
+            if type(legacy) == "table" and legacy.owner == nil then
+                all[legacyKey] = nil
+                state = legacy
+            end
+        end
+        if not state then state = Blank(op.kind, op.col, op.row) end
+        all[change.key] = state
+        if op.kind == "T" or op.kind == "V" then
+            local value = change.value
+            if value and type(value.ench) == "string" then value.ench = MCF_ENCH.Unpack(value.ench) end
+            state[op.index] = value
+            state.dim, state.team = op.dim, tonumber(team) or state.team
+            state.owner, state.col, state.row = tonumber(pid), op.col, op.row
+            if op.index == "lapis" then state.lapis = value and value.count or 0 end
+            if op.kind == "T" and op.index == "item" then ST.EnchDirty(state) end
+            ST.EnchBump(state)
+        else
+            Slots(op.kind, state)[op.index] = change.value
+        end
         state.writeFrame = frame
     end
     C.appliedSeq[key] = number
@@ -313,7 +434,7 @@ function mcf_container_rollback(pid)
 end
 function mcf_container_ack(lines, accepted, pid)  -- 收到共同结果后只重建本地预测 容器本身不在这里修改
     if accepted ~= true then
-        CSLog("frame=" .. FrameTag() .. " ack pid=" .. tostring(pid) .. " accepted=false n=" .. tostring(type(lines) == "table" and #lines or 0))
+        if MCFLog then MCFLog.Count("container_reject") end
     end
     local merged = true -- 后续手势是否仍可完整保留
     local sawOp = false  -- 本次事务是否真的包含容器操作
@@ -323,7 +444,14 @@ function mcf_container_ack(lines, accepted, pid)  -- 收到共同结果后只重
         if op then
             sawOp = true
             if op.kind ~= "F" or not IsDepositOp(op) then onlyDeposit = false end
-            local containerKey = (op.kind == "E") and EnderKey(op.col) or Key(op.col, op.row)
+            local containerKey
+            if op.kind == "E" then
+                containerKey = EnderKey(op.col)
+            elseif op.kind == "T" or op.kind == "V" then
+                containerKey = Key(op.col, op.row, op.dim, pid)
+            else
+                containerKey = Key(op.col, op.row, op.dim)
+            end
             local key = op.kind .. ":" .. containerKey  -- 对应本地缓存
             local cached = C.localStates[key]  -- 本机预测记录
             if cached and tonumber(cached.owner) == tonumber(pid) then
@@ -332,7 +460,10 @@ function mcf_container_ack(lines, accepted, pid)  -- 收到共同结果后只重
                 local oldSlots = Slots(op.kind, cached.base)  -- 原预测基线
                 local localSlots = Slots(op.kind, cached.state)  -- 当前本地预测
                 local sharedSlots = Slots(op.kind, state)  -- 最新共同槽位
-                local sent = op.count > 0 and { item = op.item, count = op.count, dur = op.newDur } or nil
+-- sent 要还原成"这条操作想写成的样子"：耐久 / 词条都算格子状态，
+-- 少了词条时一笔"只改附魔"的写入会被误判成"共同值已分叉"
+                local sent = op.count > 0 and { item = op.item, count = op.count,
+                    dur = op.newDur, ench = op.newEnch } or nil
                 if accepted ~= true or SameSlot(localSlots[op.index], sent) then
                     localSlots[op.index] = Copy(sharedSlots[op.index])
                 elseif not SameSlot(sharedSlots[op.index], sent) then
@@ -369,6 +500,10 @@ ST.ChestState = function(create)  -- 箱子 UI 读取只返回本地副本
     if ST.ender == true then return ST.EnderState(create) end
     if not ST.cell then return nil end
     return C.Local("H", ST.cell.col, ST.cell.row, create)
+end
+ST.EnchRecord = function(create) -- 面板只读写预测副本
+    if not ST.cell then return nil end
+    return C.Local(ST.enchKind == "anvil" and "V" or "T", ST.cell.col, ST.cell.row, create)
 end
 ST.EnderState = function(create)  -- 末影箱 UI：按玩家取自己那份仓库（与格子坐标无关）
     return C.Local("E", 0, 0, create)
@@ -418,7 +553,8 @@ function mcf_container_resync_packets(world, stamp)
                 local slots = Slots(kind, state) -- 定序序列化物品槽
                 Each(kind, function(index)
                     local item, count = Stack(slots[index]) -- 共用空槽语义
-                    if count > 0 then rows[#rows + 1] = prefix .. "," .. table.concat({ index, item, count, DurOf(slots[index]) or 0 }, ",") end
+                    -- 需求 2026-12-01：词条一起进修复快照，掉线修复后箱子里的附魔剑不能变干净剑
+                    if count > 0 then rows[#rows + 1] = prefix .. "," .. table.concat({ index, item, count, DurOf(slots[index]) or 0, EnchOf(slots[index]) or "" }, ",") end
                 end)
             end
         end
@@ -453,16 +589,20 @@ local function DecodeRepair(body)
             objects[#objects + 1], byKey[key] = e, e
         else
             if not e then return nil end
-            local item, n, dur = tail:match("^([%w_]+),(%d+),(%d+)$") -- 绝对槽位内容
+            -- 槽位行：老格式 3 段（物品,数量,耐久），2026-12-01 起 4 段（追加词条包串，可空）
+            local item, n, dur, ench = tail:match("^([%w_]+),(%d+),(%d+),(.*)$") -- 绝对槽位内容
+            if not item then item, n, dur = tail:match("^([%w_]+),(%d+),(%d+)$") end
             n, dur = tonumber(n), tonumber(dur)
             if not item or #item > 80 or not n or n < 1 or n > 65535 or not dur or dur > 65535 then return nil end
+            if ench ~= nil and ench ~= "" and (#ench > 240 or ench:find("[^%w_%+:%%]")) then return nil end
             local index = k == "H" and tonumber(kindIndex) or kindIndex -- 箱子与熔炉使用不同索引
             if k == "H" then
                 if type(index) ~= "number" or index ~= math.floor(index) or index < 1 or index > 27 then return nil end
             elseif index ~= "input" and index ~= "fuel" and index ~= "output" then return nil end
             local slots = Slots(k, e.state) -- 暂存对象的槽位
             if slots[index] then return nil end
-            slots[index] = { item = item, count = n, dur = dur > 0 and dur or nil }
+            slots[index] = { item = item, count = n, dur = dur > 0 and dur or nil,
+                ench = (ench ~= nil and ench ~= "") and ench or nil }
         end
     end
     return objects
@@ -522,4 +662,51 @@ function MCF_ContainerSync(packet, frame)
     if not objects then C.repair = nil; return false end
     recv.done, recv.parts, recv.objects = true, nil, objects
     return true
+end
+
+local migrationKinds = { "H", "E", "F", "T", "V" }
+function C.RestoreExperienceOrbs(frame) -- 只在旧存档扫描一次，未就绪的容器延后释放。
+    local migration = data.mcfStoredOrbMigration
+    if not migration then
+        migration = { queue = {} }
+        data.mcfStoredOrbMigration = migration
+        for i = 1, #migrationKinds do
+            local kind = migrationKinds[i]
+            for key, state in MCF_SortedPairs(Store(kind) or {}) do
+                local slots = Slots(kind, state)
+                Each(kind, function(slot)
+                    local value = slots[slot]
+                    if type(value) == "table" and value.item == "experience_orb" then
+                        migration.queue[#migration.queue + 1] = { kind = kind, key = key, slot = slot }
+                    end
+                end)
+            end
+        end
+    end
+    local q = migration.queue
+    if not q or #q == 0 then migration.queue = nil; return end
+    if frame % 25 ~= 0 then return end
+    local i = math.min(migration.cursor or 1, #q)
+    for n = 1, math.min(#q, 8) do
+        local job = q[i]
+        local all = Store(job.kind)
+        local state = all and all[job.key]
+        local slots = Slots(job.kind, state)
+        local stack = slots[job.slot]
+        local done = type(stack) ~= "table" or stack.item ~= "experience_orb"
+        if not done then
+            local c, row = tostring(job.key):match("(%-?%d+):(%-?%d+)$")
+            local count = math.floor(tonumber(stack.count) or 0)
+            done = count <= 0 or MCF_CallScript(MCF_Target("_mcf"), -1, "mcf_xp_migrate_container",
+                { job, count, state.col or tonumber(c) or 0, state.row or tonumber(row) or 0, state.dim or 0 }, false) == true
+            if done then
+                slots[job.slot] = nil
+                if job.kind == "T" or job.kind == "V" then ST.EnchBump(state) end
+            end
+        end
+        if done then table.remove(q, i) else i = i + 1 end
+        if #q == 0 then migration.queue = nil; return end
+        if i > #q then i = 1 end
+    end
+    migration.cursor = i
 end

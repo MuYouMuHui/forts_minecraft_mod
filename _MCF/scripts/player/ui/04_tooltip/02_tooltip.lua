@@ -274,6 +274,69 @@ function __MCF_SCOPE.TooltipLines(entry, opts)
         push(LF("耐久 %d / %d", "Durability %d / %d", math.floor(curDur), maxDur),
             C("tooltipAttrColour"), s.tooltipStyle, 1)
     end
+-- 4.4a-2) 附魔行：entry.ench（数字等级表）-> "锋利 III"。
+-- 附魔书（ench_book_*）词条 inherent 于物品 id：带 _<n> 后缀按后缀，满级裸 id 按词条上限。
+-- ★ 以前满级书走默认 1 级，UI 上"海之眷顾"满级书会显示成 Ⅰ 级。
+-- ★ 颜色按词条本身语义上色（火焰附加 = 橙、精准采集 = 淡青…），等级越高颜色越深：
+--   基色表与加深算法都在 sid.lua 的 MCF_ENCH.COLOURS / ColourOf（全家族共用一份），
+--   这里只消费。以前整段用同一个淡蓝（tooltipAttrColour），一排附魔看着完全一样。
+    do
+        local ench = type(entry) == "table" and entry.ench or nil
+-- 容器 / 背包条目里的词条是包串，先解成等级表再走下面的渲染
+        if type(ench) == "string" and type(MCF_ENCH) == "table"
+            and type(MCF_ENCH.Unpack) == "function" then
+            ench = MCF_ENCH.Unpack(ench)
+        end
+        local itemStr = tostring(item or "")
+        if ench == nil and string.find(itemStr, "^ench_book_", 1) ~= nil
+            and type(MCF_ENCH) == "table" and MCF_ENCH.Has ~= nil then
+-- 等级版附魔书 id 是 ench_book_<词条>_<等级>（见 _MCF_enchant 的 02_register）：
+-- 先试带等级段的形态，再退回满级版的 ench_book_<词条>。
+            local enchId = nil
+            local lv = 1
+            local body = string.sub(itemStr, #("ench_book_") + 1)
+            local base, digits = string.match(body, "^(.+)_(%d+)$")
+            if base ~= nil and MCF_ENCH.Has(base) then
+                enchId = base
+                lv = math.floor(tonumber(digits) or 1)
+            elseif MCF_ENCH.Has(body) then
+                enchId = body
+-- 满级版 id 不带等级后缀，等级取词条上限（默认 1 会把满级书显示成 Ⅰ 级）
+                if type(MCF_ENCH.MaxLevel) == "function" then
+                    lv = math.floor(tonumber(MCF_ENCH.MaxLevel(body)) or 1)
+                end
+            end
+            if enchId ~= nil then
+                local instLv = (type(entry) == "table") and MCF_ENCH.Get(entry, enchId) or nil
+                if instLv ~= nil then lv = math.max(lv, math.floor(tonumber(instLv) or 1)) end
+                ench = { [enchId] = lv }
+            end
+        end
+        if type(ench) == "table" and type(MCF_ENCH) == "table"
+            and type(MCF_ENCH.List) == "function" and type(MCF_ENCH.Line) == "function" then
+            local enchLines = MCF_ENCH.List(ench)
+            local colourOf = (type(MCF_ENCH.ColourOf) == "function") and MCF_ENCH.ColourOf or nil
+            for i = 1, (enchLines ~= nil and #enchLines or 0) do
+                local text = MCF_ENCH.Line(enchLines[i].id, enchLines[i].level)
+                if text ~= nil then
+-- 锋利补一行实际增伤，玩家不用去猜等级换算
+                    if enchLines[i].id == "sharpness" then
+                        local bonus = math.floor(0.5 * (tonumber(enchLines[i].level) or 0) + 0.5)
+                        if bonus > 0 then
+                            text = text .. LF("（攻击伤害 +%d）", " (+%d damage)", bonus)
+                        end
+                    end
+                    local col = nil
+                    if colourOf ~= nil then
+                        local okCol, value = MCF_Invoke(colourOf,
+                            enchLines[i].id, enchLines[i].level)
+                        if okCol and type(value) == "table" then col = value end
+                    end
+                    push(text, col or C("tooltipAttrColour"), s.tooltipStyle, 1)
+                end
+            end
+        end
+    end
 -- 4.4b) 药水：效果名按药水自身的颜色渲染。
 -- 颜色取原版 CustomPotionColor（见 modules/potions/09_colour.lua），
 -- 这样"这瓶蓝色的是什么效果"不用再去记色表 —— 文字颜色就是药水颜色。
@@ -545,11 +608,17 @@ function __MCF_SCOPE.UI.UpdateTooltip(slot, mx, my)
             loadedFlag = okL and l == true
         end
     end
+    local enchKey = type(entry) == "table" and entry.ench or nil
+    if type(enchKey) == "table" and type(MCF_ENCH) == "table"
+        and type(MCF_ENCH.Pack) == "function" then
+        enchKey = MCF_ENCH.Pack(enchKey)
+    end
     local cheap = tostring(entry.item) .. "#" .. tostring(math.floor(tonumber(entry.count) or 0))
         .. "#" .. tostring(entry.worn == true)
         .. "#" .. tostring(hint.forceRight == true)
         .. "#" .. tostring(loadedFlag)
         .. "#" .. tostring(entry.dur or "")
+        .. "#" .. tostring(enchKey or "")
     if cheap == __MCF_SCOPE.UI.tipCheap and __MCF_SCOPE.UI.tipKey ~= nil
         and __MCF_SCOPE.ExistsControl("", __MCF_SCOPE.TIP)
         and (tonumber(__MCF_SCOPE.UI.tipLineCount) or 0) > 0

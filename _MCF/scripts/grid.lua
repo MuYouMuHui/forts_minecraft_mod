@@ -130,11 +130,17 @@ function Grid.Grid.WorldCellCorner(col, row)
     local y = Grid.Grid.originY + row * Grid.Grid.cellSize
     return x, y
 end
--- 范围检查
+-- 范围检查：坐标先归一成整数，非数值（键串 / 遗留记录）一律按越界处理
 function Grid.Grid.InRange(col, row)
-    if col == nil or row == nil then return false end
-    if col < 0 or row < 0 then return false end
-    if col >= Grid.Grid.columns or row >= Grid.Grid.rows then return false end
+    local c = tonumber(col)  -- 列号
+    local r = tonumber(row)  -- 行号
+    if not Util.IsFinite(c) or not Util.IsFinite(r) then
+        Util.ErrorRate("inrange_bad", "InRange non-numeric col=" .. tostring(col) .. " row=" .. tostring(row))
+        return false
+    end
+    c, r = math.floor(c), math.floor(r)
+    if c < 0 or r < 0 then return false end
+    if c >= Grid.Grid.columns or r >= Grid.Grid.rows then return false end
     return true
 end
 -- 夹紧层（负格号护栏）

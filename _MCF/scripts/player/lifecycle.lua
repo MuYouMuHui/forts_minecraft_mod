@@ -29,6 +29,7 @@ function A.RefreshObserverState() -- 玩家转旁观时立即解绑旧身体和�
         state.localPlayerId = nil
         state.pendingDrops = {}
         state.pendingWorkbench = nil
+        state.pendingXpGrant = nil
         state.pendingSkin = nil
         state.ctrlDown = false
         state.shiftDown = false

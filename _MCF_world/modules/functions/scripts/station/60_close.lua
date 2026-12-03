@@ -24,7 +24,8 @@ local function BagBoxNow(box)  -- 返回 unplaced = 既没进包也没掉出来�
     local n = math.floor(tonumber(box.count) or 0)
     if type(item) ~= "string" or item == "" or n <= 0 then return 0 end
 -- 需求 2026-11-22：进包带上原耐久（关面板时手上的工具不回满）
-    local moved, added, dropped, unplaced = MoveContainerToBag(item, n, box.refundKey, box.dur)
+-- 2026-11-30：词条同样要跟着走（手上拿着附魔剑直接关面板，不能洗成干净剑）
+    local moved, added, dropped, unplaced = MoveContainerToBag(item, n, box.refundKey, box.dur, box.ench)
     STLog("close-bag item=" .. tostring(item) .. " n=" .. tostring(n)
         .. " added=" .. tostring(added) .. " dropped=" .. tostring(dropped)
         .. " moved=" .. tostring(moved) .. " unplaced=" .. tostring(unplaced)
@@ -45,6 +46,7 @@ local function BagHandOnClose()
         boxes[#boxes + 1] = {
             item = ST.cursor.item, count = ST.cursor.count,
             dur = ST.cursor.dur,  -- 需求 2026-11-22：手上的工具进包带原耐久
+            ench = ST.cursor.ench,  -- 2026-11-30：手上的词条一起进包
             kind = handKind,
             col = ST.cell and ST.cell.col,
             row = ST.cell and ST.cell.row,
@@ -69,6 +71,7 @@ local function BagHandOnClose()
             ST.closeBag = ST.closeBag or {}
             ST.closeBag[#ST.closeBag + 1] = {
                 item = box.item, count = unplaced, dur = box.dur, kind = box.kind, source = box.source,
+                ench = box.ench,
                 col = box.col, row = box.row, field = box.field, index = box.index, tries = 0,
                 refundKey = box.refundKey,
             }
@@ -76,6 +79,11 @@ local function BagHandOnClose()
     end
 end
 function ST.Close()  -- 关闭容器并清理按键周期
+-- 附魔台 / 铁砧：先拆自己的那几个控件并把台面物品登记归还，
+-- 再落到下面的通用收尾（光标物品进包 / 镜头解锁）—— 两边共用同一段收尾。
+    if ST.kind == "ench" and type(ST.EnchClose) == "function" then
+        ST.EnchClose()
+    end
 -- 调试日志：关的是哪个容器、手下/归还队列里还剩多少，
 -- 对照 close-bag item=... 那几行就能确认"拿走的东西到底进没进包"。
     local handCount = 0
@@ -287,6 +295,8 @@ function ST.TakeOutput()
     local item = type(state.output) == "table" and state.output.item or nil
     local count = StackCount(state.output)
     local outDur = type(state.output) == "table" and tonumber(state.output.dur) or nil
+    -- 需求 2026-12-01：产物格取物也带词条（与箱子 / 熔炉各格同一口径）
+    local outEnch = type(state.output) == "table" and state.output.ench or nil
     if item == nil or count <= 0 then
         ST.status = StT("no_output")
         ST.Refresh()
@@ -294,7 +304,7 @@ function ST.TakeOutput()
     end
 -- 需求 2026-11-23：产物格里的耐久随取物带回背包
     local moved, added, dropped, unplaced = MoveContainerToBag(item, count,
-        StationNextTakeKey("output", item), outDur)
+        StationNextTakeKey("output", item), outDur, outEnch)
     if moved <= 0 then
         if ST.lastTakeCallOk == false then
             ST.status = StT("take_failed_output")

@@ -1519,6 +1519,30 @@ function S.ShopBuyAtPid(pid)
     if entry == nil then return false end
     return S.PlayAt(entry, x, y, Settings.Z)
 end
+-- 附魔台成功音效：按玩家 id 定位，共同结算帧各端读同一份坐标。
+function S.EnchantAtPid(pid)
+    local section = Conf.Enchant
+    local entry = (type(section) == "table") and section.success or nil
+    if entry == nil then return false end
+    local norm = tonumber(pid) or pid
+    local x, y = PlayerPos(norm)
+    if x == nil then return false end
+    return S.PlayAt(entry, x, y, Settings.Z)
+end
+-- 铁砧成功音效：在铁砧方块所在格播放；本机视野不在该维度时跳过。
+function S.AnvilUseAt(dim, col, row)
+    local section = Conf.Enchant
+    local entry = (type(section) == "table") and section.anvilUse or nil
+    if entry == nil then return false end
+    local d, c, r = Num(dim), Num(col), Num(row)
+    if d == nil or c == nil or r == nil then return false end
+    local view = math.floor(Num(Blocks ~= nil and Blocks.viewDim or nil) or 0)
+    if math.floor(d) ~= view then return false end
+    if GridGrid == nil or type(GridGrid.WorldFromCell) ~= "function" then return false end
+    local x, y = GridGrid.WorldFromCell(c, r)
+    if x == nil or y == nil then return false end
+    return S.PlayAt(entry, x, y, Settings.Z)
+end
 -- 村民生物 = 自然村民 / 商店村民（守卫虽然共用皮肤，但不是村民）
 local function IsVillagerMob(defId)
     local name = tostring(defId or "")

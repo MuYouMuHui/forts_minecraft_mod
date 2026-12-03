@@ -41,6 +41,22 @@ local function Warn(key, msg)
     end
 end
 P.Warn = Warn
+-- 还能不能再建一支（上限 / 系统开关）
+-- 发射端在"扣物品"之前先问一次：箭的实体由共同事件在各端创建，扣了东西
+-- 却建不出箭的失败必须提前拦住，否则就成了"只在一端丢东西"。
+-- ★ 只读 data：本函数可能在输入回调里调用，绝不能顺手补建共享表。
+function P.CanCreate()
+    if not P.Enabled() then return false end
+    local s = (type(data) == "table") and data.mcfRanged or nil
+    local cfg = RangedCfg()
+    local maxActive = 64
+    if cfg ~= nil then maxActive = math.floor(tonumber(cfg.MaxActive) or 64) end
+    if maxActive < 1 then maxActive = 1 end
+    if type(s) ~= "table" then return true end
+    if type(s.liveIds) == "table" and #s.liveIds >= maxActive then return false end
+    if (tonumber(s.nextId) or 0) >= MAX_ID then return false end
+    return true
+end
 -- 创建射弹
 -- 参数：
 -- arrowId 箭矢注册 id（"arrow"）
@@ -50,8 +66,10 @@ P.Warn = Warn
 -- teamId 发射者队伍
 -- frame 创建时的共享物理帧
 -- weaponId 武器注册 id（可为 nil；只用于表现/统计）
+-- shotDim 归属维度（可为 nil）：远端建箭必须传广播里带来的维度，
+--         不传才退回"本机视图维度"（单机 / 旧载荷）
 -- 返回：射弹记录（共享表里的那条），失败返回 nil
-function P.CreateProjectile(arrowId, x, y, vx, vy, owner, teamId, frame, weaponId)
+function P.CreateProjectile(arrowId, x, y, vx, vy, owner, teamId, frame, weaponId, shotDim)
     if not P.Enabled() then
         Warn("disabled", "CreateProjectile: ranged system disabled")
         return nil
@@ -104,7 +122,10 @@ function P.CreateProjectile(arrowId, x, y, vx, vy, owner, teamId, frame, weaponI
 -- 它过滤目标）都以这个字段为准 —— 不盖章的话，下界射出的箭在主世界视图
 -- 里也会生成一份特效、还能撞上主世界的地形。
     local spawnDim = 0
-    if Dim ~= nil and type(Dim.LocalIndex) == "function" then
+    if shotDim ~= nil then
+-- ★ 广播里带来的维度优先：这是"发射瞬间所在维度"的权威来源
+        spawnDim = math.floor(tonumber(shotDim) or 0)
+    elseif Dim ~= nil and type(Dim.LocalIndex) == "function" then
         spawnDim = math.floor(tonumber(Dim.LocalIndex()) or 0)
     end
     local rec = {

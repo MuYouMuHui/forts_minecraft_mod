@@ -125,16 +125,17 @@ function __MCF_SCOPE.UI.FlushDirty()
     __MCF_SCOPE.UI.dirtySlots = {}
 end
 -- 本地改一格（不广播，只记脏）；dur 可选 = 随格携带的耐久（残量回写不洗满）
-function __MCF_SCOPE.SetSlotQuiet(actor, slot, item, count, dur)
+-- ench 可选 = 随格携带的附魔（拿起 / 放下 / 交换必须一起搬，否则词条被清空）
+function __MCF_SCOPE.SetSlotQuiet(actor, slot, item, count, dur, ench)
     if actor == nil or __MCF_SCOPE.P.SetSlot == nil then return false end
-    local ok = __MCF_SCOPE.P.SetSlot(actor, slot, item, count, dur)
+    local ok = __MCF_SCOPE.P.SetSlot(actor, slot, item, count, dur, ench)
     if ok then __MCF_SCOPE.MarkDirty(slot) end
     return ok
 end
--- 本地改一格并立刻广播（放下 / 移动用）；dur 可选 = 随格携带的耐久
-function __MCF_SCOPE.SetSlotAndBroadcast(actor, slot, item, count, dur)
+-- 本地改一格并立刻广播（放下 / 移动用）；dur / ench 可选 = 随格携带的耐久与附魔
+function __MCF_SCOPE.SetSlotAndBroadcast(actor, slot, item, count, dur, ench)
     if actor == nil or __MCF_SCOPE.P.SetSlot == nil then return false end
-    local ok = __MCF_SCOPE.P.SetSlot(actor, slot, item, count, dur)
+    local ok = __MCF_SCOPE.P.SetSlot(actor, slot, item, count, dur, ench)
     if ok then
         __MCF_SCOPE.MarkDirty(slot)
         __MCF_SCOPE.BroadcastSlotNow(actor.playerId or actor.id, slot)
@@ -177,9 +178,10 @@ function __MCF_SCOPE.BroadcastArmor(playerId, slot)
         string.format("%q", payload), MCF_Target("_mcf_players"), true)
 end
 -- 本地写护具槽 + 广播
-function __MCF_SCOPE.SetWornAndBroadcast(actor, slot, item, dur)
+-- dur / ench 可选：穿上时把背包格里的耐久与附魔一起带到身上（脱下由调用方读回）
+function __MCF_SCOPE.SetWornAndBroadcast(actor, slot, item, dur, ench)
     if actor == nil or type(__MCF_SCOPE.P.SetWorn) ~= "function" then return false end
-    local ok = __MCF_SCOPE.P.SetWorn(actor, slot, item, dur)
+    local ok = __MCF_SCOPE.P.SetWorn(actor, slot, item, dur, ench)
     if ok then
         __MCF_SCOPE.BroadcastArmor(actor.playerId or actor.id, slot)
 -- 本机人物：立刻换遮罩，不用等 Actors.Tick 的 10 帧轮询
@@ -215,16 +217,22 @@ function __MCF_SCOPE.EquipArmorFromSlot(actor, slot)
     if type(__MCF_SCOPE.P.WornDur) == "function" and old ~= nil then
         wornDur = __MCF_SCOPE.P.WornDur(actor, wornSlot)
     end
+-- 附魔跟装备走：穿上的带格子里的词条，被换下来的带身上的词条回格子（读在 SetWorn 覆盖之前）
+    local oldEnch = nil
+    if type(__MCF_SCOPE.P.WornEnch) == "function" and old ~= nil then
+        oldEnch = __MCF_SCOPE.P.WornEnch(actor, wornSlot)
+    end
     local entryDur = (type(entry) == "table") and entry.dur or nil
-    if not __MCF_SCOPE.SetWornAndBroadcast(actor, wornSlot, entry.item, entryDur) then return false end
+    local entryEnch = (type(entry) == "table") and entry.ench or nil
+    if not __MCF_SCOPE.SetWornAndBroadcast(actor, wornSlot, entry.item, entryDur, entryEnch) then return false end
     if old ~= nil then
-        if not __MCF_SCOPE.SetSlotAndBroadcast(actor, slot, old, 1, wornDur) then
-            __MCF_SCOPE.SetWornAndBroadcast(actor, wornSlot, old, wornDur)  -- 回滚
+        if not __MCF_SCOPE.SetSlotAndBroadcast(actor, slot, old, 1, wornDur, oldEnch) then
+            __MCF_SCOPE.SetWornAndBroadcast(actor, wornSlot, old, wornDur, oldEnch)  -- 回滚
             return false
         end
     else
         if not __MCF_SCOPE.SetSlotAndBroadcast(actor, slot, nil, 0) then
-            __MCF_SCOPE.SetWornAndBroadcast(actor, wornSlot, old, wornDur)  -- 回滚
+            __MCF_SCOPE.SetWornAndBroadcast(actor, wornSlot, old, wornDur, oldEnch)  -- 回滚
             return false
         end
     end
@@ -259,14 +267,15 @@ function __MCF_SCOPE.WearHeldArmor(actor)
 -- 护甲栏里已有其他护甲 → 不穿。**不交换**（交换是 Shift+点击的行为）。
         return "occupied"
     end
--- 耐久跟装备走：穿上的带上格子里的耐久
+-- 耐久跟装备走：穿上的带上格子里的耐久；附魔同样跟着这件护具走
     local entryDur = (type(entry) == "table") and entry.dur or nil
-    if not __MCF_SCOPE.SetWornAndBroadcast(actor, wornSlot, entry.item, entryDur) then
+    local entryEnch = (type(entry) == "table") and entry.ench or nil
+    if not __MCF_SCOPE.SetWornAndBroadcast(actor, wornSlot, entry.item, entryDur, entryEnch) then
         return "failed"
     end
     local left = math.floor(tonumber(entry.count) or 1) - 1
     if left > 0 then
-        if not __MCF_SCOPE.SetSlotAndBroadcast(actor, slot, entry.item, left) then
+        if not __MCF_SCOPE.SetSlotAndBroadcast(actor, slot, entry.item, left, entry.dur, entry.ench) then
             __MCF_SCOPE.SetWornAndBroadcast(actor, wornSlot, nil)  -- 回滚
             return "failed"
         end
@@ -301,9 +310,14 @@ function __MCF_SCOPE.UnequipArmor(actor, index)
     if type(__MCF_SCOPE.P.WornDur) == "function" then
         wornDur = __MCF_SCOPE.P.WornDur(actor, wornSlot)
     end
+-- 附魔跟装备走：脱下的护具把身上的词条带回背包格（读在 SetWorn 清空之前）
+    local wornEnch = nil
+    if type(__MCF_SCOPE.P.WornEnch) == "function" then
+        wornEnch = __MCF_SCOPE.P.WornEnch(actor, wornSlot)
+    end
     if not __MCF_SCOPE.SetWornAndBroadcast(actor, wornSlot, nil) then return false end
     if dst == nil then
-        __MCF_SCOPE.SetSlotAndBroadcast(actor, target, item, 1, wornDur)
+        __MCF_SCOPE.SetSlotAndBroadcast(actor, target, item, 1, wornDur, wornEnch)
     else
         __MCF_SCOPE.SetSlotAndBroadcast(actor, target, dst.item, dst.count + 1)
     end
@@ -331,11 +345,11 @@ function __MCF_SCOPE.UI.QuickToHotbar(n, craftFirstPress)
 -- 手上有东西：和第 n 格交换（格子里原有物品回到手上）
 -- 耐久跟物走：两边各带原耐久（工具在光标 ↔ 快捷栏之间交换不回满）
         local old = dst
-        if not __MCF_SCOPE.SetSlotAndBroadcast(actor, target, cursor.item, cursor.count, cursor.dur) then
+        if not __MCF_SCOPE.SetSlotAndBroadcast(actor, target, cursor.item, cursor.count, cursor.dur, cursor.ench) then
             return false
         end
         if old ~= nil then
-            __MCF_SCOPE.UI.cursor = { item = old.item, count = old.count, dur = old.dur }
+            __MCF_SCOPE.UI.cursor = { item = old.item, count = old.count, dur = old.dur, ench = old.ench }
         else
             __MCF_SCOPE.UI.cursor = nil
         end
@@ -363,8 +377,8 @@ function __MCF_SCOPE.UI.QuickToHotbar(n, craftFirstPress)
             __MCF_SCOPE.UI.lastQuickResult = "both-empty"
             return false
         end
--- 先把物品写进悬停的空格，再清空快捷栏那一格（耐久跟物走）。
-        if not __MCF_SCOPE.SetSlotAndBroadcast(actor, slot, dst.item, dstCount, dst.dur) then
+-- 先把物品写进悬停的空格，再清空快捷栏那一格（耐久 / 附魔跟物走）。
+        if not __MCF_SCOPE.SetSlotAndBroadcast(actor, slot, dst.item, dstCount, dst.dur, dst.ench) then
             return false
         end
         __MCF_SCOPE.SetSlotAndBroadcast(actor, target, nil, 0)
@@ -375,11 +389,11 @@ function __MCF_SCOPE.UI.QuickToHotbar(n, craftFirstPress)
     -- [Codex 2026-11-20] Number keys swap whole stacks, including identical items.
     local dstItem = dst and dst.item or nil
     local dstCount = dst and dst.count or 0
--- 耐久跟物走：整组对调双方各带原耐久（工具背包 ↔ 快捷栏交换不回满）
-    if not __MCF_SCOPE.SetSlotAndBroadcast(actor, target, entry.item, entry.count, entry.dur) then
+-- 耐久 / 附魔跟物走：整组对调双方各带原耐久与原词条（工具背包 ↔ 快捷栏交换不回满、不掉附魔）
+    if not __MCF_SCOPE.SetSlotAndBroadcast(actor, target, entry.item, entry.count, entry.dur, entry.ench) then
         return false
     end
-    __MCF_SCOPE.SetSlotAndBroadcast(actor, slot, dstItem, dstCount, dst and dst.dur or nil)
+    __MCF_SCOPE.SetSlotAndBroadcast(actor, slot, dstItem, dstCount, dst and dst.dur or nil, dst and dst.ench or nil)
     __MCF_SCOPE.UI.ApplyInventory(actor)
     __MCF_SCOPE.UI.lastQuickResult = "moved"
     return true
@@ -394,7 +408,7 @@ function __MCF_SCOPE.UI.PutCursorInRange(actor, range)
     local maxStack = __MCF_SCOPE.P.MaxStackOf(cursor.item)
     if entry == nil then
         local put = math.min(maxStack, cursor.count)
-        __MCF_SCOPE.SetSlotAndBroadcast(actor, slot, cursor.item, put)
+        __MCF_SCOPE.SetSlotAndBroadcast(actor, slot, cursor.item, put, cursor.dur, cursor.ench)
         cursor.count = cursor.count - put
     else
         local space = maxStack - entry.count
@@ -412,7 +426,8 @@ end
 --   "crossbow_loaded"，捡回来还是它，装填状态天然跟走。
 -- dur 可选 = 随掉落保留的耐久（nil / <=0 = 满耐久）；装备面板丢出的工具 /
 -- 护具必须带上，否则捡回来耐久回满（与 Q 键丢出同一口径）。
-function __MCF_SCOPE.ThrowToWorld(actor, item, n, dur)
+-- ench 可选 = 随掉落保留的附魔（第 10 参与物品模块 / 事务统一的公开口径一致）。
+function __MCF_SCOPE.ThrowToWorld(actor, item, n, dur, ench)
     if actor == nil or type(item) ~= "string" or item == "" then return false end
     n = math.floor(tonumber(n) or 0)
     if n <= 0 then return false end
@@ -448,7 +463,7 @@ function __MCF_SCOPE.ThrowToWorld(actor, item, n, dur)
     local dropX, dropY = actor.x, actor.y + up * unit * 1.45
     local durValue = tonumber(dur)  -- BroadcastDrop 第 9 参 = 掉落保留的耐久
     local ok, spawned = MCF_Invoke(MCFActors.BroadcastDrop, item, n,
-        dropX, dropY, key, vx, vy, nil, durValue)
+        dropX, dropY, key, vx, vy, nil, durValue, ench)  -- 第 10 参 = 掉落保留的附魔
     if not ok or spawned == false then return false end
     return true
 end
@@ -459,8 +474,8 @@ function __MCF_SCOPE.UI.DropCursor(actor, count)
     local n = math.floor(tonumber(count) or cursor.count)
     if n <= 0 then return false end
     if n > cursor.count then n = cursor.count end
--- 手里那摞的耐久跟走（耐久物品 maxStack=1，n 一定等于整摞）
-    if not __MCF_SCOPE.ThrowToWorld(actor, cursor.item, n, cursor.dur) then return false end
+-- 手里那摞的耐久 / 附魔跟走（耐久物品 maxStack=1，n 一定等于整摞）
+    if not __MCF_SCOPE.ThrowToWorld(actor, cursor.item, n, cursor.dur, cursor.ench) then return false end
     cursor.count = cursor.count - n
     if cursor.count <= 0 then __MCF_SCOPE.UI.cursor = nil end
     return true
@@ -482,9 +497,10 @@ function __MCF_SCOPE.UI.DropSlot(actor, slot, count)
         if n < 1 then return false end
         if n > have then n = have end
     end
--- 耐久跟掉落走：整格丢出带上这一格的耐久（耐久物品 maxStack=1，必然整格）；
--- 部分丢出只可能发生在堆叠类物品上，耐久本来就是 nil
-    if not __MCF_SCOPE.ThrowToWorld(actor, entry.item, n, (n >= have) and entry.dur or nil) then return false end
+-- 耐久 / 附魔跟掉落走：整格丢出带上这一格的耐久与词条（耐久物品 maxStack=1，必然整格）；
+-- 部分丢出只可能发生在堆叠类物品上，耐久 / 附魔本来就是 nil
+    if not __MCF_SCOPE.ThrowToWorld(actor, entry.item, n, (n >= have) and entry.dur or nil,
+        (n >= have) and entry.ench or nil) then return false end
     if have - n > 0 then
         __MCF_SCOPE.SetSlotAndBroadcast(actor, slot, entry.item, have - n)
     else
@@ -579,8 +595,8 @@ function __MCF_SCOPE.QuickMove(actor, slot, button)
     local dst = __MCF_SCOPE.SlotEntry(actor, target)
     local maxStack = __MCF_SCOPE.P.MaxStackOf(entry.item)
     if dst == nil then
--- 耐久跟格走：整格转移带上耐久（不带会被 SetSlot 按惰性规则补满）
-        __MCF_SCOPE.SetSlotAndBroadcast(actor, target, entry.item, entry.count, entry.dur)
+-- 耐久 / 附魔跟格走：整格转移一起带上（不带会被 SetSlot 按惰性规则补满、词条还会没）
+        __MCF_SCOPE.SetSlotAndBroadcast(actor, target, entry.item, entry.count, entry.dur, entry.ench)
         __MCF_SCOPE.SetSlotAndBroadcast(actor, slot, nil, 0)
     elseif dst.item == entry.item then
         local space = maxStack - dst.count
@@ -608,7 +624,7 @@ function __MCF_SCOPE.PaintSlot(actor, slot)
     if entry ~= nil and entry.count >= __MCF_SCOPE.P.MaxStackOf(entry.item) then return false end
     __MCF_SCOPE.UI.paintDone[slot] = true
     if entry == nil then
-        __MCF_SCOPE.SetSlotAndBroadcast(actor, slot, cursor.item, 1, cursor.dur)
+        __MCF_SCOPE.SetSlotAndBroadcast(actor, slot, cursor.item, 1, cursor.dur, cursor.ench)
     else
         __MCF_SCOPE.SetSlotAndBroadcast(actor, slot, entry.item, entry.count + 1)
     end
@@ -635,8 +651,8 @@ function __MCF_SCOPE.UI.ReturnCursor()
             local maxStack = __MCF_SCOPE.P.MaxStackOf(cursor.item)
             if entry == nil then
                 local n = math.min(maxStack, rest)
--- 耐久跟摞走：放回空格带上鼠标缓存里的耐久（耐久物品 maxStack=1，一次放完）
-                __MCF_SCOPE.SetSlotAndBroadcast(actor, i, cursor.item, n, cursor.dur)
+-- 耐久 / 附魔跟摞走：放回空格带上鼠标缓存里的耐久与词条（耐久物品 maxStack=1，一次放完）
+                __MCF_SCOPE.SetSlotAndBroadcast(actor, i, cursor.item, n, cursor.dur, cursor.ench)
                 rest = rest - n
                 moved = moved + n
             elseif entry.item == cursor.item and entry.count < maxStack then
@@ -648,7 +664,7 @@ function __MCF_SCOPE.UI.ReturnCursor()
         end
         put = moved
         if rest > 0 then
-            __MCF_SCOPE.UI.cursor = { item = cursor.item, count = rest, dur = cursor.dur }  -- 只丢出放不回的剩余物品（耐久跟走）
+            __MCF_SCOPE.UI.cursor = { item = cursor.item, count = rest, dur = cursor.dur, ench = cursor.ench }  -- 只丢出放不回的剩余物品（耐久 / 附魔跟走）
             MCF_Invoke(__MCF_SCOPE.UI.DropCursor, actor, rest)
         end
     end

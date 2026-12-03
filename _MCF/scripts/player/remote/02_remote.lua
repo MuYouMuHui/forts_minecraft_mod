@@ -26,6 +26,8 @@ function R.OnGone(params)
 -- （否则同 id 下次出现会先挂一次旧阶段、手臂停在旧角度）
     R.stageByPid[pid] = nil
     R.aimByPid[pid] = nil
+    R.zeroStreak[pid] = nil
+    R.liveStreak[pid] = nil
 -- 真正的"删人"事件（人物被删 / 换局）：停放标记也一起清掉
     if MCFPlayers ~= nil and type(MCFPlayers.RawRecord) == "function" then
         local ok, rec = MCF_Invoke(MCFPlayers.RawRecord, pid)
@@ -66,7 +68,19 @@ function R.OnPark(params)
     g.actor.x, g.actor.y = x, y
     g.actor.facing = facing
     MCF_Invoke(g.actor.Play, g.actor, animName)
-    MarkParked(pid, x, y, facing, animName, Clean(held))
+-- 停放 = 对方已经退出对局：拉弓阶段和瞄准一起归零，否则他退出那一刻正
+-- 拉着弓的话，这具身体会永远举着弓站在原地（等重进才有新包纠回来）。
+    R.stageByPid[pid] = 0
+    R.aimByPid[pid] = nil
+    R.zeroStreak[pid] = 0
+    R.liveStreak[pid] = 0
+-- 空串不覆盖：拿不到手持时保留 ghost 原来的物品，别把人变成空手
+    local heldClean = Clean(held)
+    if heldClean ~= "" then g.held = heldClean end
+    if type(__MCF_SCOPE.ApplyBowState) == "function" then
+        MCF_Invoke(__MCF_SCOPE.ApplyBowState, g, pid)
+    end
+    MarkParked(pid, x, y, facing, animName, heldClean)
 end
 -- 按一条玩家记录保证 ghost 存在（"第一次 Update"重建 / 生成广播时用）
 function R.EnsureFromRecord(rec)
@@ -239,6 +253,8 @@ function R.Update(dt, nowSec, selfId, unit, upSign)
 -- 自己的人物不留 ghost，也不留阶段 / 瞄准缓存
                 R.stageByPid[pid] = nil
                 R.aimByPid[pid] = nil
+                R.zeroStreak[pid] = nil
+                R.liveStreak[pid] = nil
                 RLog("ghost removed (self, update): pid=" .. tostring(pid))
             elseif type(common) == "table" and common.worldIndex ~= nil
                 and math.floor(tonumber(common.worldIndex) or 0)
@@ -251,6 +267,8 @@ function R.Update(dt, nowSec, selfId, unit, upSign)
                 R.ghosts[pid] = nil
                 R.stageByPid[pid] = nil
                 R.aimByPid[pid] = nil
+                R.zeroStreak[pid] = nil
+                R.liveStreak[pid] = nil
                 RLog("ghost removed (dim): pid=" .. tostring(pid))
             elseif g.parked == true then
 -- 对方已退出对局（停放）：人物留在地图上，不超时删除。
@@ -314,6 +332,16 @@ function R.Update(dt, nowSec, selfId, unit, upSign)
                     end
                 end
                 MarkParked(pid, g.tx, g.ty, g.actor.facing, g.anim, held)
+-- 超时停放等于"人已经不在了"：拉弓阶段 / 瞄准一起归零并重挂贴图，
+-- 否则掉线那一刻正拉着弓，残影会一直举着弓站在原地。
+                R.stageByPid[pid] = 0
+                R.aimByPid[pid] = nil
+                R.zeroStreak[pid] = 0
+                R.liveStreak[pid] = 0
+                if held ~= "" then g.held = held end
+                if type(__MCF_SCOPE.ApplyBowState) == "function" then
+                    MCF_Invoke(__MCF_SCOPE.ApplyBowState, g, pid)
+                end
                 RLog("ghost parked (peer left): pid=" .. tostring(pid)
                     .. string.format(" at %.1f,%.1f", g.tx, g.ty))
             else
@@ -397,6 +425,8 @@ function R.Clear()
 -- 阶段 / 瞄准缓存都是纯本机表现数据，换局一起清空
     R.stageByPid = {}
     R.aimByPid = {}
+    R.zeroStreak = {}
+    R.liveStreak = {}
 -- 物品分类缓存也清：换局可能重算物品定义（P.ClearItemCache）
     if type(__MCF_SCOPE.ClearHoldPartCache) == "function" then
         __MCF_SCOPE.ClearHoldPartCache()
@@ -447,7 +477,39 @@ function R.SendPose(actor, alive)  -- 背包、血量这些业务数据走各自
     if type(head) == "number" and head == head and head > -1e6 and head < 1e6 then
         headText = string.format("%.1f", head)
     end
-    local payload = table.concat({
+-- 手持阶段：弓 0..3 / 弩 0..4。和姿态同一条流发（每 2 帧一包）：
+-- MCF_BowStage 是边沿事件，漏掉一包"收弓"远端就会一直卡在拉弓姿势；
+-- 姿态包是周期全量快照，漏包的下一包就能把它纠回来。
+    local holdStage = math.floor(tonumber(actor.holdStage) or 0)
+    if holdStage < 0 then holdStage = 0 end
+    if holdStage > 4 then holdStage = 4 end
+-- 附魔叠层开关：手持 0/1 + 四件护具位掩码（head=1, chest=2, legs=4, feet=8）
+-- 只发布尔量，远端不需要知道具体词条；换装/换手持都会在下一包纠正
+    local heldGlint = 0
+    local heldItem = Clean(actor.holdItem or "")
+    if heldItem ~= "" then
+        if string.sub(heldItem, 1, 10) == "ench_book_" then
+            heldGlint = 1
+        elseif MCFPlayers ~= nil and type(MCFPlayers.Slot) == "function"
+            and type(MCFPlayers.HeldSlotOf) == "function" then
+            local slot = MCFPlayers.HeldSlotOf(actor)
+            local entry = slot and MCFPlayers.Slot(actor, slot) or nil
+            if type(entry) == "table" and type(entry.ench) == "table"
+                and next(entry.ench) ~= nil then
+                heldGlint = 1
+            end
+        end
+    end
+    local armorMask = 0
+    if MCFPlayers ~= nil and type(MCFPlayers.WornEnch) == "function" then
+        local slots = { "head", "chest", "legs", "feet" }
+        local bits = { 1, 2, 4, 8 }
+        for i = 1, #slots do
+            local ench = MCFPlayers.WornEnch(actor, slots[i])
+            if ench ~= nil and next(ench) ~= nil then armorMask = armorMask + bits[i] end
+        end
+    end
+    local fields = {
         tostring(pid),
         tostring(Blocks.viewDim or 0),
         string.format("%.2f", tonumber(actor.x) or 0),
@@ -455,10 +517,18 @@ function R.SendPose(actor, alive)  -- 背包、血量这些业务数据走各自
         tostring(actor.facing or 1),
         Clean(actor.animName or "idle"),
         Clean(actor.skinId or ""),
-        Clean(actor.holdItem or ""),
+        heldItem,
         alive and "1" or "0",
         headText,
-    }, "|")
+        tostring(holdStage),
+    }
+-- 只有真的带附魔叠层时才追加后两段：没附魔的玩家仍然是 11 段旧包，
+-- 老版本客户端仍能正常显示，不会因为多两个字段整包解析失败。
+    if heldGlint ~= 0 or armorMask ~= 0 then
+        fields[#fields + 1] = tostring(heldGlint)
+        fields[#fields + 1] = tostring(armorMask)
+    end
+    local payload = table.concat(fields, "|")
     MCF_Invoke(SendScriptEvent, "MCF_PlayerPose", string.format("%q", payload),
         MCF_Target("_mcf_players"), true)
 end

@@ -272,5 +272,10 @@ function PH.Step(frame)
             end
         end
     end
+-- ★ 发射端随附字段的兜底回收（长时间没建成记录时清掉本机残留）。
+    local SY = __MCF_SCOPE.Sync
+    if type(SY) == "table" and type(SY.Step) == "function" then
+        MCF_Invoke(SY.Step, frame)
+    end
     return stats
 end

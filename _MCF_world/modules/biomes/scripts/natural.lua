@@ -227,6 +227,8 @@ local function PaletteRoles(def)
             end
         end
     end
+    -- L 恒为岩浆：落地阶段有兜底，角色表必须一致，否则建计划阶段会逐格报缺字符
+    if out["L"] == nil then out["L"] = "liquid" end
     roleCache[def] = out
     return out
 end
@@ -282,7 +284,8 @@ local function ValidateStructure(key, def)
             if #line > maxW then return false, "too_wide" end
             for ci = 1, #line do
                 local ch = string.sub(line, ci, ci)
-                if ch ~= " " and palette[ch] == nil then
+                -- L 在落地阶段恒按岩浆兜底（见 PatchLavaGlyph），校验不必再报缺字符
+                if ch ~= " " and ch ~= "L" and palette[ch] == nil then
 -- 调色板缺字符只告警，不整座丢弃：该格会空出来，但结构其它部分照常生成。
                     WarnOnce("glyph:" .. tostring(key) .. tostring(ch),
                         "structure " .. tostring(key) .. " glyph not in palette: "
@@ -353,6 +356,30 @@ local function DecayAction(entry, r0, r2, r3)
     return "keep"
 end
 
+--  物品堆叠上限：框架里物品系统是唯一权威，本模组读不到，只能跨脚本问。
+--  每件物品查一次后缓存：一局几千次 RollLoot，不能每次都过引擎通道。
+--  查询失败按 64 处理（= 不收紧），与 NatureScale 的"失败即中性"同口径。
+local stackCapCache = nil
+local function StackCapOf(item)
+    if type(item) ~= "string" or item == "" then return 64 end
+    if stackCapCache ~= nil then
+        local cached = stackCapCache[item]
+        if cached ~= nil then return cached end
+    end
+    local cap = 64
+    local ret = Call("mcf_api_MaxStackOf", { item })
+    if type(ret) == "table" and ret.ok == true then
+        local n = tonumber(ret.maxStack)
+        if n ~= nil and n >= 1 then cap = math.floor(n) end
+    end
+    if stackCapCache == nil then stackCapCache = {} end
+    stackCapCache[item] = cap
+    return cap
+end
+-- 换局必须重查：不同模式可能改写物品定义（如床战禁用耐久）
+function N.ResetStackCaps()
+    stackCapCache = nil
+end
 --  摇一箱内容：只依赖坐标 + 实例盐，全部在建计划阶段完成
 local function RollLoot(entry, chestIndex)
     local cfg = Cfg()
@@ -389,6 +416,12 @@ local function RollLoot(entry, chestIndex)
             if type(g) == "table" and type(g.item) == "string" and g.item ~= "" then
                 local mn = math.max(1, math.floor(tonumber(g.min) or 1))
                 local mx = math.max(mn, math.floor(tonumber(g.max) or mn))
+-- ★ 必须先按物品堆叠上限收敛再取随机：
+--   maxStack=1 的瓶子（水瓶 / 药水）被摇出 2~3 个时，
+--   容器事务的堆叠校验会整笔拒绝，玩家看到的就是"本次操作已回滚"。
+                local gCap = StackCapOf(g.item)
+                if mx > gCap then mx = gCap end
+                if mn > mx then mn = mx end
                 local count = u.IntRange(entry.col, rowKey * 10 + 900 + i, baseSalt + 41, mn, mx)
                 local slot = u.IntRange(entry.col, rowKey * 10 + 900 + i, baseSalt + 43, 1, 27)
                 local guard = 0
@@ -419,6 +452,10 @@ local function RollLoot(entry, chestIndex)
             if type(chosen.item) == "string" and chosen.item ~= "" then
                 local mn = math.max(1, math.floor(tonumber(chosen.min) or 1))
                 local mx = math.max(mn, math.floor(tonumber(chosen.max) or mn))
+-- ★ 同保底件：数量不得超过该物品的堆叠上限，否则整笔容器事务被拒
+                local cCap = StackCapOf(chosen.item)
+                if mx > cCap then mx = cCap end
+                if mn > mx then mn = mx end
                 local count = u.IntRange(entry.col, rowKey * 10 + i, baseSalt + 29, mn, mx)
                 local slot = u.IntRange(entry.col, rowKey * 10 + i, baseSalt + 31, 1, 27)
                 local guard = 0
@@ -1893,6 +1930,7 @@ function N.Prepare()
     end
 -- 新一局重新问倍率：上一局是生存对抗、这一局是饥饿游戏时结论不同
     N.ResetNatureScale()
+    N.ResetStackCaps()
     BuildPlan(nat)
 end
 

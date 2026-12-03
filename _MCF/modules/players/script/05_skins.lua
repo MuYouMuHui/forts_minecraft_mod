@@ -124,6 +124,28 @@ function __MCF_SCOPE.Actors.ApplyPendingWorkbench()
         __MCF_SCOPE.Emit("workbench open failed: " .. tostring(opened))
     end
 end
+-- Alt+E 加经验：同样等到物理帧再跨脚本调用（输入回调里会被引擎丢弃）。
+-- 载荷 "pid|levels"，由 _MCF 的 MCF_XP_GrantLevels 落到 data.mcfXP。
+function __MCF_SCOPE.Actors.ApplyPendingXpGrant()
+    local req = __MCF_SCOPE.State.pendingXpGrant
+    if req == nil then return end
+    __MCF_SCOPE.State.pendingXpGrant = nil
+-- 输入回调不能跨脚本，权限改到物理帧校验：仅调试模组 / 沙盒放行。
+    local allowed = false
+    if type(McfDebugKeysAllowed) == "function" then
+        local okD, value = MCF_Invoke(McfDebugKeysAllowed)
+        allowed = (okD and value == true)
+    end
+    if not allowed then
+        __MCF_SCOPE.Emit("alt+e blocked")
+        return
+    end
+    if type(MCF_CallScript) ~= "function" or type(MCF_Target) ~= "function" then return end
+    local ok, ret = MCF_Invoke(MCF_CallScript, MCF_Target("_mcf"), __MCF_SCOPE.TeamAny(),
+        "MCF_XP_GrantLevels", { req }, nil)
+    __MCF_SCOPE.Emit("alt+e xp grant " .. tostring(req) .. " ok=" .. tostring(ok)
+        .. " ret=" .. tostring(ret))
+end
 -- 引擎回调
 function MCFActors.OnLoad()
 -- 玩家数据表：中途加入时 data 已由房主恢复，Ensure 只补缺失结构
@@ -555,7 +577,7 @@ function MCFActors.OnUpdate(timeDelta)
 -- 快捷栏也是屏幕控件，在显示帧里维护最稳。
             local hotbar = MCFPlayers.UI.Hotbar
             if type(hotbar) == "table" and type(hotbar.OnFrame) == "function" then
-                MCF_Invoke(hotbar.OnFrame, __MCF_SCOPE.State.controlled)
+                MCF_Invoke(hotbar.OnFrame, __MCF_SCOPE.State.controlled, timeDelta)
             end
 -- 三条状态条（护甲 / 饱食度 / 生命）画在快捷栏正上方：
             local vitalsBar = MCFPlayers.UI.VitalsBar

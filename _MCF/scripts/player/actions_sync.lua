@@ -27,6 +27,7 @@ local eatSequences = {}  -- 本机吃食物请求序号
 local eatNext = {}  -- 本机发送节流 不用于共同生命结算
 local hitSequences = {}  -- 每个攻击者独立的请求序号
 local suicideSequences = {}  -- 自杀请求序号（按人物独立，不复用 hitSequences）
+local pickupPlayerKeys = {}
 local pickupSequences = {}  -- 本机拾取请求序号
 -- 爆炸类命中来源的两种写法：TNT = "explosion"、火焰弹 = "explosion_fire"
 -- （弹种变体由 scripts/explosion.lua 发出，接收端据它叠加击退倍率，
@@ -180,6 +181,30 @@ function mcf_players_shared_consume(pid, slot, item, generation)  -- 共同放�
 end
 -- 物品断裂音（表现层）：读 config/sound.lua 的 C.Player.itemBreak，
 -- 空表 / 未配置 = 静默。各端在同一个共同事件里各自播，位置取共同记录。
+-- 词条统一解包：共同记录里 ench 可能是 table 或 sid.lua 的打包字符串。
+local function SharedEnch(entry)
+    local e = entry and entry.ench
+    if type(e) == "string" and type(MCF_ENCH) == "table"
+        and type(MCF_ENCH.Unpack) == "function" then
+        e = MCF_ENCH.Unpack(e)
+    end
+    return type(e) == "table" and e or nil
+end
+local function SharedUnbreakingLoss(entry, amount)
+    local ench = SharedEnch(entry)
+    local lv = math.floor(tonumber(ench and ench.unbreaking) or 0)
+    if lv <= 0 then return amount end
+    if lv > 3 then lv = 3 end
+    local out = 0
+    for i = 1, amount do
+        local skip = false
+        if type(MCFRandPool) == "table" and type(MCFRandPool.TakeInt) == "function" then
+            skip = MCFRandPool.TakeInt(1, lv + 1) > 1
+        end
+        if not skip then out = out + 1 end
+    end
+    return out
+end
 local function PlayItemBreakSound(rec)
     if type(Grid) ~= "table" or type(Grid.Sound) ~= "table"
         or type(Grid.Sound.PlayAt) ~= "function" then return false end
@@ -206,7 +231,10 @@ function mcf_players_shared_damage_item(pid, slot, item, generation, amount)
     local maxDur = P.MaxDurOf(item)  -- 耐久上限（无耐久定义的物品不扣）
     if (maxDur or 0) <= 0 then return false end
     local dur = math.floor(tonumber(entry.dur) or maxDur)  -- 当前耐久（没写按满算）
-    dur = dur - math.max(1, math.floor(tonumber(amount) or 1))
+-- 耐久：共同事件内全端按同一 MCFRandPool 流抽取，避免各端扣出不同耐久。
+    amount = SharedUnbreakingLoss(entry, math.max(1, math.floor(tonumber(amount) or 1)))
+    if amount <= 0 then return true end
+    dur = dur - amount
     if dur <= 0 then
         N.SharedCall(P.SetSlot, pid, slot, nil, 0)  -- 归零销毁：整格清空
         PlayItemBreakSound(rec)
@@ -228,7 +256,11 @@ function mcf_players_shared_damage_worn(pid, slot, amount)
     local maxDur = P.MaxDurOf(item)  -- 耐久上限（无耐久定义的护具不扣）
     if (maxDur or 0) <= 0 then return false end
     local dur = math.floor(tonumber(rec.wornDur and rec.wornDur[slot]) or maxDur)
-    dur = dur - math.max(1, math.floor(tonumber(amount) or 1))
+-- 护具耐久同样吃耐久词条（共同记录 wornEnch 是表或打包串）。
+    local wornEntry = { ench = rec.wornEnch and rec.wornEnch[slot] or nil }
+    amount = SharedUnbreakingLoss(wornEntry, math.max(1, math.floor(tonumber(amount) or 1)))
+    if amount <= 0 then return true end
+    dur = dur - amount
     if dur <= 0 then
         N.SharedCall(P.SetWorn, pid, slot, nil)  -- 归零脱下
         PlayItemBreakSound(rec)
@@ -423,7 +455,7 @@ local DEATH_SOURCE_TEXT = {
     Chinese = {
         fall = "摔落", lava = "岩浆", magma = "岩浆", fire = "火焰",
         void = "虚空", zone = "毒圈", drown = "窒息", squeeze = "挤压",
-        starve = "饥饿", explosion = "爆炸",
+        starve = "饥饿", explosion = "爆炸", anvil_fall = "坠落的铁砧", sand_fall = "坠落的沙子",
 -- 药水致死：自己喝下 / 被喷溅药水波及
         potion_damage = "瞬间伤害药水", potion_poison = "中毒",
         potion = "药水",
@@ -434,6 +466,7 @@ local DEATH_SOURCE_TEXT = {
         fall = "fall damage", lava = "lava", magma = "lava", fire = "fire",
         void = "the void", zone = "the border", drown = "suffocation",
         squeeze = "suffocation", starve = "starvation", explosion = "an explosion",
+        anvil_fall = "a falling anvil", sand_fall = "falling sand",
         potion_damage = "a potion of harming", potion_poison = "poison",
         potion = "a potion",
         mob = "a mob", buff = "a status effect",
@@ -441,7 +474,7 @@ local DEATH_SOURCE_TEXT = {
     Russian = {
         fall = "падение с высоты", lava = "лава", magma = "лава", fire = "огонь",
         void = "пустота", zone = "граница", drown = "удушье", squeeze = "удушье",
-        starve = "голод", explosion = "взрыв",
+        starve = "голод", explosion = "взрыв", anvil_fall = "падающая наковальня", sand_fall = "падающий песок",
         potion_damage = "зелье урона", potion_poison = "отравление",
         potion = "зелье",
         mob = "существо", buff = "эффект",
@@ -584,6 +617,9 @@ function V.OnHit(params, frame)  -- 在共同结算前阻止死亡攻击和不�
         if thp ~= nil and thp <= 0 then return false end
     end
     if generation ~= (sender.actionGeneration or 0) then return false end
+    local meleeEnch = (type(source) == "string" and source:match("^melee_kb(%d+)$") ~= nil)
+    local melee = source == "melee" or source == "sweep" or source == "knockback" or meleeEnch
+    if melee and (tonumber(sender.worldIndex) or 0) ~= (tonumber(target.worldIndex) or 0) then return false end
     target.hitRequests = target.hitRequests or {}
     local key = tostring(attacker)  -- 当前攻击者的独立去重键
     if sequence <= (target.hitRequests[key] or 0) then return false end
@@ -606,7 +642,7 @@ function V.OnHit(params, frame)  -- 在共同结算前阻止死亡攻击和不�
 -- 近战命中扣攻击者武器耐久（原版口径）：每次命中目标扣一次 —— 剑 / 锄 / 矛 /
 -- 重锤 / 击退棒扣 1，其它工具扣 2。槽位取发包时攻击者的手持格（第 8 段），
 -- 被盾牌挡下也照扣（命中实体即消耗）；空手 / 无耐久物品不扣。
-    if slotText ~= nil and (source == "melee" or source == "sweep" or source == "knockback") then
+    if slotText ~= nil and melee then
         local heldSlot = N.Int(slotText, 1, P.SLOT_COUNT or 36)
         local heldEntry = (heldSlot ~= nil) and sender.slots and sender.slots[heldSlot] or nil
         if heldSlot ~= nil and type(heldEntry) == "table" and heldEntry.item ~= nil
@@ -630,6 +666,9 @@ function V.OnHit(params, frame)  -- 在共同结算前阻止死亡攻击和不�
     if type(shieldCfg) == "table" and shieldCfg.Enabled ~= false then
 -- 只有"可格挡来源"才谈得上格挡成功（摔伤/窒息不该砸出盾牌声、也不该减击退）
         local src = tostring(source or "")
+-- 击退附魔把来源写成 melee_kbN；盾牌白名单按基类 melee 查，
+-- 否则这一下会绕过格挡音 / 击退削减。
+        if src:match("^melee_kb%d+$") ~= nil then src = "melee" end
 -- ★ 火焰弹的来源变体（"explosion_fire"，见 explosion.lua）在盾牌表里按基类查：
 -- 表里哪天写上 explosion = true，火焰弹与 TNT 一起被挡，
 -- 不会因为多了个后缀就悄悄绕过盾牌。
@@ -684,13 +723,31 @@ function V.OnHit(params, frame)  -- 在共同结算前阻止死亡攻击和不�
         if type(GetLocalClientIndex) == "function" then
             client = tonumber(GetLocalClientIndex()) or 0
         end
+-- 致命一击的"原武器槽位 / 原武器名 / 受击者生命代数"：只有这里还在作用域里，
+-- 死亡补算必须靠它们，不能等接收端再去读攻击者"现在"的手持格。
+        local fatalSlot, fatalItem = 0, ""
+        if slotText ~= nil and melee then
+            local fs = N.Int(slotText, 1, P.SLOT_COUNT or 36)
+            local fe = (fs ~= nil) and sender.slots and sender.slots[fs] or nil
+            if fs ~= nil and type(fe) == "table" and type(fe.item) == "string"
+                and fe.item ~= "" then
+                fatalSlot, fatalItem = fs, fe.item
+            end
+        end
+        local victimGen = math.floor(tonumber(target.actionGeneration) or 0)
         if math.floor(attacker / 10000) == client then
 -- 载荷带上致命一击的序号、伤害与来源：接收端若没应用过这一击，
--- 先按同一来源补算而不是直接置死（来源影响免护甲 / 抗性那套判定）
+-- 先按同一来源补算而不是直接置死（来源影响免护甲 / 抗性那套判定）。
+-- ★ 第 7~9 段（本版新增）= 致命一击时的**手持格 / 受击者生命代数 / 武器物品名**。
+--   为什么必须带上：漏包端补算时要扣武器耐久，而"补算那一刻"攻击者手里
+--   早就可能换成别的东西了 —— 旧实现在接收端读 P.HeldSlotOf(attacker)，
+--   扣的是当时的手持格，要么扣错物品、要么压根没扣。
+--   生命代数用来拒绝"上一轮的死亡确认"把刚复活的人再判死一次。
             N.killNotes[#N.killNotes + 1] = table.concat({
                 tostring(attacker), tostring(pid),
                 tostring(math.floor(tonumber(data.mcfFrame) or frame or 0)),
-                tostring(sequence), tostring(damage), tostring(source) }, "|")
+                tostring(sequence), tostring(damage), tostring(source),
+                tostring(fatalSlot), tostring(victimGen), tostring(fatalItem) }, "|")
         end
 -- 死因提示：只给本机操控玩家弹；玩家击杀显示武器名，环境致死显示来源
         local localActor = A.GetControlled()
@@ -717,22 +774,37 @@ end
 -- 只有补算后确实死亡（或本地已死）才置死，避免把还活着的人直接判死。
 function V.OnKilled(params, frame)  -- 死亡确认广播接收端 按死亡帧幂等强制死亡
     if type(params) ~= "string" then return false end
--- 第 6 段 = 致命一击的来源（死亡播报与补算免护甲判定用；旧载荷没有）
-    local as, ps, fs, ss, ds, srcS = params:match("^(%d+)|(%d+)|(%d+)|(%d+)|(%d+)|([%w_]*)$")
-    if as == nil then
-        as, ps, fs, ss, ds = params:match("^(%d+)|(%d+)|(%d+)|(%d+)|(%d+)$")
-    end
-    if as == nil then
-        as, ps, fs = params:match("^(%d+)|(%d+)|(%d+)$")  -- 兼容旧 3 段载荷
-    end
+-- 按段解析（不是一条大 pattern）：本版第 7~9 段是可选的"致命槽位 / 生命代数 /
+-- 武器名"，旧载荷没有这三段，分段解析才不会因为段数变化整条解析失败。
+    local seg = {}
+    for part in (params .. "|"):gmatch("(.-)|") do seg[#seg + 1] = part end
+    local as, ps, fs, ss, ds, srcS = seg[1], seg[2], seg[3], seg[4], seg[5], seg[6]
+    local slotS, genS, itemS = seg[7], seg[8], seg[9]
+    if as == nil then return false end
     local attacker, pid = N.Int(as, 1, 159999), N.Int(ps, 1, 159999)  -- 攻击者与受击者编号
     local noteFrame = N.Int(fs, 0, 16000000)  -- 击杀者结算死亡时的共同帧
     local fatalSeq = N.Int(ss, 0, 16000000)  -- 致命一击的请求序号（旧载荷为 nil）
     local fatalDamage = N.Int(ds, 0, 1000)  -- 致命一击的请求伤害（旧载荷为 nil）
-    local fatalSource = (type(srcS) == "string" and srcS ~= "") and srcS or "melee"
+    local fatalSource = (type(srcS) == "string" and srcS ~= "" and srcS:match("^[%w_]+$")) and srcS or "melee"
+    local fatalSlot = N.Int(slotS, 0, P.SLOT_COUNT or 36)  -- 致命一击时的武器槽（0 / nil = 旧载荷）
+    local fatalGen = N.Int(genS, 0, 16000000)  -- 受击者生命代数（旧载荷为 nil）
+    local fatalItem = (type(itemS) == "string" and itemS:match("^[%w_]+$")) and itemS or ""
     if not attacker or not pid or not noteFrame then return false end
     local target = N.Canonical(pid)  -- 共同受击者记录（不要求攻击者在线：绝对死亡确认）
     if type(target) ~= "table" then return false end
+-- ★ 生命代数不符 = 这条确认属于"上一条命"，受击者已经复活：直接丢。
+--   不带代数（旧载荷）时放行，保持旧口径。
+    if fatalGen ~= nil and fatalGen > 0 then
+        local nowGen = math.floor(tonumber(target.actionGeneration) or 0)
+        if nowGen > 0 and nowGen ~= fatalGen then
+            if type(LogToFile) == "function" then
+                MCF_Invoke(LogToFile, string.format(
+                    "[MCF.Combat] kill-confirm dropped: generation %d ~= %d (pid=%s)",
+                    fatalGen, nowGen, tostring(pid)))
+            end
+            return false
+        end
+    end
     local noted = tonumber(target.deathDropFrame)  -- 本端已处理过的死亡所在共同帧
     if noted ~= nil and noted >= noteFrame then return false end
 -- 起床战争：死亡经验转移用的击中句柄。
@@ -756,16 +828,23 @@ function V.OnKilled(params, frame)  -- 死亡确认广播接收端 按死亡帧�
         local legacy = table.concat({ tostring(pid),
             tostring((tonumber(v.hitSeq) or 0) + 1), tostring(fatalDamage),
             fatalSource, "0" }, "|")
--- 补算这一击的武器耐久：漏包端没走过命中包装器的扣耐久分支，
--- 这里按攻击者当前手持格补扣一次（槽位可能与命中瞬间不同，极小概率、可接受）
-        if attacker ~= pid and type(P.HeldSlotOf) == "function" then
-            local killerRec = N.Canonical(attacker)  -- 攻击者共同记录（补算读手持）
-            local heldSlot = P.HeldSlotOf(attacker)
-            local heldEntry = (killerRec ~= nil and heldSlot ~= nil)
-                and killerRec.slots and killerRec.slots[heldSlot] or nil
-            if heldSlot ~= nil and type(heldEntry) == "table"
-                and heldEntry.item ~= nil and heldEntry.item ~= "" then
-                mcf_players_shared_damage_item(attacker, heldSlot, heldEntry.item, nil, 1)
+-- 补算这一击的武器耐久：漏包端没走过命中包装器的扣耐久分支，这里补扣一次。
+-- ★ 必须扣**致命一击当时**的那一格（载荷第 7 段），不能读攻击者"现在"的手持格：
+--   补算发生在几百毫秒之后，人早就换过手了 —— 旧写法会扣在错误的物品上，
+--   而"正确的那件武器"一点损耗都没有（同步规范 §7.4 的耐久分叉）。
+--   物品名也对一遍：格子里的东西已经不是那件武器就整段跳过（宁可少扣，
+--   也不能扣到无关物品上 —— 少扣是各端一致的"保守结论"）。
+        if attacker ~= pid and fatalSlot ~= nil and fatalSlot > 0 and fatalItem ~= "" then
+            local killerRec = N.Canonical(attacker)  -- 攻击者共同记录（读共同背包快照）
+            local heldEntry = (killerRec ~= nil)
+                and killerRec.slots and killerRec.slots[fatalSlot] or nil
+            if type(heldEntry) == "table" and heldEntry.item == fatalItem then
+                mcf_players_shared_damage_item(attacker, fatalSlot, fatalItem, nil, 1)
+            elseif type(LogToFile) == "function" then
+                MCF_Invoke(LogToFile, string.format(
+                    "[MCF.Combat] kill-confirm durability skipped: slot=%s item=%s (current=%s)",
+                    tostring(fatalSlot), tostring(fatalItem),
+                    tostring(type(heldEntry) == "table" and heldEntry.item or "nil")))
             end
         end
         -- ★ 补算绝不重问图腾（kill 确认语义 = 别端已判死，同 ForceDeath 的 skipTotem）：
@@ -857,9 +936,7 @@ end
 -- 共同拾取（唯一结算点）：先过幂等 / 1 秒间隔 / 距离 / 冷却，再走物品模块的
 -- 严格认领（TakeStrict）。所有端在同一帧读同一份 data，算出的结果必然一致；
 -- 同一颗掉落只有一个玩家能认领成功，且只生效一次。
-local function ApplyPickup(params)
-    if type(params) ~= "string" then return false end
-    local ps, gs, ss, ds = params:match("^(%d+)|(%d+)|(%d+)|(%d+)$")  -- 拾取请求字段
+local function ApplyPickup(ps, gs, ss, ds) -- 单球认领和背包提交的唯一实现
     local pid, generation = N.Int(ps, 1, 159999), N.Int(gs, 0, 16000000)  -- 人物编号及生命代数
     local sequence, dropId = N.Int(ss, 1, 16000000), N.Int(ds, 1, 16000000)  -- 请求号及共同掉落编号
     if not pid or not generation or not sequence or not dropId or not N.Alive(pid) then return false end
@@ -892,10 +969,10 @@ local function ApplyPickup(params)
     local dx, dy = (tonumber(rec.x) or 0) - (tonumber(info.x) or 0),
         (tonumber(rec.y) or 0) - (tonumber(info.y) or 0)  -- 共同位置差
     local radius = ((tonumber(A.Config and A.Config.pickupRadius) or 0.9) + 0.75) * 128  -- 包含一个姿态包延迟余量的共同拾取范围
-    if dx * dx + dy * dy > radius * radius then return false end
--- 起床战争：岛屿掉落物（bw_ 前缀）不进背包，直接兑换经验（原逻辑从
--- player/pickup.lua 的本地分支搬到这里 —— 结算必须和认领在同一个共同帧里，
--- 否则"经验加了、地上那颗没扣"或反过来，都是刷物品的口子）。
+    if (tonumber(info.dim) or 0) ~= (tonumber(rec.worldIndex) or 0)
+        or dx * dx + dy * dy > radius * radius then return false end
+    -- 旧经验物品由首帧迁移；普通拾取不得抢占未迁移的记录。
+    if info.item == "experience_orb" then return false end
     local ec = (type(Grid) == "table") and Grid.ExpConfig or nil
     if type(ec) == "table" and ec.Enabled ~= false
         and type(info.key) == "string" and type(ec.Values) == "table" then
@@ -903,7 +980,7 @@ local function ApplyPickup(params)
         if string.sub(info.key, 1, #prefix) == prefix then
             local value = tonumber(ec.Values[info.item])
 -- 发不出经验就先别消耗这颗掉落：宁可留在地上，也不能"扣了没给"
-            if value ~= nil and value > 0 and type(MCF_BW_Send) == "function" then
+            if value ~= nil and value > 0 and type(Grid.BedWarsExp.Credit) == "function" then
                 local lv = 0
                 if ec.LevelGain ~= false and type(ec.LevelValues) == "table" then
                     lv = math.max(0, math.floor(tonumber(ec.LevelValues[info.item]) or 0))
@@ -913,12 +990,7 @@ local function ApplyPickup(params)
                     claimed = mcf_items_claim(dropId, count, pid, frame, sequence)
                 end
                 if type(claimed) == "table" and claimed.ok == true then
-                    if type(MCF_BW_Send) == "function" then
-                        MCF_BW_Send("MCF_BW_AddExp", string.format("%d|%d|%d|%d|%d|%s",
-                            pid, math.floor(value), lv,
-                            math.floor(tonumber(info.x) or 0),
-                            math.floor(tonumber(info.y) or 0), tostring(info.key)))
-                    end
+                    Grid.BedWarsExp.Credit(pid, math.floor(value), lv, info.x, info.y, info.key)
                     rec.pickupUntilFrame = frame + PickupIntervalFrames()
                     rec.pickupBurstFrame = frame
                     return true
@@ -939,62 +1011,51 @@ local function ApplyPickup(params)
             add = (team % 2 == 1) and "blue_wool" or "red_wool"
         end
     end
--- ④ 先按"实际能装下多少"加包，再向账本认领同样数量：
---    认领是原子的，多出来的部分立刻退回 —— 绝不出现"加进去了但地上没扣"。
-    local added = nil  -- 实际装进背包的数量
-    local changedSlots = nil  -- 装进去了哪些格子（单件耐久物品回填耐久用）
-    do
-        local n, slots = P.AddItem(pid, add, count)
-        added = math.max(0, math.min(count, tonumber(n) or 0))
-        changedSlots = slots
+    local function claim(capacity) -- 同一笔掉落只写回实际获准的数量
+        local result = mcf_items_claim(dropId, capacity, pid, frame, sequence)
+        return type(result) == "table" and result.ok and result.granted or 0
     end
-    if added <= 0 then
-        return false  -- 背包满：这颗原地不动，等有空间再捡
-    end
--- 掉落保留耐久：单件耐久物品（count=1 必落一格）捡回背包时把耐久写回落槽
-    local dropDur = tonumber(info.dur)
-    if added > 0 and dropDur ~= nil and dropDur > 0
-        and type(changedSlots) == "table" and #changedSlots == 1
-        and type(P.SetSlotDur) == "function" then
-        MCF_Invoke(P.SetSlotDur, pid, changedSlots[1], dropDur)
-    end
-    local claim = nil
-    if type(mcf_items_claim) == "function" then
-        claim = mcf_items_claim(dropId, added, pid, frame, sequence)
-    end
-    local granted = 0
-    if type(claim) == "table" and claim.ok == true then
-        granted = math.max(0, math.min(added, math.floor(tonumber(claim.granted) or 0)))
-    end
-    if granted < added then
--- 认领失败（别人先认领 / 已结算 / 已销毁）：把刚加进去的多余部分原样退回。
--- 退回数量恒为 added - granted（granted 为 0 时就是全部），一次写清楚，
--- 不留"部分退回"的分支漏洞；退不回去必须留痕，宁可日志吵也不能悄悄多出来。
-        local back = added - granted
-        if back > 0 and type(P.RemoveItem) == "function" then
-            local okBack, removed = MCF_Invoke(P.RemoveItem, pid, add, back)
-            if (okBack ~= true or removed ~= true) and type(LogToFile) == "function" then
-                MCF_Invoke(LogToFile, string.format(
-                    "[MCF.Pickup] rollback FAILED pid=%s item=%s back=%d claimed=%d",
-                    tostring(pid), tostring(add), back, granted))
-            end
-        end
-        if granted <= 0 then return false end
-    end
+    if type(mcf_items_claim) ~= "function" or P.AddItem(pid, add, count, info.dur, info.ench, claim) <= 0 then return false end
     MCFNet.BumpInventory(rec)
 -- ⑤ 记下这次拾取的窗口：1 秒内同一名玩家不再接受新的拾取请求
     rec.pickupUntilFrame = frame + PickupIntervalFrames()
     rec.pickupBurstFrame = frame
     return true
 end
-function MCF_PickupRequest(params)  -- 只通过共同事件竞争掉落 防止两人各自本地加包
-    return N.SharedCall(ApplyPickup, params)
+local PICKUP_BATCH = "MCF_PickupBatch"
+local PICKUP_LIMIT = 8
+function MCF_PickupRequest(params) -- 兼容旧单条拾取包
+    if type(params) ~= "string" then return false end
+    return N.SharedCall(ApplyPickup, params:match("^(%d+)|(%d+)|(%d+)|(%d+)$"))
 end
-function P.Pickup.Tick(actor, frame)  -- 本地只请求附近掉落 不提前加物品或删除世界掉落
+local function applyBatch(params) -- 先完整验证，再按包内顺序认领
+    if not Grid.Api.IsSyncPacket(params) then return false end
+    local pid, gen, seq, list = params:match("^(%d+)|(%d+)|(%d+)|([%d,]+)$")
+    if not list or not N.Int(pid, 1, 159999) or not N.Int(gen, 0, 16000000)
+        or not N.Int(seq, 1, 16000000) then return false end
+    local ids = {}
+    for field in (list .. ","):gmatch("(.-),") do
+        local id = N.Int(field, 1, 16000000)
+        if not id or #ids >= PICKUP_LIMIT then return false end
+        ids[#ids + 1] = id
+    end
+    seq = tonumber(seq)
+    if seq + #ids - 1 > 16000000 then return false end
+    local taken = false
+    for i = 1, #ids do
+        if ApplyPickup(pid, gen, seq + i - 1, ids[i]) then taken = true end
+    end
+    return taken
+end
+function MCF_PickupBatch(params) -- 一次共同事件处理同一玩家的近处掉落
+    return N.SharedCall(applyBatch, params)
+end
+function P.Pickup.RequestNearby(actor, frame) -- 本地只提交有界差量
     if not actor or not N.Alive(actor.playerId) or type(SendScriptEvent) ~= "function" then return 0 end
     frame = math.floor(tonumber(frame) or 0)
     local pid = actor.playerId  -- 本机操作人物
-    local key = tostring(pid)  -- 请求缓存键
+    local key = pickupPlayerKeys[pid]
+    if not key then key = tostring(pid); pickupPlayerKeys[pid] = key end
 -- 本地节流：1 秒一个批次。这里只是"少发包"，真正的裁决在 ApplyPickup。
 -- 帧号大幅回退（换局 / 中途加入从第 1 帧重新计数）时不沿用上一局的节流值。
     local nextFrame = tonumber(P.Pickup.nextFrame and P.Pickup.nextFrame[key]) or 0
@@ -1013,15 +1074,13 @@ function P.Pickup.Tick(actor, frame)  -- 本地只请求附近掉落 不提前�
         P.Pickup.nextFrame[key] = frame + 10
         return 0
     end
--- 同一批次最多带 8 颗：一次把脚边这堆捡完，下一批至少要等满 1 秒
-    for index = 1, math.min(#items, 8) do
-        local item = items[index]  -- 当前候选掉落
-        local sequence = math.max(pickupSequences[key] or 0, rec.pickupSequence or 0) + 1  -- 本机递增请求号
-        pickupSequences[key] = sequence
-        local packet = table.concat({ tostring(pid), tostring(rec.actionGeneration or 0), tostring(sequence), tostring(item.id) }, "|")  -- 共同拾取输入
-        SendScriptEvent("MCF_PickupRequest", string.format("%q", packet), MCF_Target("_mcf_players"), true)
+    local first = math.max(pickupSequences[key] or 0, rec.pickupSequence or 0) + 1
+    local ids = {}
+    for i = 1, math.min(#items, PICKUP_LIMIT) do ids[i] = items[i].id end
+    local packet = table.concat({ pid, rec.actionGeneration or 0, first, table.concat(ids, ",") }, "|")
+    if Grid.Api.SendSyncPacket(PICKUP_BATCH, packet, MCF_Target("_mcf_players")) then
+        pickupSequences[key] = first + #ids - 1
     end
-    P.Pickup.nextFrame = P.Pickup.nextFrame or {}
     P.Pickup.nextFrame[key] = frame + PickupIntervalFrames()
     return 0
 end

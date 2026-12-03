@@ -348,6 +348,45 @@ function __MCF_SCOPE.ActorMT:RefreshOffhand()
     return true
 end
 -- 按当前手持物品 / 护具重新生成组件表。
+-- 附魔叠层：复制底座挂件的几何，换效果文件并向前 0.01 层（z 越小越靠前）
+-- （同一位置、同一 bone/anchor，保证叠在物品/护甲正上方）
+local function GlintSpecFor(base, key, mirrorKey)
+    if base == nil or type(key) ~= "string" then return nil end
+    local spec = {}
+    for k, v in pairs(base) do spec[k] = v end
+    spec.effect = __MCF_SCOPE.GlintEffect(key, false)
+    spec.mirrorEffect = mirrorKey and __MCF_SCOPE.GlintEffect(mirrorKey, false) or nil
+    spec.z = (tonumber(base.z) or -1000.45) - 0.01
+    spec.zMirror = base.zMirror and ((tonumber(base.zMirror) or 0) - 0.01) or nil
+-- 保留弓 / 盾 / 长矛的姿态标记，让叠层跟底座同一角度；
+-- isGlint 阻止 03_animation 把弓的阶段贴图套到叠层上
+    spec.isGlint = true
+    spec.isRodCard = nil
+    return spec
+end
+-- 对外挂载接口：把叠层特效挂到任意附件槽，几何从 baseSlot（默认 tool）复制，层深向前 0.01
+-- 用法：actor:MountGlint("glint_tool", effectPath, "tool")
+function __MCF_SCOPE.ActorMT:MountGlint(slot, effectFile, baseSlot)
+    if type(slot) ~= "string" or slot == "" then return false end
+    if type(effectFile) ~= "string" or effectFile == "" then return false end
+    local base = self.attachments[baseSlot or "tool"]
+    if type(base) ~= "table" then return false end
+    local spec = {}
+    for k, v in pairs(base) do spec[k] = v end
+    spec.effect = effectFile
+    spec.mirrorEffect = nil
+    spec.z = (tonumber(base.z) or -1000.45) - 0.01
+    spec.zMirror = base.zMirror and ((tonumber(base.zMirror) or 0) - 0.01) or nil
+    spec.isGlint = true
+    spec.isRodCard = nil
+    self:SetAttachment(slot, spec)
+    return true
+end
+-- 全局入口：给其它模组留一个不用拿 ActorMT 的挂载函数
+function MCF_GlintMount(actor, slot, effectFile, baseSlot)
+    if type(actor) ~= "table" or type(actor.MountGlint) ~= "function" then return false end
+    return actor:MountGlint(slot, effectFile, baseSlot)
+end
 function __MCF_SCOPE.ActorMT:RefreshAttachments()
 -- 1) 手持工具 / 武器 / 食物 / 弓 / 方块
     local item = self.holdItem
@@ -412,8 +451,17 @@ function __MCF_SCOPE.ActorMT:RefreshAttachments()
                 end
             end
             self:SetAttachment("tool", specR)
+-- 附魔叠层：只换效果文件，几何从手持件复制，确保跟手转动
+            local gkey = self.holdGlint and __MCF_SCOPE.HeldGlintKey(item) or nil
+            if gkey ~= nil then
+                self:SetAttachment("glint_tool", GlintSpecFor(specR,
+                    "tool_" .. gkey, "tool_" .. gkey .. "_flip"))
+            else
+                self:SetAttachment("glint_tool", nil)
+            end
         else
             self:SetAttachment("tool", nil)
+            self:SetAttachment("glint_tool", nil)
         end
 -- 历程留档，避免又被加回来：
 -- ① 只有右手有东西（最初）；
@@ -426,6 +474,7 @@ function __MCF_SCOPE.ActorMT:RefreshAttachments()
     else
         self:SetAttachment("tool", nil)
         self:SetAttachment("toolL", nil)
+        self:SetAttachment("glint_tool", nil)
     end
 -- 2) 护具遮罩
 -- 头盔 -> head（左右两张，按 facing 选）
@@ -455,9 +504,11 @@ function __MCF_SCOPE.ActorMT:RefreshAttachments()
         if self.mirrorArmor ~= true then return nil end
         return __MCF_SCOPE.ComponentEffect("armor", material .. "_" .. suffix .. "_flip")
     end
-    local function ArmorPiece(slot, bone, material, kind)
+    local function ArmorPiece(slot, bone, material, kind, glintKey, glintMirror, glintFlag)
+        local gslot = "glint_" .. slot
         if type(material) ~= "string" or material == "" then
             self:SetAttachment(slot, nil)
+            self:SetAttachment(gslot, nil)
             return
         end
         local spec = {
@@ -496,22 +547,45 @@ function __MCF_SCOPE.ActorMT:RefreshAttachments()
             spec.z = ArmorZ("ArmorZBody", material)
         end
         self:SetAttachment(slot, spec)
+-- 护具附魔叠层：跟底座同一 bone/几何，只换效果并抬高 0.01 层
+-- 锁链甲的镂空轮廓和其他材质不同，切到单独的锁链甲遮罩
+        local gk, gm = glintKey, glintMirror
+        if material == "chainmail" and gk ~= nil then
+            gk = gk .. "_chainmail"
+            if gm ~= nil then gm = gm .. "_chainmail" end
+        end
+        if gk ~= nil and glintFlag ~= nil and self.mirrorArmor ~= true
+            and self.armorGlint and self.armorGlint[glintFlag] == true then
+            self:SetAttachment(gslot, GlintSpecFor(spec, gk, gm))
+        else
+            self:SetAttachment(gslot, nil)
+        end
     end
     local headMat = set and set.head or nil
     local chestMat = set and set.chest or nil
     local legMat = set and set.legs or nil
     local footMat = set and set.feet or nil
-    ArmorPiece("armor_head", "head", headMat)
-    ArmorPiece("armor_body", "body", chestMat)
+    ArmorPiece("armor_head", "head", headMat, nil,
+        "armor_helmetL", "armor_helmetR", "head")
+    ArmorPiece("armor_body", "body", chestMat, nil,
+        "armor_body", nil, "chest")
 -- 左右手臂各一份（层级由 ArmorZArmL / ArmorZArmR 决定：前臂袖套在最上层）
-    ArmorPiece("armor_armL", "armL", chestMat)
-    ArmorPiece("armor_armR", "armR", chestMat)
-    ArmorPiece("armor_legL", "legL", legMat, "leggings")
-    ArmorPiece("armor_legR", "legR", legMat, "leggings")
+-- 叠层同样分左右：右臂的层深和左臂差 0.5，共用一份特效文件时
+-- 一旦显式 z 丢失（联机同步路径）右臂会落回左臂层深，被身体盖住
+    ArmorPiece("armor_armL", "armL", chestMat, nil,
+        "armor_arm", nil, "chest")
+    ArmorPiece("armor_armR", "armR", chestMat, nil,
+        "armor_armR", nil, "chest")
+    ArmorPiece("armor_legL", "legL", legMat, "leggings",
+        "armor_leggings", nil, "legs")
+    ArmorPiece("armor_legR", "legR", legMat, "leggings",
+        "armor_leggings", nil, "legs")
 -- 鞋子：z 分侧且各不相同（bootL/bootR），不再依赖创建顺序 —— 靴子压在护腿上
 -- （同一条腿两张贴图不会打架）
-    ArmorPiece("armor_bootL", "legL", footMat, "boots")
-    ArmorPiece("armor_bootR", "legR", footMat, "boots")
+    ArmorPiece("armor_bootL", "legL", footMat, "boots",
+        "armor_boots", nil, "feet")
+    ArmorPiece("armor_bootR", "legR", footMat, "boots",
+        "armor_boots", nil, "feet")
 -- 3) 臂章（队色，戴在护甲袖套外面）
 -- 和起床战争村民的袖口同款样式：1 队蓝 / 2 队红（TEAM_1=1 / TEAM_2=2）。
 -- 队伍由 SetTeam 写入（本地人物走 04_movement，远程幽灵走 player/remote.lua；
@@ -581,6 +655,7 @@ function __MCF_SCOPE.ActorMT:SetHold(item, tool, tier, kind, stage)
         return false
     end
     self:ParkPart("att:tool")
+    self:ParkPart("att:glint_tool")
     self.holdItem, self.holdTool, self.holdTier = item, tool, tier
     self.holdKind = kind
     self.holdStage = (kind == "bow") and stage or 0
@@ -603,12 +678,34 @@ function __MCF_SCOPE.ActorMT:SetArmor(set)
     if same then return false end
 -- 同理：换护甲也先删掉所有护甲附件特效，下一帧全新创建
 -- （护甲槽位名以 "armor_" 开头，见 RefreshAttachments）
+    local toPark = {}
     for slot in pairs(self.attachments) do
-        if slot:sub(1, 6) == "armor_" then
-            self:ParkPart("att:" .. slot)
+        if slot:sub(1, 6) == "armor_" or slot:sub(1, 12) == "glint_armor_" then
+            toPark[#toPark + 1] = slot
         end
     end
+    for i = 1, #toPark do
+        self:ParkPart("att:" .. toPark[i])
+    end
     self.armor = set
+    self:RefreshAttachments()
+    return true
+end
+-- 设置附魔叠层开关（手持物 / 四件护具）；变化才重建附件
+function __MCF_SCOPE.ActorMT:SetGlint(holdOn, armorOn)
+    local a = type(armorOn) == "table" and armorOn or {}
+    local h = (holdOn == true)
+    local function bit(v) return (v == true) and "1" or "0" end
+    local key = bit(h) .. bit(a.head) .. bit(a.chest) .. bit(a.legs) .. bit(a.feet)
+    if key == self.glintKey then return false end
+    self.glintKey = key
+    self.holdGlint = h
+    self.armorGlint = {
+        head = (a.head == true),
+        chest = (a.chest == true),
+        legs = (a.legs == true),
+        feet = (a.feet == true),
+    }
     self:RefreshAttachments()
     return true
 end

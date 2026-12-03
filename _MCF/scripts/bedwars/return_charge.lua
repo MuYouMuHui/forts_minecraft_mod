@@ -236,11 +236,6 @@ function R.OnUse(ctx)
     if not okA or type(actor) ~= "table" then return false end
 -- 本机预检：手上真有一份才发事件，免得白刷一条广播（副手也算持有）
     local found = false
-    local own = nil
-    if type(MCFPlayers.RawRecord) == "function" then
-        local okR, got = MCF_Invoke(MCFPlayers.RawRecord, pid)
-        if okR and type(got) == "table" then own = got end
-    end
     if type(MCFPlayers.Slots) == "function" then
         local okS, slots = MCF_Invoke(MCFPlayers.Slots, actor)
         if okS and type(slots) == "table" then
@@ -253,10 +248,9 @@ function R.OnUse(ctx)
             end
         end
     end
-    if own ~= nil and type(own.offhand) == "table"
-        and type(own.offhand[1]) == "table"
-        and own.offhand[1].item == R.ITEM then
-        found = true
+    if not found and type(MCFPlayers.Offhand) == "function" then
+        local okO, oh = MCF_Invoke(MCFPlayers.Offhand, pid)
+        if okO and type(oh) == "table" and oh.item == R.ITEM then found = true end
     end
     if not found then return false end
 -- 已经在读条：吞掉这次右键并提示，不再发事件

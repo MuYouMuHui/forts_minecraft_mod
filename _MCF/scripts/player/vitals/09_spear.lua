@@ -136,6 +136,22 @@ local function ThrustDamage(item)
     if damage < 1 then damage = 1 end
     return damage
 end
+-- 长矛在 MCF_ENCH.GroupOf 里归 sword 组，附魔台 / 铁砧可以把剑词条打上去；
+-- 但刺击走的是本文件自己的伤害链，原来完全没读词条，表现为"锋利 / 击退 /
+-- 火焰附加对长矛全无效"。这里与 V.Attack 保持同一口径：
+-- 锋利每级 +0.5 取整；击退按等级写进来源；火焰附加每级追加 1 点火焰伤害。
+local function EnchThrust(actor, item)
+    local damage = ThrustDamage(item)
+    local ench = V.HeldEnch(actor)
+    local sharpLv = math.floor(tonumber(ench.sharpness) or 0)
+    if sharpLv > 0 then damage = damage + math.floor(0.5 * sharpLv + 0.5) end
+    local kbLv = math.floor(tonumber(ench.knockback) or 0)
+    if kbLv < 0 then kbLv = 0 elseif kbLv > 2 then kbLv = 2 end
+    local fireLv = math.floor(tonumber(ench.fire_aspect) or 0)
+    if fireLv < 0 then fireLv = 0 elseif fireLv > 2 then fireLv = 2 end
+    local source = (kbLv > 0) and ("melee_kb" .. tostring(kbLv)) or "melee"
+    return damage, source, fireLv
+end
 -- 刺击（左键）：沿水平前方戳刺一次，可穿多个目标，强制满冷却，无暴击/横扫
 function V.SpearJab(actor, frame, nowSec)
     if type(actor) ~= "table" then return false end
@@ -164,12 +180,13 @@ function V.SpearJab(actor, frame, nowSec)
     if ax == nil or ay == nil then return true end
     local cands = CollectTargets(actor, ax, ay, face, minReach * unit, maxReach * unit,
         unit, spearHeightTol * unit)
-    local baseDamage = ThrustDamage(item)
+    local baseDamage, hitSource, fireLv = EnchThrust(actor, item)
     local best = nil
     for i = 1, #cands do
         local c = cands[i]
         local kbDir = ((c.x - ax) >= 0) and 1 or -1
-        V.SendHit(c.pid, baseDamage, "melee", frame, kbDir)
+        V.SendHit(c.pid, baseDamage, hitSource, frame, kbDir)
+        if fireLv > 0 then V.SendHit(c.pid, fireLv, "fire", frame, kbDir) end
         if best == nil or c.dist < best.dist then best = c end
     end
     -- [Codex 2026-11-20] Only play the thrust effect when a target was hit.
@@ -312,7 +329,7 @@ function V.SpearStep(actor, frame)
         end
     end
     if best == nil then return true end
-    local damage = ThrustDamage(item)
+    local damage, hitSource, fireLv = EnchThrust(actor, item)
 -- 自身速度够快且仍在前两阶段才附带击退
     local speedX = (tonumber(actor.speedX) or 0) / unit
     local attackToward = math.max(0, speedX * (face or 1))
@@ -320,7 +337,8 @@ function V.SpearStep(actor, frame)
     if attackToward >= CHARGE_KB_SPEED and stage <= 2 then
         kb = ((best.x - ax) >= 0) and 1 or -1
     end
-    V.SendHit(best.pid, damage, "melee", f, kb)
+    V.SendHit(best.pid, damage, hitSource, f, kb)
+    if fireLv > 0 then V.SendHit(best.pid, fireLv, "fire", f, kb) end
     S.hitAt[best.pid] = f
     S.thrustDone = true
     S.thrustFrame = f

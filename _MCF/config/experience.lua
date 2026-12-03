@@ -8,6 +8,14 @@ Grid = Grid or {}
 Grid.ExpConfig = {
 -- 总开关：false = 整套经验 / 商店 / 掉落发生器静默
     Enabled = true,
+    -- 半径单位为格，速度单位为格/秒；显示预算不限制共同实体数。
+    Orbs = { Radius = 3, ContactRadius = 0.4, MinSpeed = 0.65, MaxSpeed = 2.25,
+        MaxStepCells = 0.08, LifetimeFrames = 3000, StepFrames = 1, Precision = 16, ReplayWindow = 252,
+        ViewFrames = 4, ViewLimit = 160, Size = 32, Z = -165,
+-- 下落物理：重力（格/秒²）、终端速度（格/秒）、落地后球心离方块表面的高度（格）。
+-- 与掉落物（981 世界单位/秒² ≈ 7.7 格/秒²，终端 350 单位 ≈ 2.7 格/秒）同量级，
+-- 球落地看得见过程又不至于在空中飘。RestOffsetCells = Size 的一半 / 128。
+        Gravity = 8, MaxFallCells = 3, RestOffsetCells = 0.125 },
 -- 掉落物物品名 -> 经验价值（只用于 mcfXP / 累计经验与死亡转移，商店按等级结算）
 -- 绿宝石只在"岛屿数 > 5"的局里由中央岛产出（见 Terrain.Source.IslandResourceFor）
     Values = {
@@ -71,4 +79,41 @@ Grid.ExpConfig = {
 -- 图标在 z=2）。所以 条底 < 条填充 < 等级数字 必须逐级加 1 ——
         z = -90,
     },
+-- 矿物经验：破坏这些方块时按种子随机掉经验球（数量 = [min,max] 点，原版口径）。
+-- 铁 / 金 / 铜挖取不给经验（原版也是冶炼才给）；经验球 = xp_ 前缀掉落。
+    OreXP = {
+        coal_ore = { 0, 2 }, deepslate_coal_ore = { 0, 2 },
+        diamond_ore = { 3, 7 }, deepslate_diamond_ore = { 3, 7 },
+        emerald_ore = { 3, 7 }, deepslate_emerald_ore = { 3, 7 },
+        lapis_ore = { 2, 5 }, deepslate_lapis_ore = { 2, 5 },
+        redstone_ore = { 1, 5 }, deepslate_redstone_ore = { 1, 5 },
+        nether_quartz_ore = { 2, 5 },
+        nether_gold_ore = { 0, 1 },
+    },
+-- 生存 / 饥饿经验条开关：等级由《我的世界》公式从 data.mcfXP 推导（下方函数）。
+-- 床战局保持"等级直加 / 商店货币 mcfLevel"口径，两者互不影响。
+    SurvivalBar = true,
 }
+
+-- 《我的世界》经验公式：升级所需点数（0-15 级 2L+7；16-30 级 5L²-51L+161；
+-- 31 级起 9L²-158L+222）。LevelFromTotal / TotalForLevel 互为正反算，纯函数无状态。
+local function ExpStepCost(level)
+    if level < 15 then return 2 * level + 7 end
+    if level < 30 then return 5 * level * level - 51 * level + 161 end
+    return 9 * level * level - 158 * level + 222
+end
+function Grid.ExpLevelFromTotal(total)
+    local pool = math.max(0, math.floor(tonumber(total) or 0))
+    local level, rest = 0, pool
+    while rest >= ExpStepCost(level) and level < 1000 do
+        rest = rest - ExpStepCost(level)
+        level = level + 1
+    end
+    return level, rest
+end
+function Grid.ExpTotalForLevel(level)
+    local target = math.max(0, math.floor(tonumber(level) or 0))
+    local total = 0
+    for step = 0, target - 1 do total = total + ExpStepCost(step) end
+    return total
+end

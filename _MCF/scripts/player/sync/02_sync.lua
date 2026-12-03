@@ -6,6 +6,48 @@ local SID = __MCF_SCOPE.SID
 local TxLog = __MCF_SCOPE.TxLog
 local Split = __MCF_SCOPE.Split
 local ActorOf = __MCF_SCOPE.ActorOf
+-- 消失诅咒：死亡时直接销毁，不进入掉落 / 保留池。
+local function HasVanishingCurse(ench)
+    local e = ench
+    if type(e) == "string" and type(MCF_ENCH) == "table"
+        and type(MCF_ENCH.Unpack) == "function" then
+        e = MCF_ENCH.Unpack(e)
+    end
+    return type(e) == "table" and math.floor(tonumber(e.vanishing_curse) or 0) > 0 or false
+end
+-- 死亡掉落设为"不掉落（none）"时，普通物品保留，但消失诅咒必须仍然销毁。
+-- 只清带诅咒的格子；床战护甲栏按 keepArmor 规则保持原样。
+local function ClearVanishingCurse(rec)
+    if type(rec) ~= "table" or type(N.Fields) ~= "function" then return 0 end
+    local keepArmor = (type(data) == "table" and tostring(data.mcfMode) == "bedwars")
+    local removed = 0
+    local ok = pcall(N.Fields, rec, function(kind, field, index)
+        if kind == "O" then return end
+        if keepArmor and kind == "A" then return end
+        local item, ench
+        if field == "worn" then
+            item = rec.worn and rec.worn[index] or nil
+            ench = rec.wornEnch and rec.wornEnch[index] or nil
+        else
+            local entry = rec[field] and rec[field][index] or nil
+            item = type(entry) == "table" and entry.item or nil
+            ench = type(entry) == "table" and entry.ench or nil
+        end
+        if type(item) == "string" and item ~= "" and HasVanishingCurse(ench) then
+            rec[field][index] = nil
+            if field == "worn" then
+                if type(rec.wornDur) == "table" then rec.wornDur[index] = nil end
+                if type(rec.wornEnch) == "table" then rec.wornEnch[index] = nil end
+            end
+            removed = removed + 1
+        end
+    end)
+    if ok and removed > 0 then
+        N.Aggregate(rec)
+        N.BumpInventory(rec)
+    end
+    return removed
+end
 function N.DropDeath(rec, frame)  -- 在共同死亡入口清空背包 合成格 护甲和鼠标缓存并生成一次掉落（起床战争例外：护甲栏保留）
     if type(rec) ~= "table" then return end
     local f = math.floor(tonumber(frame) or 0) -- 死亡事件的共同时间
@@ -34,7 +76,10 @@ function N.DropDeath(rec, frame)  -- 在共同死亡入口清空背包 合成格
     end
     rec.deathDropFrame = f
     rec.actionGeneration = (tonumber(rec.actionGeneration) or 0) + 1
-    if mode == "none" then return end
+    if mode == "none" then
+        ClearVanishingCurse(rec)
+        return
+    end
     local px, py = tonumber(rec.x), tonumber(rec.y) -- 只从共同姿态选择死亡点
     if tonumber(rec.deathPointFrame) == f then
         px, py = tonumber(rec.deathX) or px, tonumber(rec.deathY) or py
@@ -52,12 +97,16 @@ function N.DropDeath(rec, frame)  -- 在共同死亡入口清空背包 合成格
 -- 掉落保留耐久：整格掉出（count == 槽位数）时带上这一格的耐久
 -- （护具走 rec.wornDur 并行表，其余槽位读 entry.dur；部分掉出的堆叠不带）
         local dropDur = nil  -- 掉落物携带的耐久（nil = 满耐久）
+-- 掉落保留附魔：和耐久同一口径（整格掉出才带；护具走 rec.wornEnch 并行表）
+        local dropEnch = nil  -- 掉落物携带的附魔（nil = 无词条）
         if count > 0 then
             if field == "worn" then
                 dropDur = (type(rec.wornDur) == "table") and tonumber(rec.wornDur[index]) or nil
+                dropEnch = (type(rec.wornEnch) == "table") and rec.wornEnch[index] or nil
             else
                 local entry = rec[field] and rec[field][index]
                 dropDur = (type(entry) == "table") and tonumber(entry.dur) or nil
+                dropEnch = (type(entry) == "table") and entry.ench or nil
             end
         end
         slotCount = slotCount + 1
@@ -65,6 +114,7 @@ function N.DropDeath(rec, frame)  -- 在共同死亡入口清空背包 合成格
         local stored = false -- 掉落已进入共同账本
         if mode == "clear" then dropCount = 0 end
         local keepCount = 0  -- 留在背包里的数量（只有半掉档才有）
+        local vanishing = (count > 0) and HasVanishingCurse(dropEnch) or false
         if count > 0 and mode == "half" then
 -- 半掉：每格先掉一半（向下取整）；奇数多出来的那一个用引擎**确定性**随机
 -- GetRandomInteger 掷硬币决定掉不掉 —— 本函数跑在共同死亡入口，
@@ -79,6 +129,11 @@ function N.DropDeath(rec, frame)  -- 在共同死亡入口清空背包 合成格
                 end
             end
             keepCount = count - dropCount
+        end
+-- 消失诅咒：无论 all / half / clear，带诅咒的整格直接消失（不复制、不掉落）。
+        if vanishing then
+            dropCount = 0
+            keepCount = 0
         end
         if dropCount > 0 then
             local key = "death:" .. tostring(rec.id) .. ":" .. tostring(f) .. ":" .. tostring(slotCount) -- 共同死亡与槽位身份
@@ -122,7 +177,9 @@ function N.DropDeath(rec, frame)  -- 在共同死亡入口清空背包 合成格
                 local dropX = x
                 local dropY = y + up * 24
                 local ok, spawnedOk = pcall(MCFItems.Spawn, item, dropCount, dropX, dropY, key,
-                    dropVx, dropVy, delay, drag, tonumber(rec.worldIndex) or 0, (dropCount >= count) and dropDur or nil) -- 不回播共同结算
+                    dropVx, dropVy, delay, drag, tonumber(rec.worldIndex) or 0,
+                    (dropCount >= count) and dropDur or nil,
+                    (dropCount >= count) and dropEnch or nil) -- 不回播共同结算
                 if ok and spawnedOk == true then spawned = spawned + 1; stored = true
                 else failed = failed + 1 end
             else
@@ -133,9 +190,20 @@ function N.DropDeath(rec, frame)  -- 在共同死亡入口清空背包 合成格
         if rec[field] then
             if keepCount <= 0 then
                 rec[field][index] = nil
-                if field == "worn" and rec.wornDur then rec.wornDur[index] = nil end
+-- 护具的耐久 / 附魔是并行表：整件掉出去后必须一起清，
+-- 否则下一件同款护甲穿上来会"继承"死掉那件的词条（凭空多一份附魔）
+                if field == "worn" then
+                    if rec.wornDur then rec.wornDur[index] = nil end
+                    if type(rec.wornEnch) == "table" then rec.wornEnch[index] = nil end
+                end
             elseif keepCount ~= count then
-                rec[field][index] = { item = item, count = keepCount, dur = dropDur }
+-- 半掉档剩在原格：耐久 / 附魔跟着留下的那一份（堆叠类本来就没有词条）
+                rec[field][index] = { item = item, count = keepCount, dur = dropDur,
+                    ench = (field ~= "worn") and dropEnch or nil }
+                if field == "worn" then
+                    rec.wornEnch = rec.wornEnch or {}
+                    rec.wornEnch[index] = dropEnch
+                end
             end
         end
     end)
@@ -158,7 +226,8 @@ function N.Load()  -- 每次进入及重连都从 data 重建本地副本 保留
     N.SharedCall(P.Ensure)
     data.mcfInventoryTransactions = nil
     data.mcfPlayerStateSync = nil
-    N.txRx = {}
+    data.mcfInvFragments = data.mcfInvFragments or {}
+    N.txRx = data.mcfInvFragments
     N.localData = nil
     N.bootReason = N.bootReason or "first-frame"
     N.baselines = {}
@@ -247,12 +316,26 @@ function N.Install()
     for index = 1, #ignored do _G[ignored[index]] = function() return false end end  -- 拒绝旧格式写入
     MCFActors.BroadcastSlot = function() return true end  -- 背包改变由事务泵统一检测
     MCFActors.BroadcastArmor = function() return true end  -- 护甲改变由事务泵统一检测
-    MCFActors.BroadcastDrop = N.QueueDrop  -- (item, count, x, y, key, vx, vy, pickupDelay, dur)
+-- 公开口径与物品模块 / 死亡掉落 / 各面板一致：(…, pickupDelay, dur, ench)。
+-- N.QueueDrop 里 drag 是内部参数（默认 0.94），不能直接暴露在公开签名上，
+-- 否则调用方按公开口径传的第 10 参（附魔）会落进 drag 位被当成非法值丢掉。
+-- 第 11 参 slot（可选）：来源槽位，用于把丢弃事务收敛到单格。
+-- 丢弃不再走背包事务：旧值校验失败会整单回滚，物品就彻底消失了
+-- 每次丢弃直接生成并广播一次，本机先落地，其它端按 key 去重
+    MCFActors.BroadcastDrop = function(item, count, x, y, key, vx, vy, pickupDelay, dur, ench, slot)
+        if type(MCFItems) == "table" and type(MCFItems.SpawnBroadcast) == "function" then
+            return MCFItems.SpawnBroadcast(item, count, x, y, key, vx, vy, pickupDelay, 0.94, nil, dur, ench) == true
+        end
+        return N.QueueDrop(item, count, x, y, key, vx, vy, pickupDelay, dur, nil, ench, slot)
+    end
 -- mcf_items_drop_from_player 保留物品模块文档口径 (…, pickupDelay, drag, dim, dur)：
 -- 不能直接 = N.QueueDrop —— 11 参与 10 参错一位，dim 会落进 dur 位（下界掉落
 -- 会变成"耐久=1"的残品），真实耐久反而被丢掉。这里显式重排后再进事务。
-    mcf_items_drop_from_player = function(item, count, x, y, key, vx, vy, pickupDelay, drag, dim, dur)
-        return N.QueueDrop(item, count, x, y, key, vx, vy, pickupDelay, dur, drag)
+    mcf_items_drop_from_player = function(item, count, x, y, key, vx, vy, pickupDelay, drag, dim, dur, ench, slot)
+        if type(MCFItems) == "table" and type(MCFItems.SpawnBroadcast) == "function" then
+            return MCFItems.SpawnBroadcast(item, count, x, y, key, vx, vy, pickupDelay, drag, dim, dur, ench) == true
+        end
+        return N.QueueDrop(item, count, x, y, key, vx, vy, pickupDelay, dur, drag, ench, slot)
     end
     local oldStep = P.Vitals.Step  -- 原始生命物理帧推进函数
     P.Vitals.Step = function(frame) return N.SharedCall(oldStep, frame) end  -- 保证生命计时只读取共同状态
@@ -294,7 +377,6 @@ function N.Install()
         oldUpdate(frame)
         N.NormalizeWool(frame)  -- 每 25 帧：本机背包非队伍色羊毛 -> 队伍色（随 Pump 提交）
         N.Pump(frame)
-        N.InvResyncStep(frame)
     end
     local handlers = { "MCF_PlayerVitalsHit", "MCF_PlayerVitalsEat", "MCF_PlayerVitalsRevive", "MCF_PlayerAnnounce", "MCF_PlayerPark", "MCF_PlayerGone", "MCF_PlayerRetire" }  -- 需要共同玩家存储的同步事件
     for index = 1, #handlers do  -- 为每个既有同步事件建立独立闭包
@@ -332,7 +414,8 @@ function N.Install()
         local pid = tonumber(values[1])  -- 人物稳定编号
         local rec = N.Canonical(pid)  -- 共同人物记录
 -- 字段顺序必须和发送端 scripts/player/remote/02_remote.lua 的 R.SendPose 一致：
---   新格式 pid|dim|x|y|facing|anim|skin|held|alive|head（10 段）
+--   新格式 pid|dim|x|y|facing|anim|skin|held|alive|head|stage|heldGlint|armorMask（13 段）
+--   前 11 段的含义不变；末尾附魔开关只给远端表现层用，这里按位置取值不受影响
 --   旧格式 pid|x|y|facing|anim|skin|held|alive[|head]（8/9 段，没有 dim）
 -- 这里以前按旧格式从第 2 段取 x：dim(0) 被当成 x、真实 x 被当成 y，
 -- 共同记录坐标恒错位（日志 ax=0 ay=-3175.2 dist=45.49），
@@ -373,9 +456,10 @@ function mcf_player_local_id()  -- 向本地 UI 返回被操控人物的稳定�
     return actor and actor.playerId or nil
 end
 -- 已在共同帧内执行的生成不再回播。
-function mcf_items_spawn_shared(item, count, x, y, key, vx, vy, delay, drag, dim, dur)
+-- ench：附魔包串（可选）—— 容器 / 设备掉出的带词条物品靠它保留附魔。
+function mcf_items_spawn_shared(item, count, x, y, key, vx, vy, delay, drag, dim, dur, ench)
     local world = tonumber(dim) or 0 -- 跨脚本功能站默认位于主世界
-    return MCFItems.Spawn(item, count, x, y, key, vx, vy, delay, drag, world, dur)
+    return MCFItems.Spawn(item, count, x, y, key, vx, vy, delay, drag, world, dur, ench)
 end
 local oldShowInventory = P.UI.Show  -- 原有背包显示入口
 P.UI.Show = function(actor, show)  -- 打开背包时恢复共同手持堆叠 重连不会把它覆盖为空

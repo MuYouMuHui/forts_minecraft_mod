@@ -146,7 +146,7 @@ local RETRY_GAP = 30
 local function CanBuild()
     return (JEI.frames or 0) - (JEI.failFrame or -1e9) >= RETRY_GAP
 end
-local function FrameImpl()
+local function FrameImpl(timeDelta)
     JEI.frames = (JEI.frames or 0) + 1
 -- ★ 模式限定物品（床战兑换箱等）：注册发生在开局投票结算帧，晚于 JEI 的
 -- 一次性快照（Load 阶段取一次、整局不再取）—— data.mcfMode 变化时重取
@@ -170,6 +170,35 @@ local function FrameImpl()
         JEI.dimItemRevision = dimRev
         if JEI.loaded == true then
             JEI.LoadItems()
+            if JEI.visible == true and JEI.view == "items" then JEI.Refresh() end
+        end
+    end
+-- ★ 运行期注册的物品（附魔拓展的 79 本附魔书 / 三叉戟）：同样晚于一次性快照。
+--   物品系统每加一件新物品就把 itemRevision +1，这里比对到变化就重取。
+--   ★ 必须**延后到列表稳定后再记**：注册是一个逐帧推进的过程（02_register 每帧
+--   试一遍），每帧都会 +1。若当帧就记下版本号，下一帧又变，就会每帧重排一遍 JEI。
+--   这里只在版本号连续 stableFrames 帧不变时才真正重取。
+    local itemRev = 0
+    if type(mcf_items_revision) == "function" then
+        local okRev, value = MCF_Invoke(mcf_items_revision)
+        itemRev = (okRev and tonumber(value)) or 0
+    end
+    if itemRev ~= JEI.itemRevSeen then
+        JEI.itemRevSeen = itemRev
+        JEI.itemRevStable = 0
+    else
+        JEI.itemRevStable = (tonumber(JEI.itemRevStable) or 0) + 1
+    end
+    if JEI.itemRevStable == 24 and itemRev ~= (tonumber(JEI.itemRevApplied) or -1) then
+        JEI.itemRevApplied = itemRev
+        if JEI.loaded == true then
+            JEI.LoadItems()
+-- ★ 图标 / 名称 / 简介表也要一起重灌：JEI.Refresh 只按 JEI.items 画格子，
+--   实际贴图名来自 UI.itemSprites（SyncItemSprites 灌入）。只重取列表不重灌这两张表，
+--   新出现的附魔书在格子里就是空图 + 显示原始 id。
+            if type(__MCF_SCOPE.SyncItemSprites) == "function" then
+                MCF_Invoke(__MCF_SCOPE.SyncItemSprites)
+            end
             if JEI.visible == true and JEI.view == "items" then JEI.Refresh() end
         end
     end
@@ -204,6 +233,9 @@ local function FrameImpl()
         return
     end
     if not JEI.visible then return end
+    if type(JEI.RefreshGlint) == "function" then
+        JEI.RefreshGlint(timeDelta)
+    end
     local m = JEI.M()
     local sw = JEI.ScreenW()
     if sw ~= JEI.sw then
@@ -287,7 +319,7 @@ end
 function JEI.OnFrame(timeDelta)
     if type(JEI.settings) ~= "table" or JEI.settings.enabled == false then return false end
     MCF_Invoke(__MCF_SCOPE.RunScreen, function()
-        FrameImpl()
+        FrameImpl(timeDelta)
         return true
     end)
     return true

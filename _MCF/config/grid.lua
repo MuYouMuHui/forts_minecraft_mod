@@ -30,6 +30,15 @@ Grid.config.LogVerbose = false
 -- "file" = 全部只写 Log.txt，控制台一行都不输出
 -- where log lines go: "key" = whitelist to console, "all" = everything, "file" = file only
 Grid.config.LogScreenMode = "key"
+-- 日志缓存容量（条）：多人游戏下日志先进缓存表，满这个数或到周期帧数整批输出
+-- log cache capacity (lines) in multiplayer
+Grid.config.LogCacheSize = 50
+-- 日志缓存周期（物理帧）：25 帧 = 1 秒，200 帧 = 8 秒
+-- log cache flush interval in physics frames
+Grid.config.LogCacheFrames = 200
+-- 多人游戏日志缓存开关（false = 每条日志立即写出）
+-- enable buffered logging in multiplayer
+Grid.config.LogCacheMultiplayer = true
 -- 绘制总开关
 Grid.config.DrawEnabled = true
 -- 全图网格线（铺满整个可视区域）

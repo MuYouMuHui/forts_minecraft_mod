@@ -50,6 +50,7 @@ local stationParts = {
     "70_cursor.lua",
     "80_clickdrop.lua",
     "85_brew.lua",
+    "87_ench.lua",
     "90_frame.lua",
 }
 for i = 1, #stationParts do

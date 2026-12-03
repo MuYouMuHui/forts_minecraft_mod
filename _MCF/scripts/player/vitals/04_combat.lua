@@ -61,6 +61,10 @@ function __MCF_SCOPE.V.Attack(actor, frame, nowSec, forceSwing)
         end
     end
     local s = __MCF_SCOPE.V.settings
+-- 手持词条只读一次：横扫 / 突进 / 重锤三段都要用，必须放在最早的分支判断之前。
+    local heldEnch = __MCF_SCOPE.V.HeldEnch(actor)
+    local lungeLv = math.floor(tonumber(heldEnch.lunge) or 0)
+    if lungeLv < 0 then lungeLv = 0 elseif lungeLv > 3 then lungeLv = 3 end
     frame = math.floor(tonumber(frame) or 0)
     local tool, tier = __MCF_SCOPE.V.HeldTool(actor)
     local isAxe = (tool == "axe")
@@ -122,6 +126,13 @@ function __MCF_SCOPE.V.Attack(actor, frame, nowSec, forceSwing)
     end
     local smashOver = maceFall - 1.5  -- 超过 1.5 格重击门槛的下落距离（格）
     local maceSmash = (isMace and smashOver > 0)
+-- 重锤词条：密度 / 破甲 / 风爆。只在重锤重击时结算，普通平挥不读。
+    local densityLv = math.floor(tonumber(heldEnch.density) or 0)
+    if densityLv < 0 then densityLv = 0 elseif densityLv > 5 then densityLv = 5 end
+    local breachLv = math.floor(tonumber(heldEnch.breach) or 0)
+    if breachLv < 0 then breachLv = 0 elseif breachLv > 4 then breachLv = 4 end
+    local windBurstLv = math.floor(tonumber(heldEnch.wind_burst) or 0)
+    if windBurstLv < 0 then windBurstLv = 0 elseif windBurstLv > 3 then windBurstLv = 3 end
     local crit = false
     if s.critEnabled == true
         and charge >= (tonumber(s.critMinCharge) or 0.30)
@@ -136,6 +147,8 @@ function __MCF_SCOPE.V.Attack(actor, frame, nowSec, forceSwing)
             + 4 * math.min(smashOver, 3)
             + 2 * math.max(0, math.min(smashOver - 3, 5))
             + math.max(0, smashOver - 8)
+-- 密度：每级每格下落 +0.5 伤害，最多按 10 格计，避免高空无限放大。
+            + densityLv * 0.5 * math.min(maceFall, 10)
     end
 -- BUFF 的攻击乘子（力量 / 虚弱）：buffs.lua 可能比本文件晚载入，运行时现查
     if type(MCFActors) == "table" and type(MCFActors.Buffs) == "table"
@@ -145,6 +158,8 @@ function __MCF_SCOPE.V.Attack(actor, frame, nowSec, forceSwing)
     end
     if crit then damage = damage * (tonumber(s.critMultiplier) or 1.5) end
     damage = math.floor(damage + 0.5)
+-- 突进：每级固定 +1 伤害，与延长后的攻击距离同一条词条。
+    if lungeLv > 0 then damage = damage + lungeLv end
     if damage < 1 then damage = 1 end
 -- 挖方块时让出动画（播 mine），其余情况一律播 swing。
 -- forceSwing：点的是没有方块的格子，这一下确定是攻击，必须出刀。
@@ -156,8 +171,11 @@ function __MCF_SCOPE.V.Attack(actor, frame, nowSec, forceSwing)
 -- 由 combat_fx 在分支里按 kind 播放（见下面的 V.PlayCombatFx）。
     end
     local unit = tonumber(actor.unit) or 128
+-- 突进（lunge）延长攻击距离并加伤；横扫 / 重锤词条在后面读取。
+-- 只读本机操控者手里的共同词条，命中结算仍由 SendHit 广播给各端。
     local reachCells = __MCF_SCOPE.V.HeldReach(actor)
     if reachCells == nil then reachCells = s.attackReachCells end
+    if lungeLv > 0 then reachCells = reachCells + 0.5 * lungeLv end
     local reach = reachCells * unit
 -- 命中方向与粒子方向统一按鼠标：避免"移动时朝向被移动方向覆盖"导致打反
     local face, mx, my = __MCF_SCOPE.V.AimFace(actor)
@@ -300,15 +318,27 @@ function __MCF_SCOPE.V.Attack(actor, frame, nowSec, forceSwing)
 -- 击退棒这类"推人"武器不参与横扫：横扫分支硬编码 source = "sweep"，
 -- 会把慢速普通击退一起带出去，等于把推人武器降级成短距离木棍。
     local knockbackHeld = (__MCF_SCOPE.V.HeldKnockbackCells(actor) ~= nil)
-    if s.sweepEnabled == true and isSword == true
+-- 手持武器 / 工具的词条：击退 / 火焰附加在下面命中段生效（锋利在 V.HeldDamage）
+    local kbEnchLv = math.floor(tonumber(heldEnch.knockback) or 0)
+    if kbEnchLv < 0 then kbEnchLv = 0 elseif kbEnchLv > 2 then kbEnchLv = 2 end
+    local fireEnchLv = math.floor(tonumber(heldEnch.fire_aspect) or 0)
+    if fireEnchLv < 0 then fireEnchLv = 0 elseif fireEnchLv > 2 then fireEnchLv = 2 end
+-- 横扫之刃：等级由手持剑词条提供。没有词条时沿用旧配置开关；
+-- 有词条时即使配置关闭也强制启用，并且每级多扫 1 个额外目标。
+    local sweepLv = math.floor(tonumber(heldEnch.sweeping) or 0)
+    if sweepLv < 0 then sweepLv = 0 elseif sweepLv > 3 then sweepLv = 3 end
+    if (s.sweepEnabled == true or sweepLv > 0) and isSword == true
         and knockbackHeld ~= true
         and charge >= (tonumber(s.heavyChargeThreshold) or 0.90) then
         local sweepR = (tonumber(s.sweepRadiusCells) or 1.5) * unit
+        if sweepLv > 0 then sweepR = sweepR + 0.25 * sweepLv * unit end
         local sweepR2 = sweepR * sweepR
 -- 横扫的纵向容差（格）：与主目标高度差超出的目标不算被扫到，避免扫穿楼层
         local sweepHeight = (tonumber(s.sweepHeightCells) or 1.0) * unit
+        local maxTargets = (sweepLv > 0) and (1 + sweepLv) or 9999
         for i = 1, #cands do
             local c = cands[i]
+            if #hitList >= maxTargets then break end
             if c ~= best and c.front then
                 local ddx, ddy = c.x - best.x, c.y - best.y
                 if ddx * ddx + ddy * ddy <= sweepR2 and math.abs(ddy) <= sweepHeight then
@@ -316,21 +346,28 @@ function __MCF_SCOPE.V.Attack(actor, frame, nowSec, forceSwing)
                 end
             end
         end
+        local sweepChance = tonumber(s.sweepChance) or 1.0
+        if sweepLv > 0 then sweepChance = 1.0 end
         if #hitList > s.sweepMinPlayers
-            and __MCF_SCOPE.V.SweepRoll(frame, actor) < s.sweepChance then
+            and __MCF_SCOPE.V.SweepRoll(frame, actor) < sweepChance then
             swept = true
         end
     end
     if swept then
         local n = #hitList
         local per = math.floor(damage / n + 0.5)
-        local minPer = math.floor(damage * s.sweepMinScale + 0.5)
+        local sweepMinScale = tonumber(s.sweepMinScale) or 0.4
+        if sweepLv > 0 then sweepMinScale = sweepMinScale + 0.10 * sweepLv end
+        local minPer = math.floor(damage * sweepMinScale + 0.5)
         if per < minPer then per = minPer end
         if per < 1 then per = 1 end
+-- 横扫命中也吃击退附魔：原来固定 source = "sweep"，接收端只按普通玩家攻击
+-- 算倍率，剑上的击退词条在多目标横扫时完全不会生效。
+        local sweepSource = (kbEnchLv > 0) and ("melee_kb" .. tostring(kbEnchLv)) or "sweep"
         for i = 1, n do
             local c = hitList[i]
             local kbDir = ((c.x - ax) >= 0) and 1 or -1
-            __MCF_SCOPE.SendHit(c.pid, per, "sweep", frame, kbDir)
+            __MCF_SCOPE.SendHit(c.pid, per, sweepSource, frame, kbDir)
         end
 -- 横扫特效：空中暴击 + 横扫同刀时用组合 kind（爆闪 + 弧形一次广播、一声暴击音效）
 -- 重锤扫中多人时音效换成三段击中音（按主目标判定；横扫不算独立的攻击形态）
@@ -437,8 +474,39 @@ function __MCF_SCOPE.V.Attack(actor, frame, nowSec, forceSwing)
     end
     if damage > 0 then
 -- 击退棒这类"推人"武器：命中来源换成 knockback，接收端据此换用大力度击退
-        local hitSource = knockbackHeld and "knockback" or "melee"
+-- 击退附魔：来源带等级，接收端把玩家击退量再放大
+        local hitSource = "melee"
+        if maceSmash and breachLv > 0 then
+-- 破甲：来源写进 breach，接收端把护甲段整段跳过（EPF / 抗性仍结算）。
+            hitSource = "breach"
+        elseif knockbackHeld then
+            hitSource = "knockback"
+        elseif kbEnchLv > 0 then
+            hitSource = "melee_kb" .. tostring(kbEnchLv)
+        end
         __MCF_SCOPE.SendHit(pid, damage, hitSource, frame, kbDir)
+-- 火焰附加：2D 版没有跨端燃烧计时，按每级 1 点火焰伤害立即结算（免护甲）
+        if fireEnchLv > 0 then
+            __MCF_SCOPE.SendHit(pid, fireEnchLv, "fire", frame, kbDir)
+        end
+-- 风爆：重锤重击命中后，以主目标为中心把周围敌人向外推开。
+-- 复用爆炸风弹来源（explosion_wind），伤害 1 只用于触发既有击退块。
+        if maceSmash and windBurstLv > 0 then
+            local windR = (2.0 + 0.5 * windBurstLv) * unit
+            local windR2 = windR * windR
+            for i = 1, #cands do
+                local c = cands[i]
+                if c ~= best and c.pid ~= pid then
+                    local dx, dy = c.x - best.x, c.y - best.y
+                    local d2 = dx * dx + dy * dy
+                    if d2 > 1e-6 and d2 <= windR2 then
+                        local len = math.sqrt(d2)
+                        local kbText = string.format("%.3f:%.3f", dx / len, dy / len)
+                        __MCF_SCOPE.SendHit(c.pid, 1, "explosion_wind", frame, kbText)
+                    end
+                end
+            end
+        end
     end
 -- 重击命中成功：免本次摔落伤害（重置摔落基准；与珍珠传送同机制）。
 -- 未命中不打折——摔伤照算（原版口径：成功命中才重置）。
@@ -616,6 +684,26 @@ function __MCF_SCOPE.V.HeldDamageRaw(actor)
     end
     return s.fistDamage
 end
+-- 当前手持格的附魔表；拿不到时返回空表
+function __MCF_SCOPE.V.HeldEnch(actor)
+    if type(actor) ~= "table" then return {} end
+    local slot = nil
+    if type(MCFActors) == "table" and type(MCFActors.SelectedBagSlot) == "function" then
+        local ok, got = MCF_Invoke(MCFActors.SelectedBagSlot, actor)
+        if ok then slot = got end
+    end
+    if slot == nil then return {} end
+    local rec = MCFNet.Canonical(actor.playerId or actor.id)
+    local entry = rec and rec.slots and rec.slots[slot]
+    if type(entry) ~= "table" then return {} end
+    local ench = entry.ench
+    if type(ench) == "string" and type(MCF_ENCH) == "table"
+        and type(MCF_ENCH.Unpack) == "function" then
+        ench = MCF_ENCH.Unpack(ench)
+    end
+    if type(ench) ~= "table" then return {} end
+    return ench
+end
 -- 对外入口：先算基础伤害，再让注册器上的"手持物品效果"改它。
 -- 外部模组这么写就能做出一把吸血/增伤的武器：
 -- mcf_effect_bind("mymod:flame_sword", "item.attack", function(ctx)
@@ -624,6 +712,9 @@ end
 -- 只有当前手持的那件物品的效果会被触发（EmitItem 内部按 owner 过滤）。
 function __MCF_SCOPE.V.HeldDamage(actor)
     local damage = __MCF_SCOPE.V.HeldDamageRaw(actor)
+    -- 锋利：每级 +0.5，取整后 I=+1 / III=+2 / V=+3
+    local sharp = math.floor(tonumber(__MCF_SCOPE.V.HeldEnch(actor).sharpness) or 0)
+    if sharp > 0 then damage = damage + math.floor(0.5 * sharp + 0.5) end
     if type(MCFRegistry) ~= "table" or type(MCFRegistry.EmitItem) ~= "function" then
         return damage
     end

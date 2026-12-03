@@ -310,6 +310,7 @@ Blocks.Mining.actorY = nil
 Blocks.Mining.heldBlock = ""
 Blocks.Mining.heldTool = nil
 Blocks.Mining.heldTier = 0
+Blocks.Mining.heldEnch = nil
 -- 当前目标能不能掉落（HUD / 提示用）
 Blocks.Mining.lastHarvestOk = true
 function Blocks.Mining.SetActorPos(x, y)

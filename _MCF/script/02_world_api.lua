@@ -105,6 +105,32 @@ function mcf_api_GetRespawnSeconds()
     if got == nil then return { ok = false, seconds = 0 } end
     return { ok = true, seconds = tonumber(got) or 0 }
 end
+-- 单个物品的最大堆叠数（权威来源，_MCF_items 定义的唯一出口）。
+-- 给 _MCF_world 这类"另一个脚本、读不到本模组 data"的模组查询用：
+-- 箱子灌内容时必须按它收敛数量，否则 maxStack=1 的瓶子会堆到 2~3 个。
+-- 查不到定义时按物品系统口径退回 DefaultMaxStack（64）。
+-- ★ 先判定义存在再问：mcf_items_max_stack 对未知物品会**自动登记**一条定义，
+--   查询不该有副作用（同问题见 scripts/bedwars/shop_catalog.lua 的注释）。
+function mcf_api_MaxStackOf(item)
+    if type(item) ~= "string" or item == "" then return { ok = false, maxStack = 0 } end
+    local known = false
+    if type(MCFItems) == "table" and type(MCFItems.items) == "table" then
+        known = MCFItems.items[item] ~= nil
+    end
+    local maxStack = 0
+    if known and type(mcf_items_max_stack) == "function" then
+        local ok, got = MCF_Invoke(mcf_items_max_stack, item)
+        if ok and tonumber(got) ~= nil then maxStack = math.floor(tonumber(got)) end
+    end
+    if maxStack < 1 then
+        local fallback = 64
+        if type(MCFItems) == "table" and type(MCFItems.Config) == "table" then
+            fallback = tonumber(MCFItems.Config.DefaultMaxStack) or fallback
+        end
+        maxStack = math.max(1, math.floor(fallback))
+    end
+    return { ok = true, maxStack = maxStack }
+end
 -- 当前玩法模式（"survival" / "hunger" / "bedwars"）
 -- 给 _MCF_world 这类"另一个脚本、读不到本模组 data"的模组查询用：
 -- 比如群系要在起床战争里关掉树木自然生成。
@@ -177,15 +203,11 @@ function Load(gameStart, entryFrame)
     MCF.sprintHintShown = false
     MCF.lastFrame = nil
     if McfScriptDisabled() then return end
--- 共享随机池：开局阶段一次性从引擎随机流抽满存进 data——之后游戏进行中的
--- 共享随机一律按 data 游标取池，不再触碰共享流。
--- ★ 开局判据按同步规则：Update frame==1 为开局、>1 为游戏已开始（重进沿用主机
--- 帧号）。entryFrame<=1 才允许抽池建池；重进端 data 已恢复池直接跳过；
--- 若因旧存档缺失也绝不补抽（Ensure 内部降级），否则重进必分叉。
-    if type(MCFRandPool) == "table" and type(MCFRandPool.Ensure) == "function" then
-        MCF_Invoke(MCFRandPool.Ensure, "mcf rand pool init",
-            (tonumber(entryFrame) or 0) <= 1)
-    end
+-- 共享随机池：**挪到第一次物理 Update 初始化**（见下面的 Update 分支）。
+-- ★ 为什么不能在 Load 里做：data 这时还没被引擎赋值，池子写进去不算数；
+--   而"允不允许抽池"又只能看 data 里的本局标记 —— 两件事都只能在 Update 里成立。
+--   Load 只登记待办，一个字都不碰 data。
+    MCF.randPoolPending = true
     Grid.Api.OnLoad(gameStart, entryFrame)
 -- 音效系统：每局清空脚步节拍 / 冷却，并（重新）注册到 _MCF_actors 的事件广播
     if Grid.Sound ~= nil then
@@ -207,6 +229,10 @@ function Update(frame)
     MCF_TargetRewarm(frame)
     if McfScriptDisabled() then return end
     if type(frame) == "number" then MCF.lastFrame = frame end
+-- 日志缓存：登记当前物理帧，多人游戏下按周期整批输出
+    if type(MCFLog) == "table" and type(MCFLog.Tick) == "function" then
+        MCF_Invoke(MCFLog.Tick, frame)
+    end
 -- 每局第 1 帧：把 JEI 作弊开关重置回配置默认（需求：不是默认开启——上一局
 -- 开过，这一局进来也是关的）。JEI 未启用 / 还没装载时拿不到，静默跳过：
 -- cheatOn 未初始化本来就等于"关"。
@@ -236,6 +262,22 @@ function Update(frame)
             end
             MCF_Invoke(Log, "[MCF] build actors-integrated-20261028d callpath self=" .. tostring(__MCF_SCOPE.SID.Folder)
                 .. " " .. table.concat(links, " "))
+        end
+    end
+-- 共享随机池：本局初始化（**必须在任何生成步骤之前**，所以放在 OnUpdate 之前）。
+-- ★ 只允许"本局是新确立的新局"时抽池：重进 / 中途加入 / 无标记旧档一律不抽，
+--   池子从 data 恢复；旧存档没有池就按 Ensure 的降级口径跑，绝不补抽共享流
+--   （补抽会让各端随机流位置错开，之后所有共享随机值全部对不上）。
+    if MCF.randPoolPending == true and type(data) == "table"
+        and type(frame) == "number" and type(MCFRandPool) == "table"
+        and type(MCFRandPool.Ensure) == "function" then
+        MCF.randPoolPending = false
+        MCF_Invoke(Grid.Api.EnsureBattle, frame)
+        local poolFresh = (Grid.Api.IsNewBattle() == true)
+        MCF_Invoke(MCFRandPool.Ensure, "mcf rand pool init", poolFresh)
+        if type(Log) == "function" then
+            MCF_Invoke(Log, "[MCF] rand pool init fresh=" .. tostring(poolFresh)
+                .. " frame=" .. tostring(frame))
         end
     end
     Grid.Api.OnUpdate(frame)
@@ -287,13 +329,6 @@ end
 function OnDraw(timeDelta)
     if McfScriptDisabled() then return end
     Grid.Api.OnDraw(timeDelta)
--- 掉落物控件补建：物品模块（V0.1.5 逻辑）在物理帧建控件，引擎有时只让
--- 一部分 AddSpriteControl 生效。这里在显示帧再叫它补一次；
--- 已经建出来的那颗在 Items.views 里有名字，补建逻辑不会重复创建。
-    if type(MCF_CallScript) == "function" then
-        MCF_Invoke(MCF_CallScript, MCF_Target("_mcf_actors"), -1,
-            "mcf_items_on_draw", {}, nil)
-    end
 -- 起床战争：生物（村民 / 守卫）的分段角色全部是本机表现，只读共同 data.mcfMobs。
     if type(MCFMob) == "table" and type(MCFMob.Draw) == "function" then
         local now = 0
@@ -323,6 +358,9 @@ function OnDraw(timeDelta)
 end
 -- 重开战局
 function OnRestart()
+    if type(MCFLog) == "table" and type(MCFLog.CacheFlush) == "function" then
+        MCF_Invoke(MCFLog.CacheFlush)
+    end
     if McfScriptDisabled() then return end
     MCF.titleShown = false
     MCF.titleTryFrame = nil
@@ -348,6 +386,9 @@ function OnSeekStart()
 end
 -- 回放定位：结束
 function OnSeek()
+    if type(MCFLog) == "table" and type(MCFLog.CacheFlush) == "function" then
+        MCF_Invoke(MCFLog.CacheFlush)
+    end
     if McfScriptDisabled() then return end
     Grid.Api.OnSeek()
 -- 回放定位后帧号可能跳变：清掉人物节拍，避免定位后补一声脚步
@@ -357,6 +398,9 @@ function OnSeek()
 end
 -- 离开战局回菜单：先把当前世界存成 data 快照（重进不丢方块改动），再清本地表
 function Cleanup()
+    if type(MCFLog) == "table" and type(MCFLog.CacheFlush) == "function" then
+        MCF_Invoke(MCFLog.CacheFlush)
+    end
     if McfScriptDisabled() then return end
 -- 物理帧号作废：OnUpdate 侧的加载界面驱动靠它判断"在对局内"
     MCF.lastFrame = nil
@@ -390,16 +434,15 @@ end
 -- 控件被点击（加载界面的隐藏按钮 / 投票卡片 / 翻页按钮都走这里）
 function OnControlActivated(name, code, doubleClick)
     if McfScriptDisabled() then return false end
+    if MCFVillagers and MCFVillagers.ActivatePanelClose and MCFVillagers.ActivatePanelClose(name) then
+        return true
+    end
 -- 起床战争村民商店：购买 / 关闭按钮先认领（按钮只发跨端事件）
     if type(Grid.BedWarsShop) == "table"
         and type(Grid.BedWarsShop.OnControlActivated) == "function" then
         local okShop, claimedShop = MCF_Invoke(Grid.BedWarsShop.OnControlActivated, name)
         if okShop and claimedShop == true then return true end
     end
--- 快捷键面板的按钮 / 关闭：先认领，认领不到再交给加载界面。
--- 注意：MCF_Invoke 返回 (ok, 结果)，这里必须取第二个返回值判断"是否认领"；
--- 之前写成 MCF_Invoke(...) == true 实际比较的是 ok，恒为 true，
--- 结果把加载界面的所有控件（含投票按钮）全部吞掉，表现为"点了没反应"。
     if Grid.Hotkeys ~= nil and type(Grid.Hotkeys.OnControlActivated) == "function" then
         local okHotkey, claimed = MCF_Invoke(Grid.Hotkeys.OnControlActivated, name, code, doubleClick)
         if okHotkey and claimed == true then return true end
@@ -497,6 +540,26 @@ function mcf_sound_bow_debug(args)
         tostring(args.kind or "fire"), args.stage, args.pid)
     if not ok then return nil end
     return info
+end
+-- 本局身份（给 _MCF_world 的群系 / 地形等子模组用，CallFramework("mcf_battle_state")）。
+-- 返回 { fresh = true/false, settled = true, serial = n }：
+--   fresh = 本局是"刚确立的全新一局"（可以铺自然结构 / 重跑生成）
+--   settled = 框架已经给出结论（false / nil 时子模组应当下一帧再来问，别猜）
+-- ★ 子模组各自有独立 data，读不到框架的 data.mcfBattle，只能走这条查询；
+--   也绝不能让子模组自己按帧号判断 —— 那是本机发散值。
+function mcf_battle_state()
+    if type(Grid.Api) ~= "table" then return { settled = false } end
+    local mark = Grid.Api.BattleMark()
+    if type(mark) ~= "table" and Grid.Api.battleReady ~= true then
+-- 框架自己还没跑到第一次物理 Update：不给结论，让子模组下一帧再问
+        return { settled = false }
+    end
+    return {
+        settled = true,
+        fresh = Grid.Api.IsNewBattle() == true,
+        startedFrame = mark ~= nil and tonumber(mark.startedFrame) or nil,
+        serial = Grid.Api.WorldSerial(),
+    }
 end
 -- 方块模块入口（_mcf_blocks 通过 MCF_CallScript 拉数据）
 -- 布局：{ columns, rows, cellSize, originX, originY, blocks, dim, batches, batchColumns }
@@ -742,6 +805,15 @@ function mcf_api_TooltipRows(args)
     local dur = tonumber(args.dur)
     if dur ~= nil and dur > 0 then entry.dur = math.floor(dur) end
     if type(args.label) == "string" and args.label ~= "" then entry.label = args.label end
+-- 附魔行：容器面板（附魔台 / 铁砧 / 箱子）把实例词条透传进来，
+-- 由 TooltipLines 按全家族共用的等级配色生成"锋利 III"这样的行。
+-- 接受包串或数字等级表；其它形态一律忽略（不猜、不崩）。
+    local ench = args.ench
+    if type(ench) == "string" and ench ~= "" and type(MCF_ENCH) == "table"
+        and type(MCF_ENCH.Unpack) == "function" then
+        ench = MCF_ENCH.Unpack(ench)
+    end
+    if type(ench) == "table" and next(ench) ~= nil then entry.ench = ench end
 -- 商店专用：等级不足那一行也按同一套语言表生成，借助 TooltipLines 的扩展点
 -- 紧跟"经验购买"行，避免容器面板那边再拼一段和背包不一致的文案。
     local opts = {}

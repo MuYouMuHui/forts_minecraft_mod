@@ -32,7 +32,20 @@ end
 function __MCF_SCOPE.ActorMT:PlaceAttachments(nowSec, facing, sup, unit, ox, oy)
     local pose = self.pose
     local parts = self.skin.parts
-    for slot, spec in pairs(self.attachments) do
+-- 叠层排到最后再摆：部件重建后引擎按创建先后决定同层深度，
+-- 叠层晚于护具创建才能稳定压在护具上面
+    local order, glintOrder = {}, {}
+    for slot in pairs(self.attachments) do
+        if string.sub(slot, 1, 6) == "glint_" then
+            glintOrder[#glintOrder + 1] = slot
+        else
+            order[#order + 1] = slot
+        end
+    end
+    for i = 1, #glintOrder do order[#order + 1] = glintOrder[i] end
+    for oi = 1, #order do
+        local slot = order[oi]
+        local spec = self.attachments[slot]
         local bone = spec.bone
         local ps = pose[bone]
         local def = parts[bone]
@@ -61,7 +74,8 @@ function __MCF_SCOPE.ActorMT:PlaceAttachments(nowSec, facing, sup, unit, ox, oy)
 -- isBowCard 由 02_pose 的 RefreshAttachments 打在 spec 上；这里**只读**它，
 -- 真正重建仍然靠 SetHold -> RefreshAttachments，不会每帧建特效。
             local effMain, effMirror = spec.effect, spec.mirrorEffect
-            if spec.isBowCard == true and type(MCFActors) == "table"
+            if spec.isBowCard == true and spec.isGlint ~= true
+                and type(MCFActors) == "table"
                 and type(MCFActors.Settings) == "table"
                 and type(MCFActors.Settings.Components) == "table"
                 and MCFActors.Settings.Components.BowCardFollowStage ~= false then
@@ -101,7 +115,7 @@ function __MCF_SCOPE.ActorMT:PlaceAttachments(nowSec, facing, sup, unit, ox, oy)
 -- 贴图主轴在贴图坐标里是 45°（枪尖朝右上），世界仰角 = 45 + 部件角 + 附件角，
 -- 所以要把仰角定成 pitch，附件角 = pitch − 45 − 手臂当前角。
 -- 朝左时贴图换 _flip 且方向 x 取反，仰角不变，左右严格对称。
-            if slot == "tool" and spec.isSpearCard == true then
+            if (slot == "tool" or slot == "glint_tool") and spec.isSpearCard == true then
                 local name = self.animName
                 local pitchKey = nil
                 if name == "spear_thrust" then
@@ -157,7 +171,9 @@ function __MCF_SCOPE.ActorMT:PlaceAttachments(nowSec, facing, sup, unit, ox, oy)
 -- 镜像变换 M(x,y) = (−x, y) → 期望镜像图朝向 (sinθ, cosθ)。
 -- 代码给的是 wux = −sinθ、wuy = cosθ，正好等于 M(原图 dir)。✓
             local mirrorDir = true
-            if (slot == "tool" or slot == "offhand") and type(effMirror) ~= "string" then
+            if (slot == "tool" or slot == "offhand"
+                or slot == "glint_tool" or slot == "glint_offhand")
+                and type(effMirror) ~= "string" then
                 mirrorDir = false
             end
             local mirrorAngle = tonumber(spec.angleMirror)
@@ -173,7 +189,7 @@ function __MCF_SCOPE.ActorMT:PlaceAttachments(nowSec, facing, sup, unit, ox, oy)
 -- 公式：弓身轴角 = 贴图x轴角 − tilt（tilt = 弓身在贴图里相对 x 轴的角度）
 -- 要弓身轴垂直于弹道，就得让贴图 x 轴再多转 45°，即 baseAngle 里减去 tilt。
 -- ⇒ HoldAngleBowTilt = −45 时，实际等效于 HoldAngleBowPerp = 135。
-            if slot == "tool" and spec.isBowCard == true
+            if (slot == "tool" or slot == "glint_tool") and spec.isBowCard == true
                 and (self.drawActive == true or self.raisedPose == true)
                 and type(self.bowAimLocalDeg) == "number" then
                 local bowMode = "align"
@@ -204,7 +220,7 @@ function __MCF_SCOPE.ActorMT:PlaceAttachments(nowSec, facing, sup, unit, ox, oy)
 -- ⇒ 盾面正立、正对前方；贴图 x 轴变成世界水平，盾的左右边也不歪。
 -- HoldAngleShieldBias 是留给手感的微调角（正 = 逆时针偏一点），默认 0 = 完全竖直。
 -- 朝左时照旧走 mirrorDir（_flip 贴图 + 方向 x 取反），因此左右严格对称。
-            if slot == "tool" and spec.isShieldCard == true then
+            if (slot == "tool" or slot == "glint_tool") and spec.isShieldCard == true then
                 local shieldMode = "world"
                 if type(__MCF_SCOPE.ComponentString) == "function" then
                     local m = __MCF_SCOPE.ComponentString("HoldAngleShieldMode", "world")
@@ -242,6 +258,17 @@ function __MCF_SCOPE.ActorMT:PlaceAttachments(nowSec, facing, sup, unit, ox, oy)
             if type(effect) == "string" and effect ~= "" then
                 local slotKey = "att:" .. slot
                 local forceRespawn = (self.bornNow ~= nil and self.bornNow[bone] == true)
+-- 叠层只在所挂部件换过特效（id 变了）时重建一次：
+-- 用 id 而不是 born，续命会刷新 born，但不会换 id；
+-- 部件重建后不重建叠层，又会被引擎按创建先后压到护具下面。
+                local isGlint = (string.sub(slot, 1, 6) == "glint_")
+                local partId = nil
+                local partEntry = self.slots[bone]
+                if partEntry ~= nil then partId = partEntry.id end
+                if isGlint then
+                    self.glintPart = self.glintPart or {}
+                    forceRespawn = (partId ~= nil and self.glintPart[slot] ~= partId)
+                end
 -- 手持件的世界锚点（贴图中心，含镜像/朝向修正后的最终位置）：
 -- 外部表现层直接读它对准手持物（scripts/fishing_rod.lua 的鱼线起点），
 -- 不用在层外再猜一遍手臂几何。
@@ -266,6 +293,7 @@ function __MCF_SCOPE.ActorMT:PlaceAttachments(nowSec, facing, sup, unit, ox, oy)
                 end
                 local ok = self:PlacePart(slotKey, nil, effect,
                     wx, wy, wux, wuy, nowSec, forceRespawn, attZ)
+                if ok and isGlint then self.glintPart[slot] = partId end
                 if not ok and effect ~= effMain then
                     self.mirrorMissing[effect] = true
 -- mirrorDir = false：退回原图时方向也不能取反（见 AttachmentDir 的说明）
@@ -475,6 +503,7 @@ function __MCF_SCOPE.ActorMT:SetSkin(skinId)
     end
     self.mirrorMissing = {}
     self.mirrorWarned = false
+    self.glintPart = {}
     self.poseValid = false
     self.headWorld = nil
     self.headSnap = true

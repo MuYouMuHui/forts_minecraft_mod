@@ -228,6 +228,9 @@ function JEI.Destroy()
             maxLines = 8,
         })
         for i = 1, m.pageSize do
+            if type(__MCF_SCOPE.DeleteOne) == "function" then
+                __MCF_SCOPE.DeleteOne(JEI.ITEM .. i, "__glint")
+            end
             Del(JEI.ITEM .. i)
             Del(JEI.SLOT .. i)
         end
@@ -253,6 +256,9 @@ function JEI.Destroy()
     JEI.built = false
     JEI.hover = nil
     JEI.tipFor = nil
+    JEI.lastGlints = {}
+    JEI.glintClock = 0
+    JEI.glintCounter = 0
 end
 -- 视图 -----------------------------------------------------------------------
 function JEI.ShowView(view)
@@ -378,6 +384,23 @@ function JEI.Refresh()
         end
         return true
     end)
+end
+-- 图鉴格子的附魔遮罩：只画当前物品页，时钟独立推进
+function JEI.RefreshGlint(timeDelta)
+    if not JEI.built or JEI.visible ~= true or JEI.view ~= "items" then return end
+    if type(__MCF_SCOPE.EnchGlintPaint) ~= "function" then return end
+    JEI.glintClock = __MCF_SCOPE.EnchGlintNow(timeDelta)
+    local counter = JEI.glintClock * 60
+    JEI.glintCounter = counter
+    local m = JEI.M()
+    local list = JEI.items or {}
+    local top = JEI.ClampTop()
+    local cache = JEI.lastGlints or {}
+    JEI.lastGlints = cache
+    for i = 1, m.pageSize do
+        __MCF_SCOPE.EnchGlintPaint(JEI.ITEM .. i, "__glint", list[top - 1 + i],
+            m.icon, cache, counter)
+    end
 end
 function JEI.RefreshRecipes()
     if not JEI.built then return end

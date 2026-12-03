@@ -29,6 +29,20 @@ local function RegisterSprite(name, file)
     end
     return ok
 end
+-- DUI 图标按钮使用引擎自带的交互状态。
+local function panelFace(state)
+    return { Frames = { { texture = path .. "/ui/panel_close_" .. state .. ".png" } } }
+end
+table.insert(Sprites, { Name = "MCF_PANEL_CLOSE", States = {
+    Normal = panelFace("normal"), Rollover = panelFace("rollover"),
+    Pressed = panelFace("pressed"), Disabled = panelFace("normal") } })
+-- 经验球七帧循环，播放由引擎精灵状态驱动。
+local orbFrames = { duration = 0.10, blendColour = false, blendCoordinates = false, mipmap = false }
+for i = 1, 7 do
+    orbFrames[i] = { texture = path .. string.format("/ui/item/experience_orb_%02d.png", i) }
+end
+table.insert(Sprites, { Name = "MCF_XP_ORB", States = {
+    Default = { Frames = orbFrames, NextState = "Default" } } })
 -- 网格线用的纯白底图
 RegisterSprite("MCF_GRID_TEX", "/ui/tex.png")
 -- 方块系统的基础方块
@@ -178,6 +192,10 @@ local ITEM_SPRITES = {
     "bone", "rotten_flesh", "potato",
 -- 哭泣的黑曜石（下界 / 末地拓展注册方块，核心统一登记物品图标）
     "crying_obsidian",
+-- 经验球（矿物掉落实体，物品配置里 sprite 写的就是这个名字）
+    "experience_orb",
+-- 普通书（附魔书另由 _MCF_enchant 按词条登记 MCF_ICON_BOOK_<词条>）
+    "book",
 }
 for i = 1, #ITEM_SPRITES do
     local itemName = ITEM_SPRITES[i]

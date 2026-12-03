@@ -88,10 +88,59 @@ function ST.OnMouse(key, down)
         return true
     end
     if not ST.visible or not Exists() then return false end
-    if ST.kind ~= "furnace" and ST.kind ~= "chest" and ST.kind ~= "shop" then return false end
+    if ST.kind ~= "furnace" and ST.kind ~= "chest" and ST.kind ~= "shop"
+        and ST.kind ~= "ench" then
+        return false
+    end
     local mx, my = MousePos()
     if mx == nil then return true end
     local right = (key == "mouse right")
+    -- 附魔台 / 铁砧：容器格交给 87_ench 的格子适配，背包格沿用下面那条通用逻辑。
+    -- 光标交换 / Shift 转移 / 右键平分 / 双击并组全部是同一份实现，本分支只做分派。
+    if ST.kind == "ench" then
+        if ST.shopPressKey ~= key then
+            ST.shopPressKey = key
+            local shift = (type(ST.shiftHeld) == "function") and ST.shiftHeld() or false
+            local enchKey = ST.EnchSlotAt(mx, my)
+            if enchKey ~= nil then
+                if key == "mouse left" then ST.leftHeld = true end
+                if shift then
+                    ST.EnchShiftClick(enchKey, right)
+                else
+                    ST.EnchClick(enchKey, right)
+                end
+                -- Shift 拖动批量取回：方向锁定为"容器 -> 背包"
+                if key == "mouse left" and shift and ST.cursor == nil then
+                    ST.shiftDrag = { visited = { ["e" .. enchKey] = true }, mx = mx, my = my }
+                    ST.downRegion = "take"
+                end
+                return true
+            end
+            local invSlot = ST.InvSlotAt(mx, my)
+            if invSlot ~= nil then
+                if key == "mouse left" then ST.leftHeld = true end
+                if shift and ST.cursor == nil then
+-- 需求 2026-12-01：附魔台 / 铁砧面板里 Shift+点击背包格必须"塞进台面格"。
+-- 原来调的 BagQuickMove 是商店/箱子那套"主栏 <-> 快捷栏"，在台面面板里等于空操作。
+                    if type(ST.EnchStoreFromBag) == "function" then
+                        ST.EnchStoreFromBag(invSlot, right)
+                    else
+                        ST.BagQuickMove(invSlot, right)
+                    end
+                    -- Shift 拖动批量放入：方向锁定为"背包 -> 容器格"
+                    if key == "mouse left" then
+                        ST.shiftDrag = { visited = { [invSlot] = true }, mx = mx, my = my }
+                        ST.downRegion = "store"
+                    end
+                else
+                    ST.BagClick(invSlot, right)
+                end
+                ST.EnchRefresh()
+                return true
+            end
+        end
+        return true
+    end
     -- [Codex 2026-11-20] Handle double-click before single-click or drag changes slots.
     if key == "mouse left" and not ST.leftHeld and ST.shopPressKey ~= key then
         local shift = type(ST.shiftHeld) == "function" and ST.shiftHeld() or false
@@ -331,7 +380,8 @@ function ST.OnMouse(key, down)
 end
 function ST.OnControlActivated(name)
     if not ST.visible or type(name) ~= "string" then return false end
-    if name == CLOSE then
+    if name == CLOSE
+        or (type(ST.EnchIsCloseControl) == "function" and ST.EnchIsCloseControl(name)) then
         ST.Close()
         return true
     end
@@ -424,7 +474,7 @@ local function STShiftDragSweep(mx, my)
     local budget = DRAG_MOVE_BUDGET
     ForEachSweptPoint(sd.mx, sd.my, mx, my, function(sx, sy)
         if budget <= 0 then return end
--- 容器格（取方向）：箱子格 / 熔炉三格 -> 背包
+-- 容器格（取方向）：箱子格 / 熔炉三格 / 附魔台与铁砧的格子 -> 背包
         if ST.downRegion == "take" then
             if ST.kind == "chest" then
                 local ci = ST.ChestSlotAt(sx, sy)
@@ -439,6 +489,13 @@ local function STShiftDragSweep(mx, my)
                     sd.visited["f" .. tostring(f)] = true
                     budget = budget - 1
                     moved = DidMove(ST.FurnaceShiftTake(f, false)) or moved
+                end
+            elseif ST.kind == "ench" and type(ST.EnchShiftClick) == "function" then
+                local ek = ST.EnchSlotAt(sx, sy)
+                if ek ~= nil and sd.visited["e" .. tostring(ek)] ~= true then
+                    sd.visited["e" .. tostring(ek)] = true
+                    budget = budget - 1
+                    moved = DidMove(ST.EnchShiftClick(ek, false)) or moved
                 end
             end
         end
@@ -459,6 +516,10 @@ local function STShiftDragSweep(mx, my)
                 local entry = B.InventorySlot(bi)
                 local want = entry ~= nil and entry.count or nil
                 moved = DidMove(ST.ClickInventorySlot(bi, want)) or moved
+            elseif ST.kind == "ench" and type(ST.EnchStoreFromBag) == "function" then
+-- 需求 2026-12-01：附魔台 / 铁砧面板的 Shift 拖动批量放入（StoreChest 在这里会
+-- 按箱子坐标去建记录，方向完全错）
+                moved = DidMove(ST.EnchStoreFromBag(bi, false)) or moved
             else
                 moved = DidMove(ST.StoreChest(bi, false)) or moved
             end
@@ -467,11 +528,18 @@ local function STShiftDragSweep(mx, my)
     if moved then ST.Refresh() end
 end
 -- 显示帧：面板开着时定期刷新（背包数量 / 熔炉进度会变）
-function ST.OnFrame()
+function ST.OnFrame(timeDelta)
+    if ST.visible and ST.kind == "ench" then ST.EnchPaint() end
     ST.frame = (tonumber(ST.frame) or 0) + 1  -- 旧存档/热重载可能留下 nil，先兜底再自增
     if not ST.visible then return end
+-- 容器里的附魔遮罩：按真实时间推进换帧，和快捷栏 / 背包同一速度
+    if type(ST.EnchGlintTick) == "function" then
+        ST.EnchGlintTick(timeDelta)
+    end
 -- 光标渲染：跟鼠标走（，面板根级控件 + 数量角标）
     CursorVisualUpdate()
+-- 附魔台三档按钮：悬停换图要即时，不能等 15 帧兜底
+    if ST.kind == "ench" and type(ST.EnchHoverSync) == "function" then ST.EnchHoverSync() end
 -- 按住右键的拖动（起 MC 语义）：
 -- · 手上拿着东西 -> 拖过箱子格 / 熔炉原料·燃料格，每格放 1 个（原版行为）
     -- [Codex 2026-11-20] Only a drag begun with a held stack places items.
@@ -556,7 +624,7 @@ local function FlushCloseBag(frame)
         else
             box.tries = (tonumber(box.tries) or 0) + 1
 -- 需求 2026-11-22：重试进包同样带上原耐久（关面板兜底路径的工具不回满）
-            local moved, added, dropped = MoveContainerToBag(box.item, n, box.refundKey, box.dur)
+            local moved, added, dropped = MoveContainerToBag(box.item, n, box.refundKey, box.dur, box.ench)
             if moved > 0 then
                 box.count = n - moved
                 STLog("close-bag retry item=" .. tostring(box.item) .. " left=" .. tostring(box.count)
@@ -573,13 +641,13 @@ local function FlushCloseBag(frame)
                     local wx, wy = B.WorldFromCell(box.col, box.row)
                     if wx ~= nil and wy ~= nil then
                         local key = box.refundKey or StationNextTakeKey("closebag", box.item)
-                        restored = B.DropItemLocal(box.item, left, wx, wy, key, 0, box.dur)
+                        restored = B.DropItemLocal(box.item, left, wx, wy, key, 0, box.dur, box.ench)
                     end
                 end
                 if not restored then
 -- 最后一招 3：再要一次玩家模块的"进包 / 装不下丢脚下"
 -- （容器格已经关了，退回原格也可能失败；这一步不依赖容器坐标）
-                    local moved3 = MoveContainerToBag(box.item, left, box.refundKey, box.dur)
+                    local moved3 = MoveContainerToBag(box.item, left, box.refundKey, box.dur, box.ench)
                     if moved3 > 0 then
                         left = left - moved3
                         restored = left <= 0
@@ -599,6 +667,9 @@ end
 -- 物理帧：推进炉子；顺便处理“背包打开了 / 人物没了”时自动关闭
 function ST.Update(frame)
     ST.frame = frame or ST.frame  -- 取物护栏/延迟流程要用当前物理帧
+    -- 新开局第一帧：所有队伍的附魔种子一次性定下来（各端同序取同步随机，结果一致）
+    if ST.EnchPrepare then ST.EnchPrepare(); ST.EnchFlushBroken() end
+    if MCFContainerSync then MCFContainerSync.RestoreExperienceOrbs(frame or 0) end
     ST.ProcessPending()
     MCF_Invoke(ST.FlushDropHovered) -- 处理本机排队的容器丢弃
 -- 商店购买 / 关闭：按键回调里只排队，物理帧里交给 _MCF 自己的广播入口
@@ -646,6 +717,26 @@ function ST.Update(frame)
     local okGuard, guardErr = MCF_Invoke(FlushTakeGuards, frame or 0)
     if not okGuard then STLog("take-guard failed: " .. tostring(guardErr)) end
     ST.TickFurnaces(frame or 0)
+-- 附魔台 / 铁砧：结算请求与关闭归还都排在物理帧（跨模组扣经验不能在按键回调里做）
+    if type(ST.EnchFlushQueue) == "function" then
+        local okEnch, enchErr = MCF_Invoke(ST.EnchFlushQueue)
+        if not okEnch then STLog("ench-queue failed: " .. tostring(enchErr)) end
+    end
+    if type(ST.EnchFlushClose) == "function" then
+        local okClose2, closeErr2 = MCF_Invoke(ST.EnchFlushClose)
+        if not okClose2 then STLog("ench-close failed: " .. tostring(closeErr2)) end
+    end
+    if type(ST.EnchFlushOrders) == "function" then
+        local okOrder, orderErr = MCF_Invoke(ST.EnchFlushOrders)
+        if not okOrder then STLog("ench-order failed: " .. tostring(orderErr)) end
+    end
+    if type(ST.EnchFlushDeliver) == "function" then
+        local okDeliver, deliverErr = MCF_Invoke(ST.EnchFlushDeliver)
+        if not okDeliver then STLog("ench-deliver failed: " .. tostring(deliverErr)) end
+    end
+    if ST.kind == "ench" and frame % 5 == 0 and type(ST.EnchPullLevel) == "function" then
+        MCF_Invoke(ST.EnchPullLevel)
+    end
 -- 酿造台：和熔炉同一条物理帧路径（世界侧权威推进，面板没开也酿）
     if type(ST.TickBrew) == "function" then
         local okBrew, brewErr = MCF_Invoke(ST.TickBrew, frame or 0)
@@ -697,6 +788,17 @@ function ST.Reset()
     ST.kind = nil
     ST.cell = nil
     ST.ender = nil
+    ST.enchKind = nil
+    ST.enchDim = nil
+    ST.enchQueue = nil
+    ST.enchCloseQueue = nil
+    ST.enchBootFrame = nil  -- 新一局重新做一次台面遗留回收
+    ST.enchSwept = nil
+    ST.enchOrderRetry = nil
+    ST.enchOutbox = nil
+    ST.enchDelivered = nil
+    ST.enchDeliverRx = nil
+    ST.enchHoverBtn = nil
     ST.selected = 1
     ST.page = 1
     ST.status = ""
@@ -731,13 +833,14 @@ function ST.Reset()
             local box = pending[i]
             local n = math.floor(tonumber(box.count) or 0)
             if n > 0 and type(box.item) == "string" then
+-- 需求 2026-12-01：换局重置的兜底回包也要带耐久 / 词条，否则"手里还拿着附魔剑就重开一局"会洗白
                 local moved, added, dropped, unplaced = MoveContainerToBag(box.item, n,
-                    box.refundKey or StationNextTakeKey("reset", box.item))
+                    box.refundKey or StationNextTakeKey("reset", box.item), box.dur, box.ench)
                 if unplaced > 0 then
                     local left = n - moved
                     local wx, wy = B.WorldFromCell(box.col, box.row)
                     local okDrop = B.DropItem(box.item, left, wx, wy,
-                        "closebag-reset:" .. tostring(i) .. ":" .. tostring(box.item))
+                        "closebag-reset:" .. tostring(i) .. ":" .. tostring(box.item), box.dur, box.ench)
                     STLog("closebag-reset item=" .. tostring(box.item) .. " n=" .. tostring(n)
                         .. " added=" .. tostring(added) .. " dropped=" .. tostring(dropped)
                         .. " fallback=" .. tostring(left) .. " ok=" .. tostring(okDrop))

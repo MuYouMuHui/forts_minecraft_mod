@@ -70,12 +70,7 @@ local function UpSign()
     end
     return 1
 end
--- 随机源（项目规则：不允许用哈希函数获取随机数，必须用 API 文档内的随机函数）：
--- · 共同事件路径（玩家挖箱子，全端在同一事件里按同一顺序走到）：用引擎
---   **确定性**随机 GetRandomFloat —— 各端消费同一条共享流，同槽位同角度 / 力度；
--- · 单端路径（爆炸炸箱子，只有权威端调本函数，速度经 SpawnBroadcast 广播
---   给其余端）：用引擎**本地**随机 GetRandomFloatLocal，不碰共享流，
---   其余端不做本次抽取也不会分叉。
+-- 共同路径按槽号取存档随机池，旧的单端广播调用走本机随机。
 local function Rand01(desc, localRoll)
     if localRoll == true then
         if type(GetRandomFloatLocal) ~= "function" then return 0.5 end
@@ -87,10 +82,7 @@ local function Rand01(desc, localRoll)
         end
         return 0.5
     end
-    -- 共同事件路径（玩家挖箱子，全端在同一事件里按同一顺序走到）：走**共享随机池**
-    -- （开局阶段从引擎 GetRandomFloat 抽满存进 data，游戏中按 data 游标取用）。
-    -- ★ world dump 实证：引擎在玩家重进时不恢复共享随机流，重进端直接抽流
-    -- 必然分叉并被判 desync；池随 data 恢复，重进端与各端一致。
+    -- 共同事件按槽号顺序从存档随机池取样。
     if type(MCFRandPool) == "table" and type(MCFRandPool.Take) == "function" then
         return MCFRandPool.Take()
     end
@@ -98,11 +90,13 @@ local function Rand01(desc, localRoll)
 end
 -- 方块被破坏时调用：把箱子里的东西吐出来，返回实际生成的物品总数。
 -- seed 用确定性字符串（玩家挖 = "pid:序号"，爆炸 = "boom_列_行"）。
--- localRoll = true 表示本函数只在单一端执行（爆炸权威端），随机走本地随机。
+-- localRoll 只用于旧的单端广播调用。
 function CB.Drop(col, row, seed, localRoll)
     local c, r = tonumber(col), tonumber(row)
     if c == nil or r == nil then return 0 end
     c, r = math.floor(c), math.floor(r)
+    -- 普通箱子的共同存储按主世界坐标索引。
+    if Blocks and (tonumber(Blocks.viewDim) or 0) ~= 0 then return 0 end
     if type(MCF_CallScript) ~= "function" or type(MCF_Target) ~= "function" then
         return 0
     end
@@ -126,7 +120,10 @@ function CB.Drop(col, row, seed, localRoll)
     local up = UpSign()
     local spawned = 0
     for one in string.gmatch(text, "[^|]+") do
-        local sidx, item, scount, sd = string.match(one, "^(%d+):([%w_]+):(%d+):(%d+)$")
+        local sidx, item, scount, sd, se = one:match("^(%d+):([%w_]+):(%d+):(%d+):([%w_+:]+)$")
+        if sidx == nil then
+            sidx, item, scount, sd = string.match(one, "^(%d+):([%w_]+):(%d+):(%d+)$")
+        end
         if sidx ~= nil then
             local n = tonumber(scount) or 0
             if n > 0 then
@@ -143,7 +140,8 @@ function CB.Drop(col, row, seed, localRoll)
                 local vy = up * math.cos(rad) * speed
                 local spawn = localRoll == true and MCFItems.SpawnBroadcast or MCFItems.Spawn
                 local okS, ret = MCF_Invoke(spawn, item, n, wx, wy, key, vx, vy,
-                    fan.PickupDelayFrames, fan.Drag, 0, tonumber(sd))
+                    fan.PickupDelayFrames, fan.Drag, 0, tonumber(sd),
+                    (type(se) == "string" and se ~= "") and se or nil)
                 if okS and ret == true then
                     spawned = spawned + n
                 else

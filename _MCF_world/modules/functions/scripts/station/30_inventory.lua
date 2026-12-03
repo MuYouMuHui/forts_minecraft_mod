@@ -13,7 +13,6 @@ local EMPTY_SPRITE = E.EMPTY_SPRITE
 local Exists = E.Exists
 local FURNACE_SLOTS = E.FURNACE_SLOTS
 local HOTBAR_ORIGIN = E.HOTBAR_ORIGIN
-local ICON = E.ICON
 local INV_COLS = E.INV_COLS
 local INV_ORIGIN = E.INV_ORIGIN
 local INV_ROWS = E.INV_ROWS
@@ -25,8 +24,6 @@ local SetSize = E.SetSize
 local SetSprite = E.SetSprite
 local SetText = E.SetText
 local StackCount = E.StackCount
-local X = E.X
-local Y = E.Y
 -- 以下为原 station.lua 原文（未改动，除标注处）
 -- · 把每格的图标/数量画出来；
 -- · 点击时问玩家模块"这一格现在是什么"，再决定拿去熔炉还是放回背包。
@@ -57,15 +54,15 @@ local function InvSlotRect(slot)
         px = HOTBAR_ORIGIN.x + idx * SLOT_STEP
         py = HOTBAR_ORIGIN.y
     end
-    return X + px * 2, Y + py * 2, ICON, ICON
+    return E.X + px * E.Unit, E.Y + py * E.Unit, E.ICON, E.ICON
 end
 ST.InvSlotRect = InvSlotRect
 -- 鼠标落在哪个物品栏槽（1..36）
 function ST.InvSlotAt(mx, my)
     for slot = 1, INV_TOTAL do
         local x, y, w, h = InvSlotRect(slot)
-        local pad = (SLOT_STEP * 2 - ICON) / 2 -- [Codex 2026-11-20]
-        x, y, w, h = x - pad, y - pad, SLOT_STEP * 2, SLOT_STEP * 2
+        local pad = (SLOT_STEP * E.Unit - E.ICON) / 2
+        x, y, w, h = x - pad, y - pad, SLOT_STEP * E.Unit, SLOT_STEP * E.Unit
         if mx >= x and mx < x + w and my >= y and my < y + h then return slot end
     end
     return nil
@@ -76,12 +73,12 @@ function ST.FurnaceSlotAt(mx, my)
     for i = 1, #names do
         local name = names[i]
         local pos = FURNACE_SLOTS[name]
-        local ix, iy = X + pos.x * 2, Y + pos.y * 2
+        local ix, iy = E.X + pos.x * E.Unit, E.Y + pos.y * E.Unit
         if name == "output" then
-            ix = ix + 8
-            iy = iy + 8
+            ix = ix + 4 * E.Unit
+            iy = iy + 4 * E.Unit
         end
-        if mx >= ix and mx < ix + ICON and my >= iy and my < iy + ICON then
+        if mx >= ix and mx < ix + E.ICON and my >= iy and my < iy + E.ICON then
             return name
         end
     end
@@ -111,15 +108,15 @@ local function ChestRect(index)
     local row = math.floor(idx / CHEST_COLS)
     local px = CHEST_ORIGIN.x + col * SLOT_STEP
     local py = CHEST_ORIGIN.y + row * SLOT_STEP
-    return X + px * 2, Y + py * 2, ICON, ICON
+    return E.X + px * E.Unit, E.Y + py * E.Unit, E.ICON, E.ICON
 end
 ST.ChestSlotRect = ChestRect
 function ST.ChestSlotAt(mx, my)
     for index = 1, CHEST_SLOTS do
         local x, y, w, h = ChestRect(index)
         if x ~= nil then
-            local pad = (SLOT_STEP * 2 - w) / 2 -- [Codex 2026-11-20]
-            x, y, w, h = x - pad, y - pad, SLOT_STEP * 2, SLOT_STEP * 2
+            local pad = (SLOT_STEP * E.Unit - w) / 2
+            x, y, w, h = x - pad, y - pad, SLOT_STEP * E.Unit, SLOT_STEP * E.Unit
         end
         if x ~= nil and mx >= x and mx < x + w and my >= y and my < y + h then
             return index
@@ -128,11 +125,29 @@ function ST.ChestSlotAt(mx, my)
     return nil
 end
 -- 广播一格（col/row 显式传，拆箱子时界面可能已经关了）
+-- 载荷：col|row|index|item|count|dur|ench
+-- 后两段是 2026-11-30 加的：附魔剑放进箱子再拿出来，词条不能没（dur 之前也没发，
+-- 别的机器上看到的箱子工具全是满耐久）。收到旧格式（5 段）时按无耐久 / 无词条处理。
+local function ChestEnchPack(ench)
+    if ench == nil then return "" end
+    if type(ench) == "string" then return ench end
+    if type(MCF_ENCH) == "table" and type(MCF_ENCH.Pack) == "function" then
+        return MCF_ENCH.Pack(ench) or ""
+    end
+    return ""
+end
+local function ChestEnchUnpack(text)
+    if type(text) ~= "string" or text == "" then return nil end
+    if type(MCF_ENCH) == "table" and type(MCF_ENCH.Unpack) == "function" then
+        return MCF_ENCH.Unpack(text)
+    end
+    return nil
+end
 function ST.BroadcastChestSlot(col, row, index)
     if type(SendScriptEvent) ~= "function" then return end
     col, row, index = tonumber(col), tonumber(row), tonumber(index)
     if col == nil or row == nil or index == nil then return end
-    local item, count = "", 0
+    local item, count, dur, ench = "", 0, 0, ""
     if type(data) == "table" and type(data.mcfChests) == "table" then
         local chest = data.mcfChests[KeyOf(col, row)]
         local stack = type(chest) == "table" and type(chest.slots) == "table"
@@ -140,17 +155,20 @@ function ST.BroadcastChestSlot(col, row, index)
         if type(stack) == "table" and type(stack.item) == "string"
             and StackCount(stack) > 0 then
             item, count = stack.item, StackCount(stack)
+            dur = math.floor(tonumber(stack.dur) or 0)
+            ench = ChestEnchPack(stack.ench)
         end
     end
     local payload = table.concat({ tostring(col), tostring(row),
-        tostring(index), item, tostring(count) }, "|")
+        tostring(index), item, tostring(count), tostring(dur), tostring(ench) }, "|")
     MCF_Invoke(SendScriptEvent, "MCF_ChestSet", string.format("%q", payload),
         MCF_Target("_mcf_functions"), true)
 end
 -- 写一格并广播；item 为空 / count<=0 = 清空
 -- dur（可选）：写带耐久的物品时把当前耐久一起带上（需求 2026-11-22：工具进箱子
 -- 不回满）。没带 dur 且原格还是同一件物品时保留旧耐久（残量回写）。
-function ST.ChestSetSlot(index, item, count, dur)
+-- ench（可选）：附魔（数字等级表或包串）；同一件物品回写时没带就沿用旧词条。
+function ST.ChestSetSlot(index, item, count, dur, ench)
     local chest = ST.ChestState(true)
     if chest == nil then return false end
     index = math.floor(tonumber(index) or 0)
@@ -159,15 +177,18 @@ function ST.ChestSetSlot(index, item, count, dur)
     if type(item) ~= "string" or item == "" or count <= 0 then
         chest.slots[index] = nil
     else
-        if dur == nil and type(chest.slots[index]) == "table"
-            and chest.slots[index].item == item
-            and count < (tonumber(chest.slots[index].count) or 0)
-            and tonumber(chest.slots[index].dur) ~= nil then
+        local prev = chest.slots[index]
+        local same = type(prev) == "table" and prev.item == item
+        if dur == nil and same
+            and count < (tonumber(prev.count) or 0)
+            and tonumber(prev.dur) ~= nil then
 -- 只在"数量变少"的残量回写时沿用旧耐久；整格换入（同数量 / 空→满）按满耐久，
 -- 否则新工具换进同物品旧格会继承旧伤
-            dur = math.floor(tonumber(chest.slots[index].dur))
+            dur = math.floor(tonumber(prev.dur))
         end
-        chest.slots[index] = { item = item, count = count, dur = tonumber(dur) }
+-- 词条同理：同一件物品的回写没带词条就沿用旧的（残量回写 / 面板刷新不会把附魔洗掉）
+        if ench == nil and same then ench = prev.ench end
+        chest.slots[index] = { item = item, count = count, dur = tonumber(dur), ench = ench }
     end
     ST.BroadcastChestSlot(chest.col, chest.row, index)
     return true
@@ -175,9 +196,14 @@ end
 -- 接收端：幂等覆盖一格
 function ST.ApplyChestSlot(params)
     if type(params) ~= "string" then return end
-    local colS, rowS, idxS, item, countS =
-        params:match("^([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)$")
-    local col, row, index = tonumber(colS), tonumber(rowS), tonumber(idxS)
+-- 按 "|" 切段（不能用固定段数的模式：2026-11-30 起是 7 段，老格式 5 段也要认）
+    local parts = {}
+    for part in string.gmatch(params, "([^|]*)") do
+        parts[#parts + 1] = part
+        if #parts >= 7 then break end
+    end
+    local col, row, index = tonumber(parts[1]), tonumber(parts[2]), tonumber(parts[3])
+    local item, countS = parts[4], parts[5]
     if col == nil or row == nil or index == nil or type(data) ~= "table" then return end
     col = math.floor(col)
     row = math.floor(row)
@@ -195,7 +221,10 @@ function ST.ApplyChestSlot(params)
     if type(item) ~= "string" or item == "" or count <= 0 then
         chest.slots[index] = nil
     else
-        chest.slots[index] = { item = item, count = count }
+        local dur = tonumber(parts[6])
+        chest.slots[index] = { item = item, count = count,
+            dur = (dur ~= nil and dur > 0) and math.floor(dur) or nil,
+            ench = ChestEnchUnpack(parts[7]) }
     end
     if ST.cell ~= nil and ST.cell.col == col and ST.cell.row == row
         and ST.kind == "chest" and type(ST.Refresh) == "function" then
@@ -249,7 +278,8 @@ function ST.OnChestBroken(col, row, seed)
         local count = StackCount(stack)
         if count > 0 and wx ~= nil and wy ~= nil then
             local ok = B.DropItem(stack.item, count, wx, wy,
-                "chest_" .. tostring(col) .. "_" .. tostring(row) .. "_" .. tostring(dropSequence) .. "_" .. tostring(index))
+                "chest_" .. tostring(col) .. "_" .. tostring(row) .. "_" .. tostring(dropSequence) .. "_" .. tostring(index),
+                stack.dur, stack.ench)
             if ok then dropped = dropped + count end
         end
         chest.slots[index] = nil
@@ -278,7 +308,13 @@ function ST.TakeChestContents(col, row)
         local stack = chest.slots[index]
         local count = StackCount(stack)
         if count > 0 and type(stack.item) == "string" and stack.item ~= "" then
-            parts[#parts + 1] = table.concat({ index, stack.item, count, math.floor(tonumber(stack.dur) or 0) }, ":")
+-- 需求 2026-12-01：取件文本带第 5 段词条包串（挖 / 炸掉箱子时，里面的附魔件不能变干净件）。
+-- 段位口径：槽位:物品:数量:耐久[:词条]；词条为空就不写尾段，老解析器仍能认。
+            local line = table.concat({ index, stack.item, count,
+                math.floor(tonumber(stack.dur) or 0) }, ":")
+            local pack = ChestEnchPack(stack.ench)
+            if pack ~= "" then line = line .. ":" .. pack end
+            parts[#parts + 1] = line
         end
         chest.slots[index] = nil
         ST.BroadcastChestSlot(col, row, index)
@@ -352,7 +388,11 @@ function ST.RefreshInventory()
             SetSprite("", icon, sprite)
             SetText(icon, INV_COUNT .. tostring(slot), text)
             if type(ST.DurBarUpdate) == "function" then
-                ST.DurBarUpdate(icon, "inv" .. tostring(slot), ST.BarFracOf(entry), ICON, ICON)
+                ST.DurBarUpdate(icon, "inv" .. tostring(slot), ST.BarFracOf(entry), E.ICON, E.ICON)
+            end
+-- 带词条的物品在容器面板里也叠一层闪光（87_ench 定义的，晚加载 -> 运行时取）
+            if type(ST.EnchGlintUpdate) == "function" then
+                ST.EnchGlintUpdate(icon, entry)
             end
         end
         return
@@ -369,7 +409,11 @@ function ST.RefreshInventory()
         SetSprite("", icon, sprite)
         SetText(icon, INV_COUNT .. tostring(slot), text)
         if type(ST.DurBarUpdate) == "function" then
-            ST.DurBarUpdate(icon, "inv" .. tostring(slot), ST.BarFracOf(entry), ICON, ICON)
+            ST.DurBarUpdate(icon, "inv" .. tostring(slot), ST.BarFracOf(entry), E.ICON, E.ICON)
+        end
+-- 带词条的物品在容器面板里也叠一层闪光（和附魔台格同一套帧名）
+        if type(ST.EnchGlintUpdate) == "function" then
+            ST.EnchGlintUpdate(icon, entry)
         end
     end
     ST.invShown = true

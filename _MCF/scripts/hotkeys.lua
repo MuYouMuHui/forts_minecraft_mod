@@ -7,6 +7,8 @@ local Lines = Grid.Lines
 HK.FRAME_SCREEN = 0
 HK.ROOT = "mcf_hotkeys_root"
 HK.CLOSE_TOP = "mcf_hotkeys_close_top"
+HK.PAGE = "mcf_hotkeys_page"
+HK.page = 1
 HK.RESET_ALL = "mcf_hotkeys_reset_all"
 HK.HINT = "mcf_hotkeys_hint"
 HK.KEY_PREFIX = "mcf_hotkeys_key_"
@@ -27,7 +29,6 @@ HK.KEY_MIN_W = 56
 HK.HINT_LINES = 1
 HK.REFRESH_FRAMES = 20
 HK.RESET_W = 104
-HK.CLOSE_W = 84
 HK.RUN_MODE_W = 92
 HK.visible = false
 HK.built = false
@@ -328,7 +329,7 @@ local function DeletePanel()
     HK.visible = false
 end
 -- 排版：每次打开面板算一次
-function HK.Layout()
+function HK.Layout(screenW, screenH)
     local info = PlayerInfo()
     local KEY_X = 14       -- 列左内边距
     local KEY_GAP = 12     -- 键位格 -> 说明列
@@ -361,7 +362,8 @@ function HK.Layout()
     local colW = KEY_X + maxKeyW + KEY_GAP + maxTextW + STATE_GAP + maxStateW + RIGHT_PAD
 -- 两列放得下就两列，放不下就一列
     local columns = 1
-    if #HK.SECTIONS > 1 and colW * 2 <= HK.MAX_PANEL_W then columns = 2 end
+    local available = math.min(HK.MAX_PANEL_W, (screenW or 1600) - 16)
+    if #HK.SECTIONS > 1 and colW * 2 <= available then columns = 2 end
     local panelW = colW * columns
     if panelW < HK.PANEL_MIN_W then panelW = HK.PANEL_MIN_W end
     local layout = {
@@ -373,24 +375,35 @@ function HK.Layout()
         colW = colW,
         labels = labelOf,
     }
-    local colIndex = 1
-    for c = 1, columns do
-        layout.columns[c] = { rows = {}, tags = {}, y = TOP_Y }
+    local pages = {}
+    local function column(page, c)
+        if not pages[page] then pages[page] = {} end
+        if not pages[page][c] then pages[page][c] = { rows = {}, tags = {}, y = TOP_Y } end
+        return pages[page][c]
     end
+    local bottom = (screenH or 900) - 16 - (10 + HK.HINT_LINES * 15 + 8 + 28 + 26 + 10)
+    local lastPage = {}
+    local colIndex = 1
     for s = 1, #HK.SECTIONS do
         local sec = HK.SECTIONS[s]
-        local col = layout.columns[colIndex]
+        local page = lastPage[colIndex] or 1
+        local col = column(page, colIndex)
         local x0 = (colIndex - 1) * (panelW / columns)
-        col.tags[#col.tags + 1] = {
-            text = T(sec.titleKey, sec.title),
-            x = x0 + KEY_X,
-            y = col.y - 22,
-        }
+        local title = T(sec.titleKey, sec.title)
+        if #col.rows > 0 then col.y = col.y + 22 end
         for i = 1, #sec.rows do
             local row = sec.rows[i]
             local suffix = tostring(s) .. "_" .. tostring(i)
             local lines = HK.WrapText(RowText(row), maxTextW)
             if #lines == 0 then lines = { "" } end
+            local rowHeight = math.max(1, #lines) * HK.ROW_H
+            local heading = i == 1
+            if #col.rows > 0 and col.y + rowHeight > bottom then
+                page = page + 1
+                col = column(page, colIndex)
+                heading = true
+            end
+            if heading then col.tags[#col.tags + 1] = { text = title, x = x0 + KEY_X, y = col.y - 22 } end
             local stateText, stateKind = StateTextOf(row, info)
             local textX = x0 + KEY_X + maxKeyW + KEY_GAP
             local stateX = textX + maxTextW + STATE_GAP
@@ -406,15 +419,14 @@ function HK.Layout()
                 stateText = stateText,
                 stateKind = stateKind,
             }
-            col.y = col.y + math.max(HK.ROW_H, #lines * HK.ROW_H)
+            col.y = col.y + rowHeight
         end
--- 两列模式换列；一列模式给下一段小标题留 22px
-        if columns == 2 and colIndex < columns then
-            colIndex = colIndex + 1
-        else
-            col.y = col.y + 22
-        end
+        lastPage[colIndex] = page
+        colIndex = colIndex % columns + 1
     end
+    layout.pages = #pages
+    HK.page = math.max(1, math.min(HK.page, layout.pages))
+    for c = 1, columns do layout.columns[c] = column(HK.page, c) end
     local contentH = TOP_Y
     for c = 1, columns do
         if layout.columns[c].y > contentH then contentH = layout.columns[c].y end
@@ -434,8 +446,6 @@ end
 function HK.Build()
     if HK.built then return end
     if type(AddSpriteControl) ~= "function" or type(AddTextControl) ~= "function" then return end
-    local layout = HK.Layout()
-    local panelW = layout.panelW
 -- 面板居中：按实测屏幕尺寸算原点（探针没就绪时 MCF_ScreenSize 退回估算值）
     local screenW, screenH = 1600, 900
     if type(MCF_ScreenSize) == "function" then
@@ -444,6 +454,8 @@ function HK.Build()
             screenW, screenH = math.floor(sw), math.floor(sh)
         end
     end
+    local layout = HK.Layout(screenW, screenH)
+    local panelW = layout.panelW
     local panelX = math.floor((screenW - panelW) / 2)
     local panelY = math.floor((screenH - layout.panelH) / 2)
     if panelX < 8 then panelX = 8 end
@@ -459,14 +471,7 @@ function HK.Build()
         Remember(HK.ROOT)
         NewText(HK.ROOT .. "_title", T("hotkeys_title", "快捷键一览"),
             16, 14, "Normal", Lines.MakeColour({ r = 255, g = 232, b = 150, a = 255 }))
--- 顶部关闭按钮：面板很高，不用拉到底部找"关闭"
-        MCF_Invoke(AddTextButtonControl, HK.ROOT, HK.CLOSE_TOP,
-            T("hotkeys_close", "关闭"), ANCHOR_TOP_LEFT or 0,
-            { x = panelW - HK.CLOSE_W - 14, y = 10, z = 3 }, false, "Normal")
-        if type(SetControlSize) == "function" then
-            MCF_Invoke(SetControlSize, HK.ROOT, HK.CLOSE_TOP,
-                { x = HK.CLOSE_W, y = 22, z = 0 })
-        end
+        MCF_AddPanelClose(HK.ROOT, HK.CLOSE_TOP, 0, 6, panelW - 8, 2, 4)
         Remember(HK.CLOSE_TOP)
         for c = 1, #layout.columns do
             local col = layout.columns[c]
@@ -516,6 +521,15 @@ function HK.Build()
                 { x = HK.RESET_W, y = 22, z = 0 })
         end
         Remember(HK.RESET_ALL)
+        if layout.pages > 1 then
+            MCF_Invoke(AddTextButtonControl, HK.ROOT, HK.PAGE,
+                tostring(HK.page) .. " / " .. tostring(layout.pages) .. "  ›",
+                ANCHOR_TOP_LEFT or 0, { x = panelW - 86, y = layout.buttonsY, z = 2 }, false, "Normal")
+            if type(SetControlSize) == "function" then
+                MCF_Invoke(SetControlSize, HK.ROOT, HK.PAGE, { x = 72, y = 22, z = 0 })
+            end
+            Remember(HK.PAGE)
+        end
 -- 奔跑模式分段按钮：两枚并排在提示行下方，当前模式高亮
         MCF_Invoke(AddTextButtonControl, HK.ROOT, HK.RUN_MODE_TOGGLE,
             T("run_mode_toggle", "按下切换"),
@@ -662,7 +676,7 @@ function HK.RefreshStates()
                 local row = rows[i]
                 local suffix = tostring(s) .. "_" .. tostring(i)
                 local text, kind = StateTextOf(row, info)
-                if stateCache[suffix] ~= text then
+                if stateCache[suffix] and stateCache[suffix] ~= text then
                     stateCache[suffix] = text
                     MCF_Invoke(SetControlText, HK.ROOT, HK.STATE_PREFIX .. suffix, text)
                     if type(SetControlColour) == "function" then
@@ -685,6 +699,7 @@ function HK.Toggle()
         DeletePanel()
         return false
     end
+    HK.page = 1
     HK.Build()
     return true
 end
@@ -776,6 +791,11 @@ function HK.OnControlActivated(name, code, doubleClick)
     if HK.capturing ~= nil then HK.CancelCapture() end
     if name == HK.CLOSE_TOP then
         HK.Close()
+        return true
+    end
+    if name == HK.PAGE and HK.currentLayout.pages > 1 then
+        HK.page = HK.page % HK.currentLayout.pages + 1
+        HK.panelStale = true
         return true
     end
     if name == HK.RESET_ALL then

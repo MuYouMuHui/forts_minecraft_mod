@@ -11,6 +11,24 @@ local function BandTeamOf(teamId)
     if t == nil or t <= 0 then return nil end
     return (t % 2 == 1) and 1 or 2
 end
+-- 槽位附魔可能是数字等级表，也可能是同步 / 存档往返后的打包字符串
+local function HasEnch(ench)
+    if type(ench) == "table" then return next(ench) ~= nil end
+    return type(ench) == "string" and ench ~= ""
+end
+local glintDiag = nil  -- 手持附魔判定上次的签名（只换物品时打一行日志）
+-- 丢弃请求没进事务时，把已经预先扣掉的物品放回去，避免"扣了没掉"。
+local function RestoreDrop(d)
+    local actor = d.actor or __MCF_SCOPE.State.controlled
+    if actor == nil then return false end
+    local slot = tonumber(d.slot)
+    local entry = slot and MCFPlayers.Slot(actor, slot) or nil
+    if slot ~= nil and entry == nil then
+        return MCFPlayers.SetSlot(actor, slot, d.item, d.count, d.dur, d.ench) == true
+    end
+    local got = MCFPlayers.AddItem(actor, d.item, d.count, d.dur, d.ench)
+    return (tonumber(got) or 0) >= (tonumber(d.count) or 0)
+end
 function __MCF_SCOPE.Actors.FlushPendingDrops()
     local list = __MCF_SCOPE.State.pendingDrops
     if type(list) ~= "table" or #list == 0 then return 0 end
@@ -20,9 +38,11 @@ function __MCF_SCOPE.Actors.FlushPendingDrops()
         local d = list[i]
         if type(d) == "table" and type(d.item) == "string" and d.item ~= "" then
             local ok = __MCF_SCOPE.Actors.BroadcastDrop(d.item, d.count, d.x, d.y,
-                d.key, d.vx, d.vy, nil, d.dur)
+                d.key, d.vx, d.vy, nil, d.dur, d.ench, d.slot)
             if ok ~= true then
-                __MCF_SCOPE.Emit("drop: flush failed for " .. tostring(d.item))
+                local back = RestoreDrop(d)
+                __MCF_SCOPE.Emit("drop: flush failed for " .. tostring(d.item)
+                    .. " restored=" .. tostring(back))
             else
                 n = n + 1
             end
@@ -53,6 +73,10 @@ function __MCF_SCOPE.Actors.Tick(nowSec)
     __MCF_SCOPE.Actors.ApplyPendingSkin()
 -- 右键工作台：这里才真正建 3x3 界面（输入回调里不建控件）
     __MCF_SCOPE.Actors.ApplyPendingWorkbench()
+-- Alt+E 加经验：输入回调里只入队，这里才跨脚本加
+    if type(__MCF_SCOPE.Actors.ApplyPendingXpGrant) == "function" then
+        MCF_Invoke(__MCF_SCOPE.Actors.ApplyPendingXpGrant)
+    end
     local tick = (__MCF_SCOPE.State.tickCount or 0) + 1
     __MCF_SCOPE.State.tickCount = tick
 -- 复活时间：每秒从共同 data 对齐一次（需求 m00003）。
@@ -197,10 +221,6 @@ function __MCF_SCOPE.Actors.Tick(nowSec)
         if not down and type(Grid) == "table" and type(Grid.BedWarsLimits) == "table"
             and type(Grid.BedWarsLimits.EnforceTntLimit) == "function" then
             MCF_Invoke(Grid.BedWarsLimits.EnforceTntLimit, controlled, tick)
-        end
--- 背包脏格同步：每 10 帧对一次账（每次最多发 8 格）
-        if tick % 10 == 0 then
-            MCF_Invoke(__MCF_SCOPE.Actors.SyncInventorySlots, false)
         end
 -- 玩家实体快照落盘：位置 / 朝向 / 动作 / 手持 / 快捷栏索引
         if tick % __MCF_SCOPE.SAVE_EVERY == 0 and MCFPlayers ~= nil and MCFPlayers.Save ~= nil then
@@ -350,18 +370,41 @@ function __MCF_SCOPE.Actors.Tick(nowSec)
         end
         actor.blockActive = blockActive
 -- 告诉框架手上是什么：挖掘速度 / 掉落判定 都靠它
+-- 手持词条：从当前选中格共同记录直接解包，避免依赖 Vitals 内部函数是否暴露。
+        local heldEnch = nil
+        if actor == controlled and MCFPlayers ~= nil and type(MCFPlayers.Slot) == "function" then
+            local slot = __MCF_SCOPE.Actors.SelectedBagSlot(actor)
+            local entry = slot and MCFPlayers.Slot(actor, slot) or nil
+            if type(entry) == "table" then
+                local e = entry.ench
+                if type(e) == "string" and type(MCF_ENCH) == "table"
+                    and type(MCF_ENCH.Unpack) == "function" then
+                    e = MCF_ENCH.Unpack(e)
+                end
+                if type(e) == "table" then heldEnch = e end
+            end
+        end
+-- 词条签名：同一把工具被铁砧补上效率 / 时运时，物品名和等级都没变，
+-- 只靠 heldItem / heldTool / heldTier 不会触发下发，必须把词条本身算进变化判定。
+        local heldEnchSig = ""
+        if type(heldEnch) == "table" and type(MCF_ENCH) == "table"
+            and type(MCF_ENCH.Pack) == "function" then
+            heldEnchSig = MCF_ENCH.Pack(heldEnch) or ""
+        end
         local frameworkTool = heldTool
         if frameworkTool == nil and heldKind == "sword" then
             frameworkTool = "sword"
         end
         local holdChanged = (__MCF_SCOPE.State.heldItem ~= heldItem or __MCF_SCOPE.State.heldTool ~= frameworkTool
-            or (__MCF_SCOPE.State.heldTier or 0) ~= (heldTier or 0))
+            or (__MCF_SCOPE.State.heldTier or 0) ~= (heldTier or 0)
+            or (__MCF_SCOPE.State.heldEnchSig or "") ~= heldEnchSig)
         if actor == controlled and (holdChanged or tick % 10 == 0) then
             __MCF_SCOPE.State.heldItem = heldItem
             __MCF_SCOPE.State.heldTool = frameworkTool
             __MCF_SCOPE.State.heldTier = heldTier or 0
+            __MCF_SCOPE.State.heldEnchSig = heldEnchSig
             MCF_Invoke(__MCF_SCOPE.CallFramework, "mcf_api_SetHeldBlock", heldItem,
-                frameworkTool or "", heldTier or 0)
+                frameworkTool or "", heldTier or 0, heldEnch)
         end
 -- 护具遮罩：背包可能被别的端改，每 10 帧重算一次
         if tick % 10 == 0 and MCFPlayers ~= nil
@@ -370,6 +413,44 @@ function __MCF_SCOPE.Actors.Tick(nowSec)
             if okArmor and type(worn) == "table" then
                 MCF_Invoke(actor.SetArmor, actor, worn)
             end
+        end
+-- 附魔叠层：只对本地操控者读背包词条；远端幽灵的开关由 pose 包写入
+        if actor == controlled and type(actor.SetGlint) == "function" then
+            local heldGlint = false
+            local slot = nil
+            local entry = nil
+            if type(heldItem) == "string" and heldItem ~= "" then
+                if string.sub(heldItem, 1, 10) == "ench_book_" then
+                    heldGlint = true
+                elseif MCFPlayers ~= nil and type(MCFPlayers.Slot) == "function"
+                    and type(__MCF_SCOPE.Actors.SelectedBagSlot) == "function" then
+                    slot = __MCF_SCOPE.Actors.SelectedBagSlot(actor)
+                    entry = slot and MCFPlayers.Slot(actor, slot) or nil
+                    if type(entry) == "table" and HasEnch(entry.ench) then
+                        heldGlint = true
+                    end
+                end
+            end
+-- 手持附魔判定留痕：只在物品 / 槽位 / 附魔类型变化时打一行，便于对照日志。
+-- 该判定每帧都会重算，手持附魔书 / 切换槽位时会连续刷屏，默认关闭；
+-- 需要排查 glint 时把 MCF_GLINT_DEBUG 设为 true。
+            local sig = table.concat({ tostring(heldItem), tostring(slot),
+                tostring(type(entry) == "table" and entry.item or nil),
+                tostring(type(entry) == "table" and type(entry.ench) or nil),
+                tostring(heldGlint) }, "|")
+            if MCF_GLINT_DEBUG == true and type(Log) == "function" and sig ~= glintDiag then
+                glintDiag = sig
+                Log("[MCF.Actors] glint held " .. sig)
+            end
+            local armorGlint = {}
+            if MCFPlayers ~= nil and type(MCFPlayers.WornEnch) == "function" then
+                local slots = { "head", "chest", "legs", "feet" }
+                for i = 1, #slots do
+                    local okE, ench = MCF_Invoke(MCFPlayers.WornEnch, actor, slots[i])
+                    armorGlint[slots[i]] = (okE and HasEnch(ench))
+                end
+            end
+            MCF_Invoke(actor.SetGlint, actor, heldGlint, armorGlint)
         end
 -- 队伍臂章：1 队蓝 / 2 队红（和村民袖口同款，SetTeam 变化才重建）
         local bandTeam = BandTeamOf(actor.teamId)

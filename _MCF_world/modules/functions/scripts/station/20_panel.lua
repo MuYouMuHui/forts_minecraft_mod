@@ -14,7 +14,6 @@ local CRAFT_BTN = E.CRAFT_BTN
 local Config = E.Config
 local Craft = E.Craft
 local Exists = E.Exists
-local ICON = E.ICON
 local ICON_PREFIX = E.ICON_PREFIX
 local LIST_BG = E.LIST_BG
 local LangPick = E.LangPick
@@ -44,12 +43,12 @@ local FURNACE_SLOTS = {
     output = { x = 112, y = 31 },  -- 24x24，图标居中
 }
 -- 工作台：3x3 + 结果槽
-local BENCH_CELLS = {
+E.BenchCells = {
     { x = 30, y = 17 }, { x = 48, y = 17 }, { x = 66, y = 17 },
     { x = 30, y = 35 }, { x = 48, y = 35 }, { x = 66, y = 35 },
     { x = 30, y = 53 }, { x = 48, y = 53 }, { x = 66, y = 53 },
 }
-local BENCH_RESULT = { x = 120, y = 31 }
+E.BenchResult = { x = 120, y = 31 }
 -- 玩家物品栏（两张贴图位置一样）
 local INV_COLS, INV_ROWS = 9, 3
 local INV_ORIGIN = { x = 8, y = 84 }
@@ -235,7 +234,11 @@ function ST.Refresh()
 -- 耐久条：箱子 / 末影箱格里的工具显示耐久（需求 2026-11-23）
                 if type(ST.DurBarUpdate) == "function" then
                     ST.DurBarUpdate(ChestIconName(index), "chest_" .. tostring(index),
-                        ST.BarFracOf(stack), ICON, ICON)
+                        ST.BarFracOf(stack), E.ICON, E.ICON)
+                end
+-- 箱子格里的附魔物品：叠一层和背包同一套 UI 遮罩
+                if type(ST.EnchGlintUpdate) == "function" then
+                    ST.EnchGlintUpdate(ChestIconName(index), stack)
                 end
             end
 -- 底部不再放常驻操作提示（原版没有这一行，用户反馈"下面多了一行字"）：
@@ -256,9 +259,15 @@ function ST.Refresh()
             SetCount(IconName("output"), "output", StackCount(output))
 -- 耐久条：熔炉三格里的工具显示耐久（需求 2026-11-23）
             if type(ST.DurBarUpdate) == "function" then
-                ST.DurBarUpdate(IconName("input"), "furn_input", ST.BarFracOf(input), ICON, ICON)
-                ST.DurBarUpdate(IconName("fuel"), "furn_fuel", ST.BarFracOf(fuel), ICON, ICON)
-                ST.DurBarUpdate(IconName("output"), "furn_output", ST.BarFracOf(output), ICON, ICON)
+                ST.DurBarUpdate(IconName("input"), "furn_input", ST.BarFracOf(input), E.ICON, E.ICON)
+                ST.DurBarUpdate(IconName("fuel"), "furn_fuel", ST.BarFracOf(fuel), E.ICON, E.ICON)
+                ST.DurBarUpdate(IconName("output"), "furn_output", ST.BarFracOf(output), E.ICON, E.ICON)
+            end
+-- 熔炉三格里的附魔物品：和背包 / 附魔台同一套遮罩
+            if type(ST.EnchGlintUpdate) == "function" then
+                ST.EnchGlintUpdate(IconName("input"), input)
+                ST.EnchGlintUpdate(IconName("fuel"), fuel)
+                ST.EnchGlintUpdate(IconName("output"), output)
             end
 -- 进度条（箭头 = 熔炼进度，火焰 = 燃料剩余）
             local cookFrames0 = math.max(1, math.floor((tonumber(Config.SmeltSeconds) or 8) * 25))

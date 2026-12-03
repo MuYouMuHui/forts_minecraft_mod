@@ -27,6 +27,8 @@ do
 -- 副手槽（1 个）：背包贴图里玩家模型右下角那格（图标左上角，原版像素）
     I.offhandOriginX = 77
     I.offhandOriginY = 62
+-- 副手总开关：true = 禁用玩家副手（不显示槽位，不参与写入 / 消耗 / 渲染）
+    I.offhandDisabled = true
     I.craftCells = {
         { x = 98,  y = 18 },
         { x = 116, y = 18 },
@@ -94,6 +96,14 @@ do
         { "bucket", 1 },  -- 空桶
         { "water_bucket", 1 },  -- 水桶
         { "lava_bucket", 1 },  -- 岩浆桶
+        { "anvil", 1 },  -- 铁砧（方块本体由附魔拓展注册）
+        { "enchanting_table", 1 },  -- 附魔台（方块本体由附魔拓展注册）
+        { "lapis_lazuli", 64 },  -- 青金石一组（附魔台耗材）
+-- 带词条的护具：ench 为 { 词条 id = 等级 }，耐久按物品定义取满值
+        { item = "golden_helmet", count = 1, ench = { protection = 4 } },  -- 金头盔
+        { item = "iron_chestplate", count = 1, ench = { protection = 4 } },  -- 铁胸甲
+        { item = "netherite_leggings", count = 1, ench = { protection = 4 } },  -- 下界合金护腿
+        { item = "diamond_boots", count = 1, ench = { protection = 4 } },  -- 钻石靴子
     }
     I.BonusStartItemsMod = "3776674378"
     I.BonusStartItemsModes = { "Skirmish", "Sandbox", "Multiplayer" }

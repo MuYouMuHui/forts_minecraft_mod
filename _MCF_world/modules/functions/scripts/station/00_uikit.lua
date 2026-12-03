@@ -168,15 +168,16 @@ local LOAD_FUEL = "MCFF_STATION_LOAD_FUEL"
 local TAKE_OUTPUT = "MCFF_STATION_TAKE_OUTPUT"
 local ANCHOR_TL = (type(ANCHOR_TOP_LEFT) == "number") and ANCHOR_TOP_LEFT or 0
 local ANCHOR_BR = (type(ANCHOR_BOTTOM_RIGHT) == "number") and ANCHOR_BOTTOM_RIGHT or 6
--- 容器贴图是 176x166 放大 2 倍
-local X = tonumber(Config.StationX) or 140
-local Y = tonumber(Config.StationY) or 70
-local W, H = 352, 332
-local LX = X + W + 10
-local LY = Y
-local LW = tonumber(Config.StationListWidth) or 330
-local LH = H
-local ICON = 32
+-- 每次打开时采集一次逻辑屏尺寸，子控件和命中始终读取这组数值。
+function E.FitLayout(list)
+    local screen = MCF_CallScript(MCF_Target("_mcf"), -1, "mcf_container_ui_metrics", {}, nil)
+    if type(screen) ~= "table" then screen = {} end
+    local fit = MCF_FitContainer(176, 166, tonumber(screen.unit) or 2,
+        tonumber(Config.StationX) or 140, tonumber(Config.StationY) or 70,
+        tonumber(screen.w) or 1600, tonumber(screen.h) or 900,
+        list and (tonumber(Config.StationListWidth) or 330) or nil)
+    for key, value in pairs(fit) do E[key] = value end
+end
 ST.visible = false
 ST.built = false
 ST.kind = nil  -- "crafting" / "furnace" / "chest" / "shop"
@@ -232,7 +233,6 @@ local COL_NO = MakeColour(145, 145, 152, 255)
 local COL_BAD = MakeColour(235, 120, 120, 255)
 local COL_WHITE = MakeColour(255, 255, 255, 255)
 -- 容器面板（箱子 / 熔炉 / 商店）底板是浅灰，文字用深色才看得清
--- ★ 纯黑而不是深灰：用户反馈"标题 / 状态行发灰"，(42,42,48) 在浅灰底上确实偏灰
 local COL_DARK = MakeColour(0, 0, 0, 255)
 local COL_OK_DARK = MakeColour(24, 105, 45, 255)
 local COL_BAD_DARK = MakeColour(168, 34, 34, 255)
@@ -259,7 +259,12 @@ end
 local function Exists()
     if type(ControlExists) ~= "function" then return false end
     local ok, value = MCF_Invoke(ControlExists, "", PANEL)
-    return ok and value == true
+    if ok and value == true then return true end
+    -- 附魔台 / 铁砧用自己的底图，主面板控件不存在
+    if ST.kind == "ench" and type(ST.EnchPanelExists) == "function" then
+        return ST.EnchPanelExists() == true
+    end
+    return false
 end
 local function DeleteOne(parent, name)
     if type(DeleteControl) == "function" then
@@ -323,8 +328,11 @@ local function SetSprite(parent, name, sprite)
 end
 local function Truncate(text, limit)
     text = tostring(text or "")
-    if #text > (limit or 78) then
-        return text:sub(1, (limit or 78) - 1) .. "…"
+    limit = limit or 78
+    if #text > limit then
+        local cut = limit - 1
+        while cut > 0 and text:byte(cut + 1) >= 128 and text:byte(cut + 1) < 192 do cut = cut - 1 end
+        return text:sub(1, cut) .. "…"
     end
     return text
 end
@@ -357,8 +365,8 @@ end
 -- 建一对耐久条控件（灰底先建、彩条后建 → 彩条盖在灰底上），默认隐藏。
 function ST.DurBarBuild(parent, key, w, h)
     if type(AddSpriteControl) ~= "function" then return false end
-    w = math.max(4, math.floor(tonumber(w) or ICON))
-    h = math.max(4, math.floor(tonumber(h) or ICON))
+    w = math.max(4, math.floor(tonumber(w) or E.ICON or 32))
+    h = math.max(4, math.floor(tonumber(h) or E.ICON or 32))
     local insetX = math.max(1, math.floor(w / 16))
     local insetY = math.max(1, math.floor(h / 16))
     local barH = math.max(1, math.floor(h / 8) - 1)
@@ -379,8 +387,8 @@ function ST.DurBarUpdate(parent, key, frac, w, h)
     if type(ShowControl) ~= "function" then return false end
     local state = (frac == nil) and "hidden" or tostring(math.floor((tonumber(frac) or 0) * 1000 + 0.5))
     if ST.durBarState[key] == state then return true end
-    w = math.max(4, math.floor(tonumber(w) or ICON))
-    h = math.max(4, math.floor(tonumber(h) or ICON))
+    w = math.max(4, math.floor(tonumber(w) or E.ICON or 32))
+    h = math.max(4, math.floor(tonumber(h) or E.ICON or 32))
     local insetX = math.max(1, math.floor(w / 16))
     local insetY = math.max(1, math.floor(h / 16))
     local barH = math.max(1, math.floor(h / 8) - 1)
@@ -449,19 +457,14 @@ E.COL_WHITE = COL_WHITE
 E.CRAFT_BTN = CRAFT_BTN
 E.DeleteOne = DeleteOne
 E.Exists = Exists
-E.H = H
-E.ICON = ICON
+E.HasControl = HasControl
 E.ICON_PREFIX = ICON_PREFIX
 E.INFO1 = INFO1
 E.INFO2 = INFO2
 E.INFO3 = INFO3
-E.LH = LH
 E.LIST_BG = LIST_BG
 E.LOAD_FUEL = LOAD_FUEL
 E.LOAD_INPUT = LOAD_INPUT
-E.LW = LW
-E.LX = LX
-E.LY = LY
 E.LangPick = LangPick
 E.MakeColour = MakeColour
 E.NEXT = NEXT
@@ -480,7 +483,4 @@ E.StT = StT
 E.TAKE_OUTPUT = TAKE_OUTPUT
 E.TITLE = TITLE
 E.Truncate = Truncate
-E.W = W
 E.WithScreen = WithScreen
-E.X = X
-E.Y = Y

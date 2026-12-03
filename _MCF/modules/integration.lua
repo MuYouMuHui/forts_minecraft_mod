@@ -10,12 +10,14 @@ for i = 1, #names do actors[names[i]] = _G[names[i]] end
 for i = 1, #names do _G[names[i]] = core[names[i]] end
 local pending = "load" -- 仅本地的生命周期请求，等引擎恢复共同数据后兑现
 local gameStartPending = false -- 进入方式参数
+local orbs = Grid.ExperienceOrbs -- 经验球生命周期入口
 local coreSeek = OnSeek -- 框架原有回放恢复
 local function Call(callback, ...) -- 按顺序调用模块回调并保留消费结果
     if type(callback) == "function" then return callback(...) end
 end
 function Load(gameStart) -- Load 只登记本地请求，禁止提前访问 data
     pending = "load"
+    orbs.Detach()
     gameStartPending = gameStart
     MCFNet.ready = false
 -- API 铁律：Load 阶段 data **还没有被引擎赋值**，所以这里只写"本机标记"，
@@ -52,9 +54,15 @@ function OnSeek()
 end
 function OnRestart() -- 重开只清除旧局共同结构；初始化留给下一物理帧
     if McfScriptDisabled() then return end
+    orbs.Detach()
+    orbs.View.Reset()
+    data.mcfExperienceOrbs = nil
+    data.mcfExplosionLedger = nil
     data.mcfPlayers = nil
     data.mcfRules = nil
     data.mcfInventoryTransactions = nil
+    data.mcfInvFragments = nil
+    data.mcfDropFragments = nil
     data.mcfPlayerStateSync = nil
 -- 回城火药：换局丢掉所有读条条目，别把上一局的倒计时带进新局
     data.mcfBWReturn = nil
@@ -83,11 +91,18 @@ function Update(frame) -- 世界先推进，人物后推进；判胜读取同帧
             Call(core.Load, gameStartPending, frame)
             Call(actors.Load, gameStartPending)
         end
+        orbs.View.Load()
+        Grid.Explosion.Bind()
+        MCFItems.BindSpawnFragments()
+        orbs.Bind(frame)
         MCFNet.ready = false
     end
     Call(core.Update, frame)
     Call(actors.Update, frame)
+    orbs.Update(frame)
+    orbs.View.Refresh(frame)
     Call(MCFRules.Update, frame)
+    if MCFLog and MCFLog.FlushCounts then MCFLog.FlushCounts(frame) end
     -- 注册器的外部内容要等世界侧（_mcf_world）就位才能提交；队列空了就是一次判断。
     if MCFRegistry ~= nil and type(MCFRegistry.FlushWorld) == "function" then
         MCF_Invoke(MCFRegistry.FlushWorld)
@@ -97,6 +112,7 @@ function OnUpdate(delta) -- 表现入口在首个物理帧完成恢复后才开�
     if pending then return end
     Call(core.OnUpdate, delta)
     Call(actors.OnUpdate, delta)
+    orbs.View.Draw(delta)
 end
 function OnDraw(delta)
     if pending then return end
@@ -229,6 +245,8 @@ function OnControlActivated(name, code, doubleClick)
     return Call(core.OnControlActivated, name, code, doubleClick) == true
 end
 function Cleanup() -- 清理本机对象，原世界检查点由框架处理
+    orbs.View.Cleanup()
+    orbs.Detach()
     if pending then return end
     Call(actors.Cleanup)
     Call(core.Cleanup)

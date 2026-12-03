@@ -1,7 +1,10 @@
 -- events：与同组脚本共用显式局部依赖。
 local __MCF_SCOPE = MCFModules.items -- 本机模块上下文
+local function itemTerrain(it, kind, x, y)
+    return mcf_api_ItemTerrain(__MCF_SCOPE.ItemDimOf(it), kind, x, y)
+end
 function __MCF_SCOPE.HasSupport(it, up, half, cell)
-    local surface = __MCF_SCOPE.CallFramework("mcf_api_SurfaceAtWorld", it.x, it.y, 1)
+    local surface = itemTerrain(it, "surface", it.x, it.y)
     if type(surface) ~= "number" then return false end
     local supportedY = surface + up * half
     local tolerance = math.max(1, (tonumber(cell) or 128) * 0.05)
@@ -18,7 +21,7 @@ function __MCF_SCOPE.EjectFromSolid(it, up, cell)
     for i = 1, #dirs do
         local nx = it.x + dirs[i][1] * cell
         local ny = it.y + dirs[i][2] * cell
-        if __MCF_SCOPE.CallFramework("mcf_api_IsSolidWorld", nx, ny) ~= true then
+        if itemTerrain(it, "solid", nx, ny) ~= true then
             it.x = nx
             it.y = ny
             return true
@@ -53,7 +56,7 @@ function __MCF_SCOPE.Items.LiftToTop(it, up, cell, grid)
 -- 走出一列能容纳的范围就停手（掉出地图不该无限往上飞）
         if yMax ~= nil and (ny - yMax) * up > 0 then return false end
         if yMin ~= nil and (yMin - ny) * up > 0 then return false end
-        if __MCF_SCOPE.CallFramework("mcf_api_IsSolidWorld", nx, ny) ~= true then
+        if itemTerrain(it, "solid", nx, ny) ~= true then
             local ox, oy = it.x, it.y
             it.x, it.y = nx, ny
             it.vx, it.vy = 0, 0
@@ -100,8 +103,7 @@ local function SweepViews(state)
     end
     if stale == nil then return 0 end
     for i = 1, #stale do __MCF_SCOPE.DeleteView(stale[i]) end
-    __MCF_SCOPE.ItemsLog("sweep stale views: " .. tostring(#stale)
-        .. " (common items=" .. tostring(#state.items) .. ")")
+    MCFLog.Count("drop_stale_view")
     return #stale
 end
 -- 掉落物合堆（需求：掉落物合并最近的同类掉落物）：
@@ -133,10 +135,12 @@ function __MCF_SCOPE.Items.MergeNearby(state, grid)
             if (tonumber(b.age) or 0) >= math.max(minAge, bDelay)
                 and (not settledOnly or b.settled == true) then
                 local maxStack = __MCF_SCOPE.MaxStackOf(b.item)
+                local pack = MCF_ENCH.Pack(b.ench) -- 本轮接收候选共用的词条串
                 local best, bestD2 = nil, nil
                 for j = 1, i - 1 do
                     local a = state.items[j]  -- 接收方候选：id 更小、更早落地的
-                    if type(a) == "table" and a.item == b.item
+                    if type(a) == "table" and a.item == b.item and tonumber(a.dur) == tonumber(b.dur)
+                        and MCF_ENCH.Pack(a.ench) == pack
                         and (tonumber(a.id) or 0) < (tonumber(b.id) or 0)
 -- 维度必须相同（需求：掉落物增加不同维度的生成渲染拾取检查）：
 -- 两个维度共用同一份共同账本，坐标空间也重叠（都从地图原点算），
@@ -172,17 +176,8 @@ function __MCF_SCOPE.Items.MergeNearby(state, grid)
                         if b.count <= 0 then
 -- 整堆被吞：删共同数据（RemoveAt 一并清 byKey）+ 删本机贴图，各端同帧同果
                             __MCF_SCOPE.RemoveAt(state, i, b, "merge")
-                            __MCF_SCOPE.ItemsLog(string.format(
-                                "merge id=%s x%d -> id=%s item=%s target=%d total=%d",
-                                tostring(b.id), bCount, tostring(best.id),
-                                tostring(b.item), best.count, #state.items))
-                        else
--- 部分合并：接收堆满了，剩下的留在原堆上，下一轮再找别的目标
-                            __MCF_SCOPE.ItemsLog(string.format(
-                                "merge id=%s x%d -> id=%s item=%s moved=%d left=%d total=%d",
-                                tostring(b.id), bCount, tostring(best.id),
-                                tostring(b.item), moved, b.count, #state.items))
                         end
+                        if MCFLog then MCFLog.Count("drop_merge") end
                     end
                 end
             end
@@ -220,22 +215,11 @@ function __MCF_SCOPE.Items.Step(frame)
     if frameNo % mergeEvery == 0 then
         __MCF_SCOPE.Items.MergeNearby(state, grid)
     end
--- 本机当前视图维度（需求：掉落物增加不同维度的生成渲染拾取检查）。
--- 物理判定读的是 mcf_api_IsSolidWorld / mcf_api_SurfaceAtWorld，而这两个
--- 接口查的就是 Blocks 的当前视图维度：不按维度分流，站在主世界的端会拿
--- 主世界的地形去算下界那颗掉落物的下落，直接把它推进岩体或虚空。
--- 注意到 age 仍然对所有条目累加（各端同一帧同一结果，寿命不会因为
--- "没人在那个维度"而冻结），只有地形相关的那一段按维度跳过。
-    local viewDim = __MCF_SCOPE.CurrentViewDim()
     for i = #state.items, 1, -1 do
         local it = state.items[i]
         it.age = (it.age or 0) + dt
         if lifetime > 0 and it.age > lifetime then
             __MCF_SCOPE.RemoveAt(state, i, it, "expire")
-        elseif __MCF_SCOPE.ItemDimOf(it) ~= viewDim then
--- 别的维度的条目：只顺手收掉可能残留的控件（切维度前画出来的那些），
--- 其余一律不碰 —— 那边地形的实心/液体判定在本机是错的。
-            __MCF_SCOPE.Items.PositionView(it)
         else
             local cell = tonumber(grid.cell) or 128
             local buried = false
@@ -243,7 +227,7 @@ function __MCF_SCOPE.Items.Step(frame)
 -- 方块数据全端一致 -> 各端同一帧得出同一结果，倒序循环中移除安全）
             local burned = false
             if frameNo % 10 == 0
-                and __MCF_SCOPE.CallFramework("mcf_api_LiquidAtWorld", it.x, it.y) == "lava" then
+                and itemTerrain(it, "liquid", it.x, it.y) == "lava" then
 -- 需求 m00003：物品被岩浆销毁时播"和浇灭岩浆一样"的那一声。
 -- 音效系统（scripts/sound.lua）对水和岩浆是分开的，浇灭声就是
 -- Conf.World.lavaQuench；S.ItemBurned 复用它并共用同一个冷却键，
@@ -260,10 +244,10 @@ function __MCF_SCOPE.Items.Step(frame)
             end
 -- 固定每十个物理帧复核一次 避免重连端缓存重建触发独有检查
             if ((not it.settled) or checkSettled)
-                and __MCF_SCOPE.CallFramework("mcf_api_IsSolidWorld", it.x, it.y) == true then
+                and itemTerrain(it, "solid", it.x, it.y) == true then
                 it.vx = 0
                 it.vy = 0
-                local belowSolid = __MCF_SCOPE.CallFramework("mcf_api_IsSolidWorld",
+                local belowSolid = itemTerrain(it, "solid",
                     it.x, it.y + (-up) * cell) == true
                 if not belowSolid then
                     it.settled = false
@@ -288,7 +272,7 @@ function __MCF_SCOPE.Items.Step(frame)
                 if fall > maxFall then it.vy = -up * maxFall end
                 it.vx = (it.vx or 0) * (tonumber(it.drag) or drag)
                 local nx = it.x + (it.vx or 0) * dt
-                local solid = __MCF_SCOPE.CallFramework("mcf_api_IsSolidWorld", nx, it.y)
+                local solid = itemTerrain(it, "solid", nx, it.y)
                 if solid == true then
                     it.vx = -(it.vx or 0) * 0.25
                 else
@@ -297,7 +281,7 @@ function __MCF_SCOPE.Items.Step(frame)
                 local prevY = it.y
                 local newY = it.y + (it.vy or 0) * dt
                 if (newY - it.y) * up > 0
-                    and __MCF_SCOPE.CallFramework("mcf_api_IsSolidWorld", it.x, newY) == true then
+                    and itemTerrain(it, "solid", it.x, newY) == true then
                     it.vy = 0
                     newY = it.y
                 end
@@ -313,16 +297,10 @@ function __MCF_SCOPE.Items.Step(frame)
                     it.vx = 0
                     it.vy = 0
                     it.settled = false
-                    __MCF_SCOPE.Items.clampCount = (__MCF_SCOPE.Items.clampCount or 0) + 1
-                    if __MCF_SCOPE.Items.clampCount <= 10 or __MCF_SCOPE.Items.clampCount % 50 == 0 then
-                        __MCF_SCOPE.ItemsLog(string.format(
-                            "drop pulled back inside map id=%s item=%s at=%.0f,%.0f total=%d",
-                            tostring(it.id), tostring(it.item), it.x, it.y,
-                            __MCF_SCOPE.Items.clampCount))
-                    end
+                    if MCFLog then MCFLog.Count("drop_boundary") end
                 end
                 do
-                    local surface = __MCF_SCOPE.CallFramework("mcf_api_SurfaceAtWorld", it.x, it.y, 1)
+                    local surface = itemTerrain(it, "surface", it.x, it.y)
                     if type(surface) ~= "number" then surface = nil end
                     if surface ~= nil then
                         local landY = surface + up * half
@@ -497,14 +475,7 @@ function MCFItems.Update(frame)
     local ok, err = MCF_Invoke(__MCF_SCOPE.Items.Step, frame)
     if not ok then __MCF_SCOPE.ItemsLog("step failed: " .. tostring(err)) end
     if frame % 100 == 0 then
--- 诊断：每 4 秒一行，数据里还剩几颗 / 画面上有几个控件 / 排队待删几个
-        local st = __MCF_SCOPE.EnsureShared()
-        local nv = 0
-        for _ in pairs(__MCF_SCOPE.Items.views) do nv = nv + 1 end
-        local np = 0
-        if type(__MCF_SCOPE.Items.pendingDel) == "table" then np = #__MCF_SCOPE.Items.pendingDel end
-        __MCF_SCOPE.ItemsLog(string.format("state frame=%d items=%d views=%d pendingDel=%d",
-            frame, #st.items, nv, np))
+        if MCFLog and MCFLog.IsDebug() then MCFLog.Count("drop_live", #__MCF_SCOPE.EnsureShared().items) end
         __MCF_SCOPE.Items.SyncItems()
     end
 end
@@ -576,11 +547,19 @@ function __MCF_SCOPE.RepairViews(budget)
                 __MCF_SCOPE.Items.views[it.id] = name
                 __MCF_SCOPE.Items.PositionView(it, true)
             else
--- ② 真的没有才补建；同一颗最多试 120 次（约 2 秒），之后放弃，
--- 避免引擎始终拒绝时每帧狂删狂建。
-                local t = tonumber(tries[it.id]) or 0
-                if t < 120 then
+-- ② 真的没有才补建：连续失败到上限后转入低频重试（每 500 帧一次），
+-- 不永久放弃——只要共同账本里还有这颗，画面上迟早要补出来。
+                local maxTries = math.max(1, math.floor(tonumber(__MCF_SCOPE.Config.ViewRepairMaxTries) or 120))
+                local frameNo = tonumber(__MCF_SCOPE.Items.frameNo) or 0
+                local nextTry = __MCF_SCOPE.Items.repairNext
+                if type(nextTry) ~= "table" then nextTry = {}; __MCF_SCOPE.Items.repairNext = nextTry end
+                if frameNo >= (tonumber(nextTry[it.id]) or 0) then
+                    local t = tonumber(tries[it.id]) or 0
                     tries[it.id] = t + 1
+                    if t + 1 >= maxTries then
+                        tries[it.id] = 0
+                        nextTry[it.id] = frameNo + 500
+                    end
                     __MCF_SCOPE.CreateView(it)
                     n = n + 1
                 end
@@ -592,9 +571,11 @@ end
 -- 模组自己的显示帧回调（引擎若派发就直接生效）
 function MCFItems.OnDraw(timeDelta)
     if __MCF_SCOPE.MCFScriptDisabled() then return end
-    MCF_Invoke(__MCF_SCOPE.RepairViews, 4)
+    local budget = tonumber(__MCF_SCOPE.Config.ViewRepairBudget) or 4
+    MCF_Invoke(__MCF_SCOPE.RepairViews, budget)
 end
 -- 框架入口：_MCF 的 OnDraw 也会调这个，两条通道走同一份补建逻辑
 function mcf_items_on_draw()
-    return __MCF_SCOPE.RepairViews(4)
+    local budget = tonumber(__MCF_SCOPE.Config.ViewRepairBudget) or 4
+    return __MCF_SCOPE.RepairViews(budget)
 end

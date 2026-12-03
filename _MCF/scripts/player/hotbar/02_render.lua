@@ -161,6 +161,9 @@ function __MCF_SCOPE.Hotbar.Destroy()
     __MCF_SCOPE.Hotbar.lastSprites = {}
     __MCF_SCOPE.Hotbar.lastTexts = {}
     __MCF_SCOPE.Hotbar.lastBars = {}
+    __MCF_SCOPE.Hotbar.lastGlints = {}
+    __MCF_SCOPE.Hotbar.glintClock = 0
+    __MCF_SCOPE.Hotbar.glintCounter = 0
     return true
 end
 function __MCF_SCOPE.Hotbar.Build(actor)
@@ -482,6 +485,9 @@ function __MCF_SCOPE.Hotbar.Refresh(actor, force)
                 end
                 if ok then __MCF_SCOPE.Hotbar.lastTexts[i] = text end
             end
+-- 附魔闪光遮罩层：附魔物品 / 附魔书在图标上叠循环 glint（图标子控件，跟随移动）
+            __MCF_SCOPE.EnchGlintPaint(iconName, "__glint", entry, g.iconSize,
+                __MCF_SCOPE.Hotbar.lastGlints, __MCF_SCOPE.Hotbar.glintCounter)
 -- 耐久条：有耐久定义且已消耗（剩余 < 上限）才显示，宽度和颜色按剩余比例。
 -- P.SlotDur 是惰性读（没写 dur 的按满耐久补），每帧 9 格开销可忽略。
             local barFrac = nil  -- 剩余耐久比例（nil = 不显示）
@@ -505,6 +511,30 @@ function __MCF_SCOPE.Hotbar.Refresh(actor, force)
     __MCF_SCOPE.Hotbar.MoveSelection(actor)
     __MCF_SCOPE.Hotbar.SyncHeldBlock()
     return true
+end
+-- 每显示帧推进快捷栏遮罩帧：Refresh 只 0.4 秒对一次账，不能拿它当动画时钟。
+function __MCF_SCOPE.Hotbar.RefreshGlint(actor, timeDelta)
+    if not __MCF_SCOPE.Hotbar.built
+        or not __MCF_SCOPE.ExistsControl("", __MCF_SCOPE.ROOT) then return end
+    if not __MCF_SCOPE.IsAlive(actor) then return end
+    if type(__MCF_SCOPE.EnchGlintPaint) ~= "function" then return end
+    __MCF_SCOPE.Hotbar.glintClock = __MCF_SCOPE.EnchGlintNow(timeDelta)
+    local counter = __MCF_SCOPE.Hotbar.glintClock * 60
+    __MCF_SCOPE.Hotbar.glintCounter = counter
+    local s = __MCF_SCOPE.Hotbar.settings
+    local g = __MCF_SCOPE.Geometry()
+    local cache = __MCF_SCOPE.Hotbar.lastGlints
+    local i
+    for i = 1, s.slots do
+        local slot = __MCF_SCOPE.SlotIndexFor(i)
+        local entry = nil
+        if slot ~= nil and type(__MCF_SCOPE.P.Slot) == "function" then
+            local ok, value = MCF_Invoke(__MCF_SCOPE.P.Slot, actor, slot)
+            if ok then entry = value end
+        end
+        __MCF_SCOPE.EnchGlintPaint(__MCF_SCOPE.ICON_PREFIX .. i, "__glint", entry,
+            g.iconSize, cache, counter)
+    end
 end
 -- 注意：这里问的是"能不能用快捷键操作工具栏"，不是"画不画出来"。
 -- 面板开着时工具栏仍然显示，但数字键 1..9 归背包用，所以这里保持屏蔽。
@@ -610,7 +640,7 @@ function __MCF_SCOPE.Hotbar.OnControlActivated(name)
 end
 -- 显示帧调用：只在被配置关掉 / 人物死亡时销毁，否则确保存在并定期刷新。
 -- 面板（背包 / 工作台 / 熔炉 / 箱子）开着时工具栏**保持显示**，不再跟着销毁重建。
-function __MCF_SCOPE.Hotbar.OnFrame(actor)
+function __MCF_SCOPE.Hotbar.OnFrame(actor, timeDelta)
     __MCF_SCOPE.Hotbar.frame = (__MCF_SCOPE.Hotbar.frame or 0) + 1
     local s = __MCF_SCOPE.Hotbar.settings
     if s.enabled == false or not __MCF_SCOPE.IsAlive(actor) then
@@ -620,6 +650,9 @@ function __MCF_SCOPE.Hotbar.OnFrame(actor)
     if not __MCF_SCOPE.Hotbar.built or not __MCF_SCOPE.ExistsControl("", __MCF_SCOPE.ROOT) or __MCF_SCOPE.Hotbar.actorId ~= actor.id then
         __MCF_SCOPE.Hotbar.Build(actor)
         return
+    end
+    if type(__MCF_SCOPE.Hotbar.RefreshGlint) == "function" then
+        __MCF_SCOPE.Hotbar.RefreshGlint(actor, timeDelta)
     end
     if __MCF_SCOPE.Hotbar.frame % 10 == 0 then
         __MCF_SCOPE.Hotbar.Refresh(actor)

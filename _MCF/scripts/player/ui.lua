@@ -12,6 +12,8 @@ SID.Load("scripts/player/ui/05_equipment.lua")
 SID.Load("scripts/player/ui/06_interaction.lua")
 --  Shift+右键拖动"平均分配"：把手里的一摞平分到划过的每一格（挂在 UI 命名空间上）
 SID.Load("scripts/player/ui/06b_drag_split.lua")
+--  附魔闪光遮罩层：槽位图标子控件 + 换帧（10_glint 依赖 ANCHORS/SetSprite，先于面板建池装载）
+SID.Load("scripts/player/ui/10_glint.lua")
 SID.Load("scripts/player/ui/07_panel_api.lua")
 --  九宫格拼装库：引擎没有 nine-slice，可变尺寸面板只能靠 9 个控件拼（08_jei 依赖它）
 SID.Load("scripts/player/ui/08_ui_parts.lua")

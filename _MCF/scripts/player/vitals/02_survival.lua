@@ -706,6 +706,8 @@ local PLAYER_ATTACK_SOURCES = {
     melee = true,
     sweep = true,
     arrow = true,
+-- 重锤破甲：仍是玩家攻击，击退走玩家倍率；破甲本身由 ARMOR_BYPASS_SOURCES 处理。
+    breach = true,
 }
 -- 同步消息：挨打 / 吃东西
 -- 参数串格式（和别的模组一致，全部是纯 ASCII 数字）：
@@ -733,6 +735,21 @@ function __MCF_SCOPE.V.OnHit(params, frame, hitAttacker)  -- hitAttacker（可�
     elseif source == "explosion_wind" then
         source = "explosion"
         kbScaleKind = "wind_charge"
+    end
+-- 击退附魔：来源归一成 melee，等级留给下面的玩家击退段放大
+    local kbEnchantLv = 0
+    local kbLvText = type(source) == "string" and source:match("^melee_kb(%d+)$") or nil
+    if kbLvText ~= nil then
+        source = "melee"
+        kbEnchantLv = math.max(0, math.min(2, math.floor(tonumber(kbLvText) or 0)))
+    end
+-- 弓的冲击（punch）附魔：来源写进 arrow_punchN，接收端拆成 arrow + 击退等级，
+-- 和近战击退附魔共用同一条玩家击退倍率链。
+    local punchLvText = type(source) == "string" and source:match("^arrow_punch(%d+)$") or nil
+    if punchLvText ~= nil then
+        source = "arrow"
+        kbEnchantLv = math.max(kbEnchantLv,
+            math.min(2, math.floor(tonumber(punchLvText) or 0)))
     end
     pid = tonumber(pid)
     seq = tonumber(seq)
@@ -962,6 +979,10 @@ function __MCF_SCOPE.V.OnHit(params, frame, hitAttacker)  -- hitAttacker（可�
                 kbPlayerScale = scale
                 kbSpeed = ((tonumber(s.knockbackSpeed) or 0)
                     + (tonumber(s.knockbackPerDamage) or 0) * dmg) * scale
+-- 击退附魔：I / II 再乘 1.45 / 1.90
+                if kbEnchantLv > 0 then
+                    kbSpeed = kbSpeed * (1 + 0.45 * kbEnchantLv)
+                end
             elseif source == "rod" then
 -- 钓鱼竿拉拽（scripts/fishing_rod.lua 发出）：拉拽包的方向已按"力分配"编码
 -- （|kx| = 水平份额 1-upShare，ky = 竖直份额 upShare，长度恒 ≤ 1 不被归一化）。

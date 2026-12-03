@@ -326,6 +326,33 @@ function __MCF_SCOPE.MaxDurOf(item)
     maxDurCache[item] = 0  -- 0 = 查过、没有耐久
     return nil
 end
+-- 装备遮罩按物品类型归并，所有材质共用同一套纹理
+local function GearGlintSeries(item)
+    if type(item) ~= "string" or item == "" then return nil end
+    if string.find(item, "^ench_book_", 1) ~= nil then return "MCF_GLINT_BOOK" end
+    if item == "bow" or string.sub(item, -4) == "_bow" then return "MCF_GLINT_BOW" end
+    if item == "crossbow" or item == "crossbow_loaded"
+        or string.find(item, "crossbow", 1, true) ~= nil then
+        return "MCF_GLINT_CROSSBOW"
+    end
+    if item == "trident" then return "MCF_GLINT_TRIDENT" end
+    if item == "shield" then return "MCF_GLINT_SHIELD" end
+    if item == "mace" then return "MCF_GLINT_MACE" end
+    if item == "shears" then return "MCF_GLINT_SHEARS" end
+    local suffixes = {
+        { "_pickaxe", "PICKAXE" }, { "_axe", "AXE" }, { "_shovel", "SHOVEL" },
+        { "_hoe", "HOE" }, { "_sword", "SWORD" }, { "_spear", "SPEAR" },
+        { "_helmet", "HELMET" }, { "_chestplate", "CHESTPLATE" },
+        { "_leggings", "LEGGINGS" }, { "_boots", "BOOTS" },
+    }
+    for i = 1, #suffixes do
+        local suffix = suffixes[i][1]
+        if #item >= #suffix and string.sub(item, -#suffix) == suffix then
+            return "MCF_GLINT_" .. suffixes[i][2]
+        end
+    end
+    return nil
+end
 -- 注册/补全一条物品定义。
 -- spec = { item=, label=, block=, sprite=, maxStack=, category=, blockIcon= }
 -- 配置表里的 label / maxStack / description / blockIcon / category
@@ -364,6 +391,29 @@ function __MCF_SCOPE.Items.RegisterItem(spec)
     elseif type(def.label) ~= "string" or def.label == "" then
         def.label = def.block
     end
+-- 外语名：外部模组自带三语时直接写进定义（LabelFor 按当前语言取）。
+-- 不写就不生成字段，LabelFor 照旧回落 def.label / 语言表。
+    if type(spec.labelEn) == "string" and spec.labelEn ~= "" then
+        def.labelEn = spec.labelEn
+    end
+    if type(spec.labelRu) == "string" and spec.labelRu ~= "" then
+        def.labelRu = spec.labelRu
+    end
+-- 外语简介：与外语名同一套回退链（mcf_items_define 的 LangDef 覆盖走语言表，
+-- 语言表没有这条物品时才用定义自带的 descriptionEn / descriptionRu）。
+-- ★ 外部模组的方块与附魔书都不在语言表里，这里是它们唯一能带外语简介的地方。
+    if type(spec.descriptionEn) == "string" and spec.descriptionEn ~= "" then
+        def.descriptionEn = spec.descriptionEn
+    end
+    if type(spec.descriptionRu) == "string" and spec.descriptionRu ~= "" then
+        def.descriptionRu = spec.descriptionRu
+    end
+-- 附魔书的等级标记：注册时每个等级都会写入；满级版 id 不带 _<n> 后缀，仍带该字段。
+-- 铁砧应用与 JEI 排序都要读它，缺失时再按词条上限兜底。
+    local enchLevel = tonumber(spec.enchLevel)
+    if enchLevel ~= nil and enchLevel >= 1 then
+        def.enchLevel = math.floor(enchLevel)
+    end
 -- 堆叠上限：配置表优先
     if type(cfg) == "table" and type(cfg.maxStack) == "number" then
         def.maxStack = math.max(1, math.floor(cfg.maxStack))
@@ -372,9 +422,15 @@ function __MCF_SCOPE.Items.RegisterItem(spec)
     elseif type(def.maxStack) ~= "number" then
         def.maxStack = math.max(1, math.floor(tonumber(__MCF_SCOPE.Config.DefaultMaxStack) or 64))
     end
--- 简介：只有配置表能给（方块系统不写简介）
+-- 简介：配置表 > 调用方 spec > 空串
+-- ★ spec.description 必须接住：外部模组（附魔拓展 / 维度拓展）注册的方块与附魔书
+--   没有配置表条目，唯一能带简介的地方就是注册 spec。以前这里只认配置表，
+--   spec.description 被整条丢掉 —— 表现就是「附魔台 / 铁砧 / 书架 / 附魔书全都没简介」，
+--   提示框里只剩标题一行。
     if type(cfg) == "table" and type(cfg.description) == "string" then
         def.description = cfg.description
+    elseif type(spec.description) == "string" and spec.description ~= "" then
+        def.description = spec.description
     elseif def.description == nil then
         def.description = ""
     end
@@ -385,6 +441,17 @@ function __MCF_SCOPE.Items.RegisterItem(spec)
         def.category = spec.category
     elseif type(def.category) ~= "string" or def.category == "" then
         def.category = "block"
+    end
+-- 附魔闪光遮罩层系列（槽位图标叠加，10_glint.lua 消费）：
+-- spec/config 显式指定优先（附魔书写 "MCF_GLINT_BOOK"）；其余按物品类型归并，
+-- 同类型的木/石/铜/铁/金/钻石/下界合金共用一套遮罩。
+    if type(cfg) == "table" and type(cfg.glint) == "string" and cfg.glint ~= "" then
+        def.glint = cfg.glint
+    elseif type(spec.glint) == "string" and spec.glint ~= "" then
+        def.glint = spec.glint
+    elseif def.glint == nil then
+        local series = GearGlintSeries(item)
+        if series ~= nil then def.glint = series end
     end
 -- 工具 / 护具 / 武器 / 食物字段：只有配置表能给（方块系统没有这个概念）
 -- tool / tier 工具类型与等级（挖掘判定用，见 _MCF/blocks/registry.lua）
@@ -493,6 +560,33 @@ function __MCF_SCOPE.Items.RegisterItem(spec)
             def.potionTier = cfg.potionTier
         end
     end
+-- 外部模组注册的新物品没有配置表条目：武器 / 耐久 / 堆叠这类字段只能从 spec 取。
+-- 走的是与配置表同一组字段名，避免两套写法；配置表存在的物品仍以配置为准。
+    if type(cfg) ~= "table" then
+        if type(spec.weapon) == "string" and spec.weapon ~= "" then
+            def.weapon = spec.weapon
+        end
+        local damage = tonumber(spec.damage)
+        if damage ~= nil then
+            def.damage = math.max(0, math.floor(damage))
+        end
+        local durability = tonumber(spec.durability)
+        if durability ~= nil and durability > 0 then
+            def.durability = math.max(1, math.floor(durability))
+        end
+        local reach = tonumber(spec.reach)
+        if reach ~= nil and reach > 0 then
+            def.reach = reach
+        end
+        local tool = spec.tool
+        if type(tool) == "string" and tool ~= "" then
+            def.tool = tool
+        end
+        local tier = tonumber(spec.tier)
+        if tier ~= nil then
+            def.tier = math.max(0, math.floor(tier))
+        end
+    end
 -- 物品栏图标：等距小方块预览。
 -- 配置表可显式指定；否则用 "MCF_ICON_" .. 物品名大写。
     if type(cfg) == "table" and type(cfg.blockIcon) == "string" and cfg.blockIcon ~= "" then
@@ -504,6 +598,11 @@ function __MCF_SCOPE.Items.RegisterItem(spec)
     end
     if not existed then
         __MCF_SCOPE.Items.itemOrder[#__MCF_SCOPE.Items.itemOrder + 1] = item
+-- 新物品入表 = 物品表变了：推一次版本号，让 JEI 这类"只取一次快照"的
+-- 消费者能在下一个显示帧重取（否则运行期注册的附魔书 / 维度物品永远不进图鉴）。
+        if type(__MCF_SCOPE.Items.BumpRevision) == "function" then
+            MCF_Invoke(__MCF_SCOPE.Items.BumpRevision)
+        end
     end
     return true
 end
@@ -610,6 +709,21 @@ function __MCF_SCOPE.Items.ItemList()
                 end
                 def = copy
             end
+-- 语言表里没有这条物品时退到定义自带的外语简介（与 mcf_items_define 同口径）
+            local mode = __MCF_SCOPE.ItemLang()
+            if mode == "en" and type(def.descriptionEn) == "string"
+                and def.descriptionEn ~= "" then
+                local copy = {}
+                for key, value in pairs(def) do copy[key] = value end
+                copy.description = def.descriptionEn
+                def = copy
+            elseif mode == "ru" and type(def.descriptionRu) == "string"
+                and def.descriptionRu ~= "" then
+                local copy = {}
+                for key, value in pairs(def) do copy[key] = value end
+                copy.description = def.descriptionRu
+                def = copy
+            end
 -- 模式化名称：命中就再复制一份再改（绝不改注册表里的 def）
 -- 顺序在语言覆盖**之后**：模式名比语言名更具体（同一件物品在起床战争里
 -- 连名字带简介都换掉），所以它最后落地、压过语言表。
@@ -658,6 +772,14 @@ function __MCF_SCOPE.Items.LabelFor(item)
         if type(en) == "table" and type(en.label) == "string" and en.label ~= "" then
             return en.label
         end
+-- 语言表没有该物品时用定义自带的外语名（外部模组注册时写死）
+        local mode = __MCF_SCOPE.ItemLang()
+        if mode == "en" and type(def.labelEn) == "string" and def.labelEn ~= "" then
+            return def.labelEn
+        end
+        if mode == "ru" and type(def.labelRu) == "string" and def.labelRu ~= "" then
+            return def.labelRu
+        end
         return def.label
     end
     return tostring(item)
@@ -701,12 +823,26 @@ function __MCF_SCOPE.DeleteView(id)
     if type(stale) ~= "table" then stale = {}; __MCF_SCOPE.Items.stale = stale end
     stale[name] = 0
 end
+-- 每显示帧的控件创建预算：批量进出维度时避免一次塞给引擎过多请求。
+local function TakeViewBudget()
+    local items = __MCF_SCOPE.Items
+    local frame = tonumber(items.frameNo) or 0
+    if items.viewBudgetFrame ~= frame then
+        items.viewBudgetFrame = frame
+        items.viewBudgetUsed = 0
+    end
+    local cap = math.max(1, math.floor(tonumber(__MCF_SCOPE.Config.MaxViewCreatesPerFrame) or 8))
+    if (items.viewBudgetUsed or 0) >= cap then return false end
+    items.viewBudgetUsed = (items.viewBudgetUsed or 0) + 1
+    return true
+end
 function __MCF_SCOPE.CreateView(it)
     if type(AddSpriteControl) ~= "function" then return end
 -- 维度闸门：只在"这颗掉落物所属维度 == 本机当前视图维度"时才建控件。
 -- 不加这一道，主世界掉的东西会在下界视口里按同一套世界坐标画出来，
 -- 表现为"地图上飘着几颗捡不到的东西"。
     if __MCF_SCOPE.ItemDimOf(it) ~= __MCF_SCOPE.CurrentViewDim() then return end
+    if not TakeViewBudget() then return end
     local name = __MCF_SCOPE.ViewName(it.id)
     __MCF_SCOPE.WithControlFrame(1, function()
         MCF_Invoke(DeleteControl, "", name)

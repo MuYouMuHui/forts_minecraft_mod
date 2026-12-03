@@ -75,6 +75,10 @@ MCFItems.Config.ItemsEn = {
     furnace = { label = "Furnace", description = "Smelt ore with fuel into ingots." },
     chest = { label = "Chest", description = "27 storage slots; single cell, does not merge." },
     ender_chest = { label = "Ender Chest", description = "27 personal slots shared by every ender chest you open." },
+-- Enchanting devices: the block body is registered by _MCF_enchant; the item entry lives here.
+    enchanting_table = { label = "Enchanting Table", description = "Right-click to place gear and lapis, then spend XP levels on random enchantments. More bookshelves within 2 cells means higher-level offers (max 15)." },
+    anvil = { label = "Anvil", description = "Gear on the left, an enchanted book or a matching item on the right: books add enchantments, matching items merge enchantments and repair durability. Each use costs XP levels." },
+    bookshelf = { label = "Bookshelf", description = "Place around an enchanting table to raise enchantment levels; up to 15 count within a 2-cell radius." },
     knockback_stick = { label = "Knockback Stick", description = "Knocks the target back 3 cells (capped) for very little damage." },
     chest_iron = { label = "Iron Exchange Chest", description = "Worth 10 iron (10 levels). Right-click to redeem for your own levels." },
     chest_gold = { label = "Gold Exchange Chest", description = "Worth 5 gold (50 levels). Right-click to redeem for your own levels." },
@@ -99,6 +103,7 @@ MCFItems.Config.ItemsEn = {
     netherite_scrap = { label = "Netherite Scrap", description = "From ancient debris; 4 + 4 gold = ingot." },
     totem_of_undying = { label = "Totem of Undying", description = "Kept in the inventory: on a fatal hit it is consumed automatically, restores you to 1 health and grants a short burst of Absorption, Regeneration, Resistance and Fire Resistance, clearing any other effects." },
     stick = { label = "Stick", description = "Tool handle; 4 from 2 planks." },
+    book = { label = "Book", description = "A plain vanilla book; the base for enchanted books and bookshelves." },
     netherite_ingot = { label = "Netherite Ingot", description = "Top-tier material: 4 scrap + 4 gold ingots." },
     netherite_block = { label = "Block of Netherite", description = "9 ingots compressed into a block." },
     ancient_debris = { label = "Ancient Debris", description = "Rare deepslate ore; smelt into scrap." },

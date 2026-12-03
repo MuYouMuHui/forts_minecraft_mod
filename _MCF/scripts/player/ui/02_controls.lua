@@ -75,7 +75,10 @@ function __MCF_SCOPE.UI.ApplySettings(cfg, inv)
     s.armorOriginX = __MCF_SCOPE.Num(Read("armorOriginX", nil, __MCF_SCOPE.DEFAULTS.armorOriginX), __MCF_SCOPE.DEFAULTS.armorOriginX, -100000, 100000)
     s.armorOriginY = __MCF_SCOPE.Num(Read("armorOriginY", nil, __MCF_SCOPE.DEFAULTS.armorOriginY), __MCF_SCOPE.DEFAULTS.armorOriginY, -100000, 100000)
 -- 副手槽：1 个，默认在玩家模型右下角的小格
-    s.offhandSlots = __MCF_SCOPE.Bool(Read("offhandSlots", nil, __MCF_SCOPE.DEFAULTS.offhandSlots), __MCF_SCOPE.DEFAULTS.offhandSlots)
+-- 总开关禁用时强制隐藏，优先于单独的 offhandSlots
+    local offhandDisabled = inv ~= nil and inv.offhandDisabled == true
+    s.offhandSlots = (offhandDisabled ~= true)
+        and __MCF_SCOPE.Bool(Read("offhandSlots", nil, __MCF_SCOPE.DEFAULTS.offhandSlots), __MCF_SCOPE.DEFAULTS.offhandSlots)
     s.offhandOriginX = __MCF_SCOPE.Num(Read("offhandOriginX", nil, __MCF_SCOPE.DEFAULTS.offhandOriginX), __MCF_SCOPE.DEFAULTS.offhandOriginX, -100000, 100000)
     s.offhandOriginY = __MCF_SCOPE.Num(Read("offhandOriginY", nil, __MCF_SCOPE.DEFAULTS.offhandOriginY), __MCF_SCOPE.DEFAULTS.offhandOriginY, -100000, 100000)
     s.iconSize = __MCF_SCOPE.Num(Read("iconSize", nil, __MCF_SCOPE.DEFAULTS.iconSize), __MCF_SCOPE.DEFAULTS.iconSize, 1, 4096)

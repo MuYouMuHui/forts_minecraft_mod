@@ -394,7 +394,20 @@ function H.LootPool()
     H.poolCache = pool
     return pool
 end
+-- 单个物品的最大堆叠数。
+-- ★ 必须与容器事务校验用的是同一个来源（mcf_items_max_stack）：
+--   配置表只写 maxStack，而权威函数还会把工具 / 护具强制压成 1。
+--   两边口径不一致时，箱子里就会存下"数量超过上限"的格子，
+--   玩家取物时整笔事务被拒，界面显示"本次操作已回滚"。
 local function MaxStackOf(name)
+    if type(name) ~= "string" or name == "" then return 1 end
+    if type(mcf_items_max_stack) == "function" then
+        local ok, value = MCF_Invoke(mcf_items_max_stack, name)
+        if ok then
+            local n = tonumber(value)
+            if n ~= nil and n >= 1 then return math.floor(n) end
+        end
+    end
     local items = ItemConfig()
     local def = items ~= nil and items[name] or nil
     local n = def ~= nil and tonumber(def.maxStack) or 64

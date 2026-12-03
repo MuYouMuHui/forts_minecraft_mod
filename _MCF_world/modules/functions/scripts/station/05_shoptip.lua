@@ -165,8 +165,27 @@ end
 -- 鼠标指着面板上的哪一格？返回 { key, item, count, label, price, level } 或 nil。
 -- 与旧实现唯一的区别：不再自己算文案，只把"这一格是什么"报出去。
 -- 命中优先级：商店/箱子格 → 熔炉三格 → 玩家物品栏（背包 27 + 快捷栏 9）。
+-- 词条：容器格 / 背包格里的 entry.ench 可能是等级表也可能是包串，
+-- 跨模组只送包串（嵌套表过 CallScript 不稳），空 = 这件东西没有词条。
+local function TipEnchPack(ench)
+    if type(ench) == "string" then
+        if ench ~= "" then return ench end
+        return nil
+    end
+    if type(ench) == "table" and type(MCF_ENCH) == "table"
+        and type(MCF_ENCH.Pack) == "function" then
+        local pack = MCF_ENCH.Pack(ench)
+        if type(pack) == "string" and pack ~= "" then return pack end
+    end
+    return nil
+end
 local function SlotTargetAt(mx, my)
     local kind = ST.kind
+-- 附魔台 / 铁砧：容器格与按钮由 87_ench 回答；没命中就继续走下面的物品栏段
+    if kind == "ench" and type(ST.EnchSlotTarget) == "function" then
+        local enchTarget = ST.EnchSlotTarget(mx, my)
+        if enchTarget ~= nil then return enchTarget end
+    end
 -- 商店 / 箱子：上排 27 格
     if kind == "shop" or kind == "chest" then
         local index = ST.ChestSlotAt(mx, my)
@@ -191,7 +210,8 @@ local function SlotTargetAt(mx, my)
             if type(entry) == "table" and type(entry.item) == "string"
                 and StackCount(entry) > 0 then
                 return { key = "chest" .. tostring(index), item = entry.item,
-                    count = StackCount(entry), dur = tonumber(entry.dur) }
+                    count = StackCount(entry), dur = tonumber(entry.dur),
+                    ench = TipEnchPack(entry.ench) }
             end
             return nil
         end
@@ -205,7 +225,8 @@ local function SlotTargetAt(mx, my)
             if type(stack) == "table" and type(stack.item) == "string"
                 and StackCount(stack) > 0 then
                 return { key = "furnace-" .. tostring(field), item = stack.item,
-                    count = StackCount(stack), dur = tonumber(stack.dur) }
+                    count = StackCount(stack), dur = tonumber(stack.dur),
+                    ench = TipEnchPack(stack.ench) }
             end
             return nil
         end
@@ -217,7 +238,8 @@ local function SlotTargetAt(mx, my)
         if type(entry) == "table" and type(entry.item) == "string"
             and StackCount(entry) > 0 then
             return { key = "bag" .. tostring(slot), item = entry.item,
-                count = StackCount(entry), dur = tonumber(entry.dur) }
+                count = StackCount(entry), dur = tonumber(entry.dur),
+                ench = TipEnchPack(entry.ench) }
         end
         return nil
     end
@@ -253,6 +275,9 @@ local function SlotTipData(target, cheapKey)
         level = level,
 -- 耐久随条目带出：容器里的工具显示真实耐久（不是满耐久）
         dur = target.dur,
+-- 词条随条目带出：不传这一段，铁砧打上词条 / 附魔台附过魔的东西在提示框里
+-- 就是一件"干净物品"（词条只存在数据里，界面上一个字的痕迹都没有）。
+        ench = target.ench,
     })
     if type(rows) ~= "table" or type(rows.rows) ~= "table" or #rows.rows == 0 then
 -- 记 false 并设一个短的重试窗口：对端真没装时不会每帧刷跨模组调用，
@@ -267,7 +292,8 @@ end
 -- 画 / 更新 / 收起提示框；每帧调（只在鼠标换格 / 内容变化时才真正重建）
 local function SlotTipFrame()
     if ST.visible ~= true
-        or (ST.kind ~= "shop" and ST.kind ~= "chest" and ST.kind ~= "furnace") then
+        or (ST.kind ~= "shop" and ST.kind ~= "chest" and ST.kind ~= "furnace"
+            and ST.kind ~= "ench") then
         ShopTipDelete()
         return
     end
@@ -289,6 +315,7 @@ local function SlotTipFrame()
         .. "|" .. tostring(target.item) .. "|" .. tostring(math.floor(tonumber(target.count) or 0))
         .. "|" .. tostring(target.price or 0) .. "|" .. tostring(ST.shopLevel or 0)
         .. "|" .. tostring(math.floor(tonumber(target.dur) or 0))
+        .. "|" .. tostring(target.ench or "")
     local data = SlotTipData(target, cheapKey)
     if data == nil then
         ShopTipDelete()
@@ -388,9 +415,6 @@ local ST_HOVER_SPRITES = { "MCFP_HOVER_2", "MCFP_HOVER_BORDER", "MCF_GRID_TEX" }
 local function HoverFurnaceSlots()
     return E.FURNACE_SLOTS or {}
 end
-local HOVER_ICON = E.ICON
-local HOVER_X = E.X
-local HOVER_Y = E.Y
 local function SlotHoverDelete()
     WithScreen(function()
         DeleteOne("", ST_HOVER)
@@ -399,6 +423,10 @@ end
 -- 鼠标指着哪一格？返回 (x, y, w, h) 屏幕像素矩形，或 nil。
 local function SlotHoverRectAt(mx, my)
     local kind = ST.kind
+-- 附魔台 / 铁砧：容器格 + 物品栏都由 87_ench 一次算完（空格也要亮）
+    if kind == "ench" and type(ST.EnchHoverRect) == "function" then
+        return ST.EnchHoverRect(mx, my)
+    end
     if kind == "shop" or kind == "chest" then
         local index = ST.ChestSlotAt(mx, my)
         if index ~= nil then return ST.ChestSlotRect(index) end
@@ -407,14 +435,14 @@ local function SlotHoverRectAt(mx, my)
         if field ~= nil then
             local fpos = HoverFurnaceSlots()[field]
             if fpos == nil then return nil end
-            local x = HOVER_X + fpos.x * 2
-            local y = HOVER_Y + fpos.y * 2
+            local x = E.X + fpos.x * E.Unit
+            local y = E.Y + fpos.y * E.Unit
 -- 产物格的命中矩形带 +8/+8 偏移（30_inventory.FurnaceSlotAt 同款），框必须对齐它
             if field == "output" then
-                x = x + 8
-                y = y + 8
+                x = x + 4 * E.Unit
+                y = y + 4 * E.Unit
             end
-            return x, y, HOVER_ICON, HOVER_ICON
+            return x, y, E.ICON, E.ICON
         end
     end
     local slot = ST.InvSlotAt(mx, my)
@@ -425,7 +453,8 @@ local function SlotHoverRectAt(mx, my)
 end
 local function SlotHoverFrame()
     if ST.visible ~= true
-        or (ST.kind ~= "shop" and ST.kind ~= "chest" and ST.kind ~= "furnace") then
+        or (ST.kind ~= "shop" and ST.kind ~= "chest" and ST.kind ~= "furnace"
+            and ST.kind ~= "ench") then
         SlotHoverDelete()
         return
     end

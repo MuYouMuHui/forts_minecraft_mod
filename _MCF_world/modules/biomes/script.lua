@@ -1663,11 +1663,34 @@ local function MarkNaturalSettled()
     State.natural.done = true
     State.natural.busy = false
 end
+-- 无存档却已是重进：世界早跑过一段时间，不补生成结构。
+-- ★ 判据**不再是帧号**（同步规范 §5.2 / §7.7）：帧号是本机发散值，中途加入的
+--   客户端首个物理帧可能是 0/1，全新一局也可能是 2。改问框架的本局标记
+--   （CallFramework("mcf_battle_state")）：框架还没给出结论就保持 bootPending，
+--   下一物理帧再来问 —— 绝不自己猜，猜错一次就是"整片树林铺到已有世界上"。
+local battleProbeTries = 0
+local function BattleExisting()
+    battleProbeTries = battleProbeTries + 1
+    local st = CallFramework("mcf_battle_state", {})
+    if type(st) == "table" and st.settled == true then
+        return st.fresh ~= true, true
+    end
+-- 框架迟迟不给结论（子模组单独装载 / 框架被禁用）：超预算后按"已有世界"处理
+    if battleProbeTries > 100 then
+        U.Log("battle state probe timed out, assuming existing world")
+        return true, true
+    end
+    return false, false
+end
 -- 首个物理帧：data 此时才可用，据此判定新局 / 重进
 function MCFBiomes.Boot(frame)
     if bootPending ~= true then return false end
     if MCFScriptDisabled() then return false end
+-- 先问框架要本局身份：拿不到结论就**不写任何 data**，下一帧重来
+    local existing, settled = BattleExisting()
+    if settled ~= true then return false end
     bootPending = false
+    battleProbeTries = 0
     if type(data) ~= "table" then data = {} end
     if type(data.mcfBiomes) == "table" then
         UseState(data.mcfBiomes)
@@ -1721,8 +1744,8 @@ function MCFBiomes.Boot(frame)
         started = false, done = false, plan = {}, cursor = 1,
         busy = false, placed = 0, cells = 0, chests = 0,
     }
--- 无存档却已是重进（frame > 1）：世界早跑过一段时间，不补生成结构
-    if (tonumber(frame) or 0) > 1 then MarkNaturalSettled() end
+-- 无存档却已是重进（框架的本局标记说"已有对局"）：世界早跑过一段时间，不补生成结构
+    if existing == true then MarkNaturalSettled() end
     U.LogBoth("biome module " .. tostring(State.version) .. " loaded", L"[MCF] 群系模块 ", State.version, L" 已加载")
 -- ASCII 构建标记：log.txt 里能直接确认这一局加载的是不是新脚本
 -- （LogW 在本版本不可用，中文那行不会出现在日志里）
@@ -1731,6 +1754,7 @@ function MCFBiomes.Boot(frame)
 end
 function MCFBiomes.OnRestart()  -- 新战局清掉本局存档，下一物理帧按新局重读
     bootPending = true
+    battleProbeTries = 0
     if type(data) == "table" then data.mcfBiomes = nil end
 end
 function MCFBiomes.Update(frame)
