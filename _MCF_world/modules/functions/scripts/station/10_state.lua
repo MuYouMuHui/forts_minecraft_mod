@@ -151,8 +151,11 @@ local function DropFurnaceContents(key, state)
     if type(state.brokenSeed) == "string" and state.brokenSeed ~= "" then
         stamp = "act_" .. state.brokenSeed
     else
-        data.mcfContainerDropSequence = (data.mcfContainerDropSequence or 0) + 1
-        stamp = tostring(data.mcfContainerDropSequence)
+-- 没有共同批次戳时按"格子 + 校验周期"拼一个各端一致的键：
+-- 本机自增序号会让各端生成不同的掉落键，谁先认领谁拿走，其余端各吐一份。
+        local frame = math.floor(tonumber(ST.frame) or 0)
+        stamp = string.format("cell_%d_%d_%d", math.floor(tonumber(state.col) or 0),
+            math.floor(tonumber(state.row) or 0), frame - frame % 50)
     end
     local fields = { "input", "fuel", "output" }
     for i = 1, #fields do

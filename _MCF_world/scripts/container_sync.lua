@@ -15,6 +15,7 @@ if type(ST) ~= "table" or type(B) ~= "table" then
 end
 C.localStates = {}  -- 本机未确认的容器副本
 C.appliedSeq = {}  -- 每个玩家已提交到共同容器的最大事务号 同号重放直接跳过
+C.undo = {}  -- 已落地容器写入的旧值 供事务后半段失败时回退
 local furnaceFields = { "input", "fuel", "output" }  -- 固定顺序的熔炉槽位
 local FURNACE_DEPOSIT_BOUNCE = false  -- 熔炉放入弹回开关 已关闭（曾开启导致放入必被拒） 要临时禁用熔炉收纳再改 true
 local ROOTS = { H = "mcfChests", E = "mcfEnderChests", F = "mcfFurnace" } -- 稳定容器键
@@ -62,6 +63,9 @@ local function LangPickCs(zh, en)  -- 容器状态文案按语言三选一
 end
 local function CSLog(text) -- 容器诊断走现有 Debug 入口
     if MCFLog then MCFLog.Debug("Container", text) end
+end
+local function CSWarn(text) -- 拒绝原因必须落盘：Debug 默认关闭，丢在这里就再也查不到
+    if type(MCFLog) == "table" and type(MCFLog.Warn) == "function" then MCFLog.Warn("Container", text) end
 end
 local function Copy(value)  -- 复制容器纯数据 防止本地界面写回共同表
     if type(value) ~= "table" then return value end
@@ -199,6 +203,22 @@ function C.Local(kind, col, row, create)  -- UI 只能拿到预测副本 永远�
     end
     return cached.state
 end
+-- 物理帧里固定面板归属：UI 回调里跨脚本取 pid 不可靠，缓存建早了会没有 owner，
+-- 那种缓存里的本地编辑永远进不了事务（背包扣了、容器没扣）。
+function C.PinOwner(pid)
+    pid = tonumber(pid)
+    if pid == nil or pid < 1 then return false end
+    local known = tonumber(ST.pid)
+    if known == nil or known < 1 then
+        ST.pid = pid
+        known = pid
+    end
+    if known ~= pid then return false end  -- 面板正被另一名玩家使用，不认领
+    for _, cached in pairs(C.localStates) do
+        if cached.owner == nil then cached.owner = pid end
+    end
+    return true
+end
 function mcf_container_pending(pid)  -- 返回本机容器变化 供背包事务一起提交
     local lines = {}  -- 固定顺序的容器变更记录
     local keys = {}  -- 本地容器缓存键
@@ -206,6 +226,12 @@ function mcf_container_pending(pid)  -- 返回本机容器变化 供背包事务
     table.sort(keys)
     for keyIndex = 1, #keys do  -- 稳定次序遍历本地容器
         local cached = C.localStates[keys[keyIndex]]  -- 当前容器缓存
+-- 打开的正是这个容器且 pid 就是本机面板归属：把归属不明的缓存收编，
+-- 否则它上面的编辑会被静默丢弃（旧值不匹配的整笔事务回滚）。
+        if cached.owner == nil and ST.cell ~= nil and tonumber(ST.pid) == tonumber(pid)
+            and tonumber(ST.cell.col) == tonumber(cached.col) and tonumber(ST.cell.row) == tonumber(cached.row) then
+            cached.owner = tonumber(pid)
+        end
         if tonumber(cached.owner) == tonumber(pid) then
             local before = Slots(cached.kind, cached.base)  -- 本地编辑前的共同值
             local after = Slots(cached.kind, cached.state)  -- 本地目标值
@@ -237,6 +263,15 @@ function mcf_container_pending(pid)  -- 返回本机容器变化 供背包事务
                         end
                     end
                     lines[#lines + 1] = line
+                end
+            end)
+        elseif cached.owner == nil then
+-- 归属不明：本地有编辑也发不出去，记一条告警便于定位（正常路径由 PinOwner 收编）
+            local before, after = Slots(cached.kind, cached.base), Slots(cached.kind, cached.state)
+            Each(cached.kind, function(index)
+                if not SameSlot(before[index], after[index]) then
+                    CSWarn("orphan edit kind=" .. tostring(cached.kind) .. " cell=" .. tostring(cached.col) .. ":" .. tostring(cached.row)
+                        .. " slot=" .. tostring(index) .. " pid=" .. tostring(pid))
                 end
             end)
         end
@@ -370,9 +405,17 @@ function mcf_container_apply(lines, pid, seq, frame, world, caps, team)
     C.frame = frame
     local key = tostring(pid) -- 玩家事务去重水位
     local number = tonumber(seq)
-    if not number or number <= (C.appliedSeq[key] or 0) then return false end
+    if not number or number <= (C.appliedSeq[key] or 0) then
+        CSWarn("apply skip dup pid=" .. key .. " seq=" .. tostring(seq) .. " applied=" .. tostring(C.appliedSeq[key]))
+        return false
+    end
     local writes = Plan(lines, pid, caps)
-    if not writes then return false end
+    if not writes then
+        CSWarn("apply rejected by plan pid=" .. key .. " seq=" .. tostring(seq) .. " lines=" .. table.concat(lines, ";"))
+        return false
+    end
+-- 先记住每格的旧值：背包段或掉落段出错时按这份回退，避免只落地了容器那一半
+    local undo = {}
     for i = 1, #writes do
         local change = writes[i]
         local op, root = change.op, roots[change.op.kind]
@@ -390,6 +433,7 @@ function mcf_container_apply(lines, pid, seq, frame, world, caps, team)
                 data[root] = {}
                 all = data[root]
             else
+                CSWarn("apply root missing kind=" .. tostring(op.kind) .. " pid=" .. key)
                 return false
             end
         end
@@ -404,6 +448,8 @@ function mcf_container_apply(lines, pid, seq, frame, world, caps, team)
         end
         if not state then state = Blank(op.kind, op.col, op.row) end
         all[change.key] = state
+        undo[#undo + 1] = { kind = op.kind, key = change.key, index = op.index,
+            value = Copy(Slots(op.kind, state)[op.index]), existed = type(state[op.index]) == "table" }
         if op.kind == "T" or op.kind == "V" then
             local value = change.value
             if value and type(value.ench) == "string" then value.ench = MCF_ENCH.Unpack(value.ench) end
@@ -419,6 +465,34 @@ function mcf_container_apply(lines, pid, seq, frame, world, caps, team)
         state.writeFrame = frame
     end
     C.appliedSeq[key] = number
+    C.undo[number] = undo
+    local pendingUndo, oldest = 0, nil
+    for s in pairs(C.undo) do
+        pendingUndo = pendingUndo + 1
+        if oldest == nil or s < oldest then oldest = s end
+    end
+    if pendingUndo > 8 and oldest ~= nil and oldest ~= number then C.undo[oldest] = nil end
+    return true
+end
+-- 事务后半段失败时撤销已落地的容器写入（容器先于背包提交，不能只留一半）。
+function mcf_container_undo(pid, seq)
+    local number = tonumber(seq)
+    if number == nil then return false end
+    local undo = C.undo and C.undo[number]
+    if type(undo) ~= "table" then return false end
+    C.undo[number] = nil
+    for i = #undo, 1, -1 do
+        local entry = undo[i]
+        local all = Store(entry.kind)
+        local state = all and all[entry.key]
+        if state ~= nil then
+            local slots = Slots(entry.kind, state)
+            slots[entry.index] = entry.existed and Copy(entry.value) or nil
+        end
+    end
+    local key = tostring(pid)
+    if C.appliedSeq[key] == number then C.appliedSeq[key] = number - 1 end
+    CSWarn("container undo pid=" .. key .. " seq=" .. tostring(number))
     return true
 end
 -- 整笔预测回滚时容器与背包要恢复到同一个共同基线。
@@ -432,9 +506,11 @@ function mcf_container_rollback(pid)
     end
     return true
 end
-function mcf_container_ack(lines, accepted, pid)  -- 收到共同结果后只重建本地预测 容器本身不在这里修改
+function mcf_container_ack(lines, accepted, pid, seq)  -- 收到共同结果后只重建本地预测 容器本身不在这里修改
+    local number = tonumber(seq)
+    if number ~= nil and C.undo ~= nil then C.undo[number] = nil end
     if accepted ~= true then
-        if MCFLog then MCFLog.Count("container_reject") end
+        CSWarn("reject pid=" .. tostring(pid) .. " seq=" .. tostring(seq) .. " ops=" .. table.concat(lines, ";"))
     end
     local merged = true -- 后续手势是否仍可完整保留
     local sawOp = false  -- 本次事务是否真的包含容器操作
@@ -517,16 +593,18 @@ ST.TickFurnaces = function(frame)  -- 用共同帧号防止重连或重复更新
     data = data or {}
     if data.mcfFurnaceFrame == frame then return end
     data.mcfFurnaceFrame = frame
+-- 面板开着时每帧固定归属：右键开面板那一帧取不到 pid 的话，之后的编辑会变成无主缓存
+    if ST.cell ~= nil and type(B.PlayerId) == "function" then C.PinOwner(B.PlayerId()) end
     return oldTick(frame)
 end
 local oldLoad = Load  -- 根脚本原始加载入口
 Load = function(gameStart)  -- 进入和重连时仅重建本地容器缓存
-    C.localStates, C.appliedSeq, C.repair, C.world, C.frame = {}, {}, nil, nil, nil
+    C.localStates, C.appliedSeq, C.undo, C.repair, C.world, C.frame = {}, {}, {}, nil, nil, nil
     return oldLoad(gameStart)
 end
 local oldRestart = OnRestart
 OnRestart = function(...)
-    C.localStates, C.appliedSeq, C.repair, C.world, C.frame = {}, {}, nil, nil, nil
+    C.localStates, C.appliedSeq, C.undo, C.repair, C.world, C.frame = {}, {}, {}, nil, nil, nil
     return oldRestart(...)
 end
 -- 容器只从完整校验过的字节流恢复，各对象原子应用。

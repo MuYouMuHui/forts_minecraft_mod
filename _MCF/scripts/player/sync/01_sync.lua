@@ -275,8 +275,9 @@ function N.Rebase(pid, base, accepted)
                         nextState.wornDur[index] = rec.wornDur and rec.wornDur[index]
                         nextState.wornEnch[index] = rec.wornEnch and rec.wornEnch[index]
                     end
-                else
-                    -- 相同目标值也可能源于另一笔发货，不能只保留移动的一端。
+                elseif not (N.Equal(current, actual) and ld == cd and le == ce) then
+-- 已提交（预测值 == 共同值）按共同值收口即可，不算冲突；
+-- 旧写法把"刚提交成功"也当冲突，于是每笔成功事务都触发一次容器回滚。
                     conflict = true
                 end
             end
@@ -801,6 +802,8 @@ function N.Apply(pid, body, seq)  -- 在共同事件内先验证全部操作 再
         TxReject("tx_container")
         return false
     end
+-- 容器已经落地：背包段或掉落段一旦抛错就整笔回退容器，不能只留容器那一半
+    local commitOk, commitErr = pcall(function()
     local offhandChanged = false -- 副手刷新帧只随实际写入改变
     for index = 1, #writes do  -- 验证全部通过后提交背包变化
         local change = writes[index]  -- 当前槽位变更
@@ -851,6 +854,15 @@ function N.Apply(pid, body, seq)  -- 在共同事件内先验证全部操作 再
     end
     N.BumpInventory(rec)
     N.Aggregate(rec)
+    end)
+    if not commitOk then
+        if #containers > 0 then WorldCall("mcf_container_undo", tonumber(pid), seq) end
+        TxReject("tx_commit_error")
+        if type(MCFLog) == "table" and type(MCFLog.Err) == "function" then
+            MCFLog.Err("Tx", "commit error seq=" .. tostring(seq) .. " " .. tostring(commitErr))
+        end
+        return false
+    end
     return true
 end
 function N.Acknowledge(pid, seq, accepted)  -- 本地确认只更新预测界面 不修改共同结果
@@ -863,7 +875,7 @@ function N.Acknowledge(pid, seq, accepted)  -- 本地确认只更新预测界面
     local ok = MCF_Invoke(function()
         N.CaptureCursors()
         if pending.container and #pending.container > 0
-            and WorldCall("mcf_container_ack", pending.container, accepted, tonumber(pid)) ~= true then
+            and WorldCall("mcf_container_ack", pending.container, accepted, tonumber(pid), pending.sequence) ~= true then
             accepted = false
         end
         N.Rebase(pid, pending.snapshot, accepted)
