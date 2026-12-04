@@ -335,7 +335,7 @@ local function MoveFurnaceToInv(field, rightOrCount)
     local stack = type(state) == "table" and state[field] or nil
     local have = StackCount(stack)
     if have <= 0 then
-        ST.status = StT("slot_empty")
+-- 需求 2026-12-04：点空格子静默返回，不再写「这一格是空的」（原版没有这行字）
         return false
     end
     local item = stack.item
@@ -391,7 +391,7 @@ function ST.ClickInventorySlot(slot, right)
     if IsFuel(entry.item) then
         return MoveInvToFurnace(slot, "fuel", right)
     end
-    ST.status = StT("not_smeltable_fuel", B.ItemLabel(entry.item))
+-- 需求 2026-12-04：既不能烧也不是燃料的物品，点了就当没点，不再写提示
     return false
 end
 -- 点熔炉格
@@ -407,8 +407,7 @@ function ST.FurnaceShiftTake(field, right)
     local stack = type(state) == "table" and state[field] or nil
     local have = StackCount(stack)
     if have <= 0 then
-        ST.status = StT("slot_empty")
-        return false
+        return false  -- 空格子：静默（需求 2026-12-04，不再写「这一格是空的」）
     end
     local want = have
     if right then want = math.max(1, math.ceil(have / 2)) end
