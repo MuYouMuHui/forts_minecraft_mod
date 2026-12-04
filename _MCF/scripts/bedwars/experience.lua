@@ -439,6 +439,20 @@ function E.Reserve()
     return barH + gap + 2
 end
 local ShouldShow = E.ShouldShow
+-- 起床战争局判定：必须是床战局，且商店村民表已经布好。
+-- 只判 data.mcfBWVillagers 不够：那张表会从上一局床战留到下一局。
+local function InBedwars()
+    if type(data) ~= "table" then return false end
+    if type(data.mcfBWVillagers) ~= "table" or #data.mcfBWVillagers == 0 then
+        return false
+    end
+    if type(Grid) == "table" and type(Grid.Mode) == "table"
+        and type(Grid.Mode.Current) == "function" then
+        local ok, mode = MCF_Invoke(Grid.Mode.Current)  -- 调用结果 / 当前模式 id
+        if ok and mode ~= nil then return tostring(mode) == "bedwars" end
+    end
+    return tostring(data.mcfMode or "") == "bedwars"
+end
 -- 背包矿石自动兑换
 -- 需求：每 25 帧检查一次玩家背包，里面只要有铁 / 金 / 钻石 / 绿宝石就自动换成经验。
 -- 为什么不能只靠"掉落物 key 前缀"：商店 / 箱子 / 队友丢过来的矿石都不带 bw_ 前缀，
@@ -459,8 +473,8 @@ function E.TickInventory(actor, frame)
     local cfg = Cfg()
     if type(cfg) ~= "table" or cfg.Enabled == false then return 0 end
     if type(cfg.Values) ~= "table" then return 0 end
-    -- 只在床战局生效（这条判断同时管着"这一局真的布了商店村民"）
-    if not ShouldShow() then return 0 end
+    -- 床战专属兑换：经验条在其它模式也会显示，必须单独判模式。
+    if not InBedwars() or VotingNow() or LoadingScreenUp() then return 0 end
     -- 间隔取自 config/mode.lua 的 BedWars.InventoryConvertFrames（默认 25 帧 = 1 秒）
     local every = 25
     if type(Mode) == "table" and type(Mode.config) == "table"
