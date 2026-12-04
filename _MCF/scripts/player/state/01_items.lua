@@ -550,7 +550,15 @@ function __MCF_SCOPE.BonusStartItems(inv)  -- 条件开局包判定
         end
         if not hit then return {} end
     end
-    return __MCF_SCOPE.NormalizeItemList(list)
+    local out = __MCF_SCOPE.NormalizeItemList(list)
+-- 附魔拓展专属物品（铁砧 / 附魔台 / 书架）的方块本体由 _MCF_enchant 注册：
+-- 没装拓展就整条剔掉，否则开局发一个放不出来的空壳物品。
+    if type(MCFItems) == "table" and type(MCFItems.IsAvailable) == "function" then
+        for i = #out, 1, -1 do
+            if MCFItems.IsAvailable(out[i].item) ~= true then table.remove(out, i) end
+        end
+    end
+    return out
 end
 function __MCF_SCOPE.ConfiguredStartItems()  -- 返回规范化后的数组；配置写错就返回空表，不会影响模组启动。
     local inv = nil

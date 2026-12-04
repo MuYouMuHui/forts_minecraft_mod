@@ -96,8 +96,8 @@ do
         { "bucket", 1 },  -- 空桶
         { "water_bucket", 1 },  -- 水桶
         { "lava_bucket", 1 },  -- 岩浆桶
-        { "anvil", 1 },  -- 铁砧（方块本体由附魔拓展注册）
-        { "enchanting_table", 1 },  -- 附魔台（方块本体由附魔拓展注册）
+        { "anvil", 1 },  -- 铁砧（方块本体由附魔拓展注册；没装拓展会被自动剔掉）
+        { "enchanting_table", 1 },  -- 附魔台（同上，条件见 scripts/player/state/01_items.lua 的 BonusStartItems）
         { "lapis_lazuli", 64 },  -- 青金石一组（附魔台耗材）
 -- 带词条的护具：ench 为 { 词条 id = 等级 }，耐久按物品定义取满值
         { item = "golden_helmet", count = 1, ench = { protection = 4 } },  -- 金头盔
