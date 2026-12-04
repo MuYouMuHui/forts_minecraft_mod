@@ -376,6 +376,13 @@ local function Plan(lines, pid, caps)
         local old = Slots(op.kind, state)[op.index]
         local item, count = Stack(old)
         local nextItem, nextCount, dur, ench = op.item, op.count, op.newDur, op.newEnch
+-- 需求 2026-12-04：熔炉槽位现在有两条腿（背包事务 + 槽位广播）。广播可能先把
+-- 目标值落进共同容器，事务随后到达时"旧值"已经对不上 —— 只要当前值就是目标值，
+-- 这一条就算已应用，直接跳过写入。绝不能让它走旧值不匹配的分支整笔拒绝：
+-- 那会把同一笔事务里的背包段一起回滚，表现就是"拿什么消失什么"。
+        local alreadyApplied = item == op.item and count == op.count
+            and DurOf(old) == op.newDur and EnchOf(old) == op.newEnch
+        if not alreadyApplied then
 -- 需求 2026-12-01：词条也是格子状态，旧值必须精确对上才允许写（否则各端会分歧）
         if item ~= op.oldItem or count ~= op.oldCount or DurOf(old) ~= op.oldDur
             or EnchOf(old) ~= op.oldEnch then
@@ -393,8 +400,28 @@ local function Plan(lines, pid, caps)
         if nextCount < 0 or (nextCount > 0 and (type(limit) ~= "number" or nextCount > limit)) then return nil end
         local value = nextCount > 0 and { item = nextItem, count = nextCount, dur = dur, ench = ench } or nil
         writes[#writes + 1] = { op = op, key = key, value = value }
+        end
     end
     return writes
+end
+-- 提交 / 回退之后把熔炉三格的"真值"再广播一遍（需求 2026-12-04）：
+-- 放料时的槽位广播可能先于背包事务到达别的端，事务若被回退，那一端还停在
+-- 中间值上 —— 这里补发一次就能拉回来。各端都会发，允许重复（收端幂等）。
+local function BroadcastFurnaceKeys(keys)
+    if type(keys) ~= "table" or #keys == 0 then return 0 end
+    if type(ST.BroadcastState) ~= "function" then return 0 end
+    local done, sent = {}, 0
+    for index = 1, #keys do
+        local key = keys[index]
+        if not done[key] then
+            done[key] = true
+            local all = Store("F")
+            local state = all and all[key]
+            if type(state) == "table" then MCF_Invoke(ST.BroadcastState, state) end
+            sent = sent + 1
+        end
+    end
+    return sent
 end
 -- 在容器自己所属脚本内预检并一次提交。
 function mcf_container_apply(lines, pid, seq, frame, world, caps, team)
@@ -414,11 +441,13 @@ function mcf_container_apply(lines, pid, seq, frame, world, caps, team)
         CSWarn("apply rejected by plan pid=" .. key .. " seq=" .. tostring(seq) .. " lines=" .. table.concat(lines, ";"))
         return false
     end
+    local furnaceKeys = {}  -- 本次事务碰到的熔炉，提交后统一补发
 -- 先记住每格的旧值：背包段或掉落段出错时按这份回退，避免只落地了容器那一半
     local undo = {}
     for i = 1, #writes do
         local change = writes[i]
         local op, root = change.op, roots[change.op.kind]
+        if op.kind == "F" then furnaceKeys[#furnaceKeys + 1] = change.key end
         local all = Store(op.kind)
         if not all then
             if op.kind == "T" or op.kind == "V" then
@@ -472,6 +501,8 @@ function mcf_container_apply(lines, pid, seq, frame, world, caps, team)
         if oldest == nil or s < oldest then oldest = s end
     end
     if pendingUndo > 8 and oldest ~= nil and oldest ~= number then C.undo[oldest] = nil end
+-- 提交完把熔炉真值再喊一遍（多发无所谓，漏发才是问题）
+    BroadcastFurnaceKeys(furnaceKeys)
     return true
 end
 -- 事务后半段失败时撤销已落地的容器写入（容器先于背包提交，不能只留一半）。
@@ -481,10 +512,12 @@ function mcf_container_undo(pid, seq)
     local undo = C.undo and C.undo[number]
     if type(undo) ~= "table" then return false end
     C.undo[number] = nil
+    local furnaceKeys = {}
     for i = #undo, 1, -1 do
         local entry = undo[i]
         local all = Store(entry.kind)
         local state = all and all[entry.key]
+        if entry.kind == "F" then furnaceKeys[#furnaceKeys + 1] = entry.key end
         if state ~= nil then
             local slots = Slots(entry.kind, state)
             slots[entry.index] = entry.existed and Copy(entry.value) or nil
@@ -492,6 +525,8 @@ function mcf_container_undo(pid, seq)
     end
     local key = tostring(pid)
     if C.appliedSeq[key] == number then C.appliedSeq[key] = number - 1 end
+-- 回退后的真值也要喊一遍：别的端可能已经吃过先发的槽位广播
+    BroadcastFurnaceKeys(furnaceKeys)
     CSWarn("container undo pid=" .. key .. " seq=" .. tostring(number))
     return true
 end
@@ -584,9 +619,10 @@ end
 ST.EnderState = function(create)  -- 末影箱 UI：按玩家取自己那份仓库（与格子坐标无关）
     return C.Local("E", 0, 0, create)
 end
-ST.BroadcastState = function() return true end  -- 熔炉变化由物品事务统一提交
+-- 熔炉槽位同步交回 40_furnace.lua 的广播实现（需求 2026-12-04：放料 / 熔炼 /
+-- 取出统一广播；这里再覆盖成 no-op 的话，容器改动只剩背包事务一条腿）。
+-- 箱子 / 附魔台仍然只走物品事务，保持 no-op。
 ST.BroadcastChestSlot = function() return true end  -- 箱子变化由物品事务统一提交
-ST.ApplySnapshot = function() return false end
 ST.ApplyChestSlot = function() return false end
 local oldTick = ST.TickFurnaces  -- 原始同步熔炼推进函数
 ST.TickFurnaces = function(frame)  -- 用共同帧号防止重连或重复更新时重复燃烧
@@ -595,7 +631,15 @@ ST.TickFurnaces = function(frame)  -- 用共同帧号防止重连或重复更新
     data.mcfFurnaceFrame = frame
 -- 面板开着时每帧固定归属：右键开面板那一帧取不到 pid 的话，之后的编辑会变成无主缓存
     if ST.cell ~= nil and type(B.PlayerId) == "function" then C.PinOwner(B.PlayerId()) end
-    return oldTick(frame)
+    local done = oldTick(frame)
+-- 面板开着时定期补发一次当前三格（需求 2026-12-04：可以多发，不能少发）。
+-- 丢包 / 乱序 / 中途加入造成的偏差，最迟 5 秒后由这条补发拉回来。
+    local tickFrame = tonumber(frame) or 0
+    if ST.cell ~= nil and tickFrame % 125 == 0 and type(ST.BroadcastState) == "function" then
+        local open = ST.FurnaceState(false)
+        if type(open) == "table" then MCF_Invoke(ST.BroadcastState, open) end
+    end
+    return done
 end
 local oldLoad = Load  -- 根脚本原始加载入口
 Load = function(gameStart)  -- 进入和重连时仅重建本地容器缓存

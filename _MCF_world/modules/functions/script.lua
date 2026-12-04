@@ -127,6 +127,16 @@ function MCF_BrewSet(params)
     if type(params) ~= "string" then return end
     MCF_Invoke(mcf_functions_brew_apply, params)
 end
+-- 熔炉单格同步：载荷 = "col|row|slot|count|item|dur|client"
+-- 由 _MCF 根脚本的 MCF_FurnaceSlotSet 经 CallScript 转来（与酿造台同一条链路）。
+-- 收端按绝对值幂等覆盖那一格；burn / cook 不进包，各端按共同帧自己推。
+function mcf_functions_furnace_apply(params)
+    if type(params) ~= "string" or params == "" then return false end
+    if MCFunctions == nil or MCFunctions.Stations == nil then return false end
+    if type(MCFunctions.Stations.FurnaceApplyPacket) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(MCFunctions.Stations.FurnaceApplyPacket, params)
+    return ok and applied == true
+end
 -- 合成接口
 function mcf_functions_version()
     return F.version

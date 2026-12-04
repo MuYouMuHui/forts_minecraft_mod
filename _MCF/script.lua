@@ -216,6 +216,48 @@ function MCF_BrewPump(frame)
     end
     return sent
 end
+-- 熔炉槽位同步：载荷 = "col|row|slot|count|item|dur|client"
+-- 与酿造台同一条链路（根脚本收事件 -> CallScript 转世界侧应用）。
+-- 需求 2026-12-04：放料 / 熔炼 / 取出一律广播；每次改动三格全发（绝对值），
+-- 重复覆盖允许，漏发不允许 —— 收端按绝对值幂等覆盖，多发只是多一次同值写入。
+MCFFurnacePending = MCFFurnacePending or {}
+local function FurnacePush(params)
+    if type(params) ~= "string" or params == "" then return false end
+    if type(MCF_CallScript) ~= "function" or type(MCF_Target) ~= "function" then
+        return false
+    end
+    local ok, applied = MCF_Invoke(MCF_CallScript, MCF_Target("_mcf_functions"), -1,
+        "mcf_functions_furnace_apply", { params }, nil)
+    return ok and applied == true
+end
+function MCF_FurnaceSlotSet(params)
+    if type(params) ~= "string" or params == "" then return false end
+    if FurnacePush(params) then return true end
+    MCFFurnacePending[#MCFFurnacePending + 1] = params
+    return false
+end
+function MCF_FurnacePump(frame)
+    local n = #MCFFurnacePending
+    if n == 0 then return 0 end
+    local list = MCFFurnacePending
+    MCFFurnacePending = {}
+    local sent = 0
+    local i
+    for i = 1, #list do
+        if FurnacePush(list[i]) then
+            sent = sent + 1
+        else
+            MCFFurnacePending[#MCFFurnacePending + 1] = list[i]
+        end
+    end
+    if #MCFFurnacePending > 128 then
+        MCFFurnacePending = {}
+        if type(LogToFile) == "function" then
+            MCF_Invoke(LogToFile, "[MCF.Furnace] backlog dropped")
+        end
+    end
+    return sent
+end
 -- _MSF 设置回调：框架按 CallScript(根脚本, "MCF_MSFOnSetting", { payload }) 调这里。
 -- 只把值落到本机透视模块（纯表现），不写共同 data。
 function MCF_MSFOnSetting(payload)

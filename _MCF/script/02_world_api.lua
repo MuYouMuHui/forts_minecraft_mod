@@ -311,6 +311,10 @@ function Update(frame)
     if type(MCF_BrewPump) == "function" then
         MCF_Invoke(MCF_BrewPump, frame)
     end
+-- 熔炉槽位同步的补投（同一条理由）
+    if type(MCF_FurnacePump) == "function" then
+        MCF_Invoke(MCF_FurnacePump, frame)
+    end
 -- 音效系统：推进本机计时（脚步间隔 / 一次性冷却），并定期重试注册事件
     if Grid.Sound ~= nil then
         MCF_Invoke(Grid.Sound.Update, frame)
@@ -547,6 +551,25 @@ function mcf_brew_broadcast(payload)
         return false
     end
     local ok = MCF_Invoke(Grid.Api.SendEventLater, "MCF_BrewSet", payload,
+        MCF_Target("_mcf"))
+    return ok == true
+end
+-- 熔炉槽位同步的中转入口（MCF_CallScript 入口）
+-- 与 mcf_brew_broadcast 同一条链路：改动产生在玩家面板的嵌套调用里，
+-- 直接 SendScriptEvent 会被丢弃，先入发件箱由物理帧发出。
+-- 需求 2026-12-04：放料 / 熔炼 / 取出统一广播；单格绝对值，重复覆盖幂等。
+function mcf_furnace_broadcast(payload)
+    if type(payload) ~= "string" or payload == "" then return false end
+    if type(Grid) ~= "table" or type(Grid.Api) ~= "table" then return false end
+    if type(Grid.Api.SendEventLater) ~= "function" then return false end
+    if #payload > 120 then
+        if type(LogToFile) == "function" then
+            MCF_Invoke(LogToFile, "[MCF.Furnace] payload too long, dropped: "
+                .. tostring(#payload))
+        end
+        return false
+    end
+    local ok = MCF_Invoke(Grid.Api.SendEventLater, "MCF_FurnaceSlotSet", payload,
         MCF_Target("_mcf"))
     return ok == true
 end

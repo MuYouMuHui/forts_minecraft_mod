@@ -356,6 +356,23 @@ function ST.TickFurnaces(frame)
     local cookFrames = math.max(1, math.floor((tonumber(Config.SmeltSeconds) or 8) * 25))
     local fuels = Config.Fuels or {}
     local maxOutput = tonumber(Config.FurnaceMaxOutput) or 64
+-- 需求 2026-12-04：烧炼（点火 / 结算）也要走广播。只由"本机正开着这只炉子"的
+-- 客户端发：烧炼本身各端按共同帧确定性地推，谁都没开面板时不需要广播；
+-- 有面板开着时由操作方把三格绝对值发出去，其他人无脑幂等覆盖。
+-- 口径：可以多发（收端同值覆盖无副作用），绝不能少发。
+    local openCol, openRow = nil, nil
+    if ST.cell ~= nil then
+        openCol = math.floor(tonumber(ST.cell.col) or 0)
+        openRow = math.floor(tonumber(ST.cell.row) or 0)
+    end
+    local function PanelOpen(state)
+        return openCol ~= nil
+            and openCol == math.floor(tonumber(state.col) or 0)
+            and openRow == math.floor(tonumber(state.row) or 0)
+    end
+    local function Broadcast(state)
+        if type(ST.BroadcastState) == "function" then MCF_Invoke(ST.BroadcastState, state) end
+    end
     for _, state in MCF_SortedPairs(data.mcfFurnace) do
         if type(state) == "table" then
             if not U.IsFinite(state.burn) then state.burn = 0 end
@@ -384,6 +401,7 @@ function ST.TickFurnaces(frame)
                     state.burnMax = math.max(1, math.floor(seconds * 25))
                     state.burn = state.burnMax
                     STTickLog("tick ignite cell=" .. tostring(state.col) .. ":" .. tostring(state.row) .. " fuelLeft=" .. tostring(state.fuel and (state.fuel.item .. "x" .. StackCount(state.fuel)) or "0") .. " burnMax=" .. tostring(state.burnMax))
+                    if PanelOpen(state) then Broadcast(state) end  -- 点火吃了一份燃料：面板开着就广播
                 end
             end
 -- 烧炼进度
@@ -407,6 +425,7 @@ function ST.TickFurnaces(frame)
                         if StackCount(state.input) <= 0 then state.input = nil end
                         state.cook = 0
                         STTickLog("tick cook-done cell=" .. tostring(state.col) .. ":" .. tostring(state.row) .. " out=" .. outItem .. "x" .. tostring(outCount) .. " inputLeft=" .. tostring(state.input and (state.input.item .. "x" .. StackCount(state.input)) or "0"))
+                        if PanelOpen(state) then Broadcast(state) end  -- 结算出产物：面板开着就广播
                     end
                 end
             else

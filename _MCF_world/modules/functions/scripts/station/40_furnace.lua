@@ -27,10 +27,20 @@ local function IsFuel(item)
     local fuels = Config.Fuels or {}
     return (tonumber(fuels[item]) or 0) > 0
 end
--- 熔炉槽位同步（玩家手动放料/取料）
-function ST.BroadcastState(state)  -- 确定性逻辑推进，不进快照（否则各端互相覆盖会把进度算乱）。
-    if type(state) ~= "table" or state.col == nil or state.row == nil then return end
-    if type(SendScriptEvent) ~= "function" then return end
+-- 熔炉槽位同步（玩家手动放料/取料、烧炼结算都走这一条）
+-- 需求 2026-12-04：统一广播处理 —— 每次改动把 input / fuel / output 三格各发一条
+-- 单格绝对值小包。发件走 _MCF 的发件箱（面板调用在嵌套上下文里，直接
+-- SendScriptEvent 会被引擎丢掉，见 mcf_brew_broadcast 的同一条注释）。
+-- 口径：可以多发（收端幂等覆盖），绝不能少发。
+local FURNACE_SLOT_CODE = { { "input", "i" }, { "fuel", "f" }, { "output", "o" } }
+local function LocalClientIndex()  -- 本机客户端号（拿不到 = -1，收端按"不跳过"处理）
+    if type(GetLocalClientIndex) ~= "function" then return -1 end
+    local ok, value = MCF_Invoke(GetLocalClientIndex)
+    if not ok or tonumber(value) == nil then return -1 end
+    return math.floor(tonumber(value))
+end
+-- 旧整台快照（8 段 "col|row|ii|ic|fi|fc|oi|oc"）仅剩兜底与兼容用
+local function SnapshotPayload(state)
     local function Pack(stack)
         if type(stack) ~= "table" or type(stack.item) ~= "string"
             or StackCount(stack) <= 0 then
@@ -41,10 +51,47 @@ function ST.BroadcastState(state)  -- 确定性逻辑推进，不进快照（否
     local ii, ic = Pack(state.input)
     local fi, fc = Pack(state.fuel)
     local oi, oc = Pack(state.output)
-    local payload = table.concat({ tostring(state.col), tostring(state.row),
-        ii, ic, fi, fc, oi, oc }, "|")
-    MCF_Invoke(SendScriptEvent, "MCF_FurnaceSet", string.format("%q", payload),
-        MCF_Target("_mcf_functions"), true)
+    return table.concat({ tostring(math.floor(tonumber(state.col) or 0)),
+        tostring(math.floor(tonumber(state.row) or 0)), ii, ic, fi, fc, oi, oc }, "|")
+end
+function ST.BroadcastState(state)
+    if type(state) ~= "table" or state.col == nil or state.row == nil then return false end
+    local col = math.floor(tonumber(state.col) or 0)
+    local row = math.floor(tonumber(state.row) or 0)
+    if col == 0 and row == 0 then return false end
+    local client = LocalClientIndex()
+    local sent = 0
+    for index = 1, #FURNACE_SLOT_CODE do
+        local field, code = FURNACE_SLOT_CODE[index][1], FURNACE_SLOT_CODE[index][2]
+        local stack = state[field]
+        local item, count, dur = "", 0, 0
+        if type(stack) == "table" and type(stack.item) == "string" then
+            count = math.floor(tonumber(stack.count) or 0)
+            if count > 0 then
+                item = stack.item
+                dur = math.floor(tonumber(stack.dur) or 0)
+            else
+                count = 0
+            end
+        end
+        local payload = table.concat({ tostring(col), tostring(row), code,
+            tostring(count), item, tostring(dur), tostring(client) }, "|")
+        local ok = false
+        if type(MCF_CallScript) == "function" and type(MCF_Target) == "function" then
+            local called, result = MCF_Invoke(MCF_CallScript, MCF_Target("_mcf"), -1,
+                "mcf_furnace_broadcast", { payload }, nil)
+            ok = called and result == true
+        end
+        if not ok and type(SendScriptEvent) == "function" then
+-- 中转缺位（老存档 / 半装）时的兜底：直接发整台快照给世界脚本
+            MCF_Invoke(SendScriptEvent, "MCF_FurnaceSet",
+                string.format("%q", SnapshotPayload(state)),
+                MCF_Target("_mcf_functions"), true)
+            ok = true
+        end
+        if ok then sent = sent + 1 end
+    end
+    return sent > 0
 end
 -- 接收端：应用一份槽位快照（幂等覆盖）；本机正开着这个炉子时刷新界面
 function ST.ApplySnapshot(params)
@@ -77,6 +124,60 @@ function ST.ApplySnapshot(params)
         and type(ST.Refresh) == "function" then
         MCF_Invoke(ST.Refresh)
     end
+    return true
+end
+-- 接收端（新格式，单格绝对值）：载荷 = "col|row|slot|count|item|dur|client"
+-- 幂等覆盖：收到的就是这一格的最终值，重复包只是再写一次同样的值。
+-- 自己发出去的回环包按 client 号丢掉（旧数量会把期间刚结算掉的料倒回去）。
+local FURNACE_FIELD_BY_CODE = { i = "input", f = "fuel", o = "output" }
+function ST.FurnaceApplyPacket(params)
+    if type(params) ~= "string" or params == "" then return false end
+    local pieces = {}
+    for piece in (params .. "|"):gmatch("(.-)|") do pieces[#pieces + 1] = piece end
+    if #pieces == 8 then return ST.ApplySnapshot(params) == true end  -- 旧整台快照
+    if #pieces ~= 7 then return false end
+    local col, row = tonumber(pieces[1]), tonumber(pieces[2])
+    local field = FURNACE_FIELD_BY_CODE[pieces[3]]
+    if col == nil or row == nil or field == nil then return false end
+    local count = math.floor(tonumber(pieces[4]) or 0)
+    local item = pieces[5]
+    local dur = math.floor(tonumber(pieces[6]) or 0)
+    local from = tonumber(pieces[7])
+    local mine = LocalClientIndex()
+    if from ~= nil and mine >= 0 and from == mine then return true end
+    if count < 0 or count > 64 then return false end
+    if count > 0 and (type(item) ~= "string" or item == ""
+        or #item > 80 or item:find("[^%w_]")) then return false end
+    if count <= 0 then item, dur = "", 0 end
+    if type(data) ~= "table" then return false end
+    data.mcfFurnace = data.mcfFurnace or {}
+    local colI, rowI = math.floor(col), math.floor(row)
+    local key = KeyOf(colI, rowI)
+    local state = data.mcfFurnace[key]
+    if type(state) ~= "table" then
+        state = { col = colI, row = rowI, burn = 0, burnMax = 0, cook = 0, lit = false }
+        data.mcfFurnace[key] = state
+    end
+    local current = state[field]
+    local have = StackCount(current)
+    local same = have == count and (count == 0
+        or (current.item == item and math.floor(tonumber(current.dur) or 0) == dur))
+    if same then return true end  -- 幂等：已经是这个值，不动
+    if count <= 0 then
+        state[field] = nil
+    else
+        state[field] = { item = item, count = count, dur = dur > 0 and dur or nil }
+    end
+-- 原料格换了内容，烧炼进度就作废（配方可能已经对不上）
+    if field == "input" then state.cook = 0 end
+    STLog("furnace set " .. tostring(key) .. " " .. field .. "="
+        .. tostring(item) .. "x" .. tostring(count) .. " from=" .. tostring(from))
+    if ST.cell ~= nil and math.floor(tonumber(ST.cell.col) or 0) == colI
+        and math.floor(tonumber(ST.cell.row) or 0) == rowI
+        and type(ST.Refresh) == "function" then
+        MCF_Invoke(ST.Refresh)
+    end
+    return true
 end
 -- 往熔炉某个格子放 count 个；返回实际放进去的数量
 -- dur（可选）：新占格时随物品带上的耐久（工具进熔炉不回满）
