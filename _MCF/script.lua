@@ -141,18 +141,35 @@ function MCF_AnvilSuccess(params)
         tonumber(d), tonumber(c), tonumber(r))
     return ok and played == true
 end
--- 沙子 / 铁砧下落：params = "dim|col|row|name"（下移一格）
+-- 沙子 / 铁砧下落（旧包）：params = "dim|col|row|name"（逐格移动，2026-12-04 起停用）
+-- 保留入口只为兼容旧客户端 / 旧存档里排队的包：新模型不逐格搬方块，直接忽略。
 function MCF_GravityMove(params)
     if type(Grid) ~= "table" or type(Grid.Gravity) ~= "table" then return false end
     if type(Grid.Gravity.OnMove) ~= "function" then return false end
     local ok, applied = MCF_Invoke(Grid.Gravity.OnMove, params)
     return ok and applied == true
 end
--- 沙子 / 铁砧落地：params = "dim|col|row|fall|name"
+-- 沙子 / 铁砧落地（旧包）：params = "dim|col|row|fall|name"，只保留落地音效
 function MCF_GravityLand(params)
     if type(Grid) ~= "table" or type(Grid.Gravity) ~= "table" then return false end
     if type(Grid.Gravity.OnLand) ~= "function" then return false end
     local ok, applied = MCF_Invoke(Grid.Gravity.OnLand, params)
+    return ok and applied == true
+end
+-- 沙子 / 铁砧开始下落（新包）：params = "id|dim|col|row|name"
+-- 各端建一张跟随贴图并摘掉起点格（房间广播，toSelf=false）
+function MCF_GravityBegin(params)
+    if type(Grid) ~= "table" or type(Grid.Gravity) ~= "table" then return false end
+    if type(Grid.Gravity.OnBegin) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(Grid.Gravity.OnBegin, params)
+    return ok and applied == true
+end
+-- 沙子 / 铁砧落地结算（新包）：params = "id|dim|col|startRow|endRow|name|fall|hitPid"
+-- 全端按同一个 endRow 静默写入 + 命中名单掩埋 / 扣血
+function MCF_GravitySettle(params)
+    if type(Grid) ~= "table" or type(Grid.Gravity) ~= "table" then return false end
+    if type(Grid.Gravity.OnSettle) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(Grid.Gravity.OnSettle, params)
     return ok and applied == true
 end
 -- 酿造台格子同步：载荷 = "col|row|slot|count|item|extra|client"

@@ -1008,6 +1008,12 @@ local function PlaceOne(nat, entry)
         end
     end
     if deepest == nil then
+-- 地表快照整列为空 = 方块表还没铺好（本机镜像落后 / 世界刚重建）。
+-- 这时把条目一次性丢弃，整张计划会被逐条丢光，表现就是"这一局一颗结构都没有"；
+-- 先原地重试，超预算才放弃。
+        local tries = (tonumber(entry.noSurf) or 0) + 1
+        entry.noSurf = tries
+        if tries < 90 then return "retry" end
         WarnOnce("nosurface:" .. tostring(entry.key),
             "no surface for " .. tostring(entry.key))
         return true
@@ -1042,18 +1048,32 @@ local function PlaceOne(nat, entry)
             minDepth = math.max(2, math.floor(tonumber(depthCfg[1]) or minDepth))
         end
         local depth = math.max(minDepth, math.floor(tonumber(entry.depth) or 12))
--- 地表离世界底部太近时按可用空间收；收不进深板岩层就跳过，不放在石头层
+-- 地表离世界底部太近时按可用空间收
+        local maxDepth
         if down > 0 then
-            local maxDepth = rows - 4 - deepest - height + 1
-            if depth > maxDepth then depth = maxDepth end
+            maxDepth = rows - 4 - deepest - height + 1
         else
-            local maxDepth = deepest - height - 2
-            if depth > maxDepth then depth = maxDepth end
+            maxDepth = deepest - height - 2
         end
+        if maxDepth < 2 then maxDepth = 2 end
+        if depth > maxDepth then depth = maxDepth end
+-- 配置的深度下限是按高图写的（地牢 28 / 矿井 24）。矮图或地表很低时可用层数
+-- 根本不够，照旧直接跳过会让这一类结构在整张图上彻底消失；这里退到可用空间的
+-- 六成（至少 3 格）贴着深层放，实在放不下才跳过。
         if depth < minDepth then
-            Log("skip " .. tostring(entry.key)
-                .. " deepslate depth=" .. tostring(depth))
-            return true
+            local fallback = math.floor(maxDepth * 0.6)
+            if fallback > maxDepth then fallback = maxDepth end
+            if fallback >= 3 then
+                depth = fallback
+                WarnOnce("shallow:" .. tostring(entry.key),
+                    "shallow map for " .. tostring(entry.key)
+                    .. " -> depth=" .. tostring(depth) .. " (room=" .. tostring(maxDepth) .. ")")
+            else
+                Log("skip " .. tostring(entry.key)
+                    .. " deepslate depth=" .. tostring(depth)
+                    .. " room=" .. tostring(maxDepth))
+                return true
+            end
         end
         placedDepth = depth
         baseRow = deepest + down * (height - 1 + depth)

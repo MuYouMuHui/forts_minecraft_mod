@@ -510,6 +510,37 @@ function S.LocalLevel()
     if level < 0 then level = 0 end
     return math.floor(level)
 end
+-- 本机玩家队伍号（引擎 GetLocalTeamId）：只用来算"队伍边"，失败返回 nil
+function S.LocalTeamId()
+    if type(GetLocalTeamId) ~= "function" then return nil end
+    local ok, value = MCF_Invoke(GetLocalTeamId)
+    local teamId = ok and tonumber(value) or nil
+    if teamId ~= nil and teamId > 0 then return math.floor(teamId) end
+-- 引擎接口拿不到时退回会话层给的 1/2 队伍号（只影响显示，购买端仍按真 teamId 校验）
+    local fallback = S.LocalTeam()
+    if type(fallback) == "number" then return math.floor(fallback) end
+    return nil
+end
+-- 队伍边：teamId % MAX_SIDES（与 04_bedwars_api.lua 的 TeamSideOf 同一口径）
+function S.LocalTeamSide()
+    local teamId = S.LocalTeamId()
+    if teamId == nil then return nil end
+    local sides = tonumber(MAX_SIDES) or 2
+    if sides < 1 then sides = 2 end
+    return math.floor(teamId) % sides
+end
+-- 本边当前团队附魔档位（0 = 未解锁）
+function S.LocalTeamEnchant(kind)
+    if type(kind) ~= "string" or kind == "" then return 0 end
+    local side = S.LocalTeamSide()
+    if side == nil then return 0 end
+    if type(data) ~= "table" or type(data.mcfBWTeamEnch) ~= "table" then return 0 end
+    local bucket = data.mcfBWTeamEnch[tostring(side)]
+    if type(bucket) ~= "table" then return 0 end
+    local level = tonumber(bucket[kind]) or 0
+    if level < 0 then level = 0 end
+    return math.floor(level)
+end
 -- 该商店（island）已购买的件数快照由会话层提供；nil = 不限购
 function S.LocalStockUsed(skuId)
     local shop = S.Session()
@@ -522,6 +553,8 @@ end
 -- 剩余库存：nil = 不限购；0 = 已售完
 function S.StockLeft(sku)
     if type(sku) ~= "table" then return nil end
+-- 团队附魔增效按"队伍边"状态锁，不占本店库存（data.mcfBWTeamEnch 才是真源）
+    if type(sku.teamEnchant) == "table" then return nil end
     local cap = tonumber(sku.stock)
     if cap == nil or cap < 1 then return nil end
     local used = 0
@@ -534,6 +567,15 @@ end
 function S.IsDisabled(sku, level)
     if type(sku) ~= "table" then return false, nil end
     if sku.invalid == true then return true, "invalid" end
+-- 团队附魔增效：已买过的档（含更低档）永久灰掉；跳档购买也要灰掉并给出原因
+    if type(sku.teamEnchant) == "table" then
+        local kind = sku.teamEnchant.kind
+        local want = math.floor(tonumber(sku.teamEnchant.level) or 0)
+        local have = S.LocalTeamEnchant(kind)
+        if want < 1 or want > 3 then return true, "invalid" end
+        if have >= want then return true, "team_owned" end
+        if want > have + 1 then return true, "team_locked" end
+    end
     local left = S.StockLeft(sku)
     if left ~= nil and left <= 0 then return true, "stock" end
     local price = tonumber(sku.price) or 1
@@ -765,6 +807,41 @@ function S.SkuTipRows(sku)
         colour = TEXT_COLOUR,
         style = style,
     }
+-- 团队附魔增效：显示本边当前档位 / 需要先买哪一档 / 已解锁
+    if type(sku.teamEnchant) == "table" then
+        local kind = sku.teamEnchant.kind
+        local want = math.floor(tonumber(sku.teamEnchant.level) or 0)
+        local have = S.LocalTeamEnchant(kind)
+        local kindZh = (kind == "sharpness") and "锋利" or "保护"
+        local kindEn = (kind == "sharpness") and "Sharpness" or "Protection"
+        rows[#rows + 1] = {
+            text = string.format(
+                Lang("mcf_shop_team_ench_now",
+                    "团队附魔：%s %s　（本边当前 %s）",
+                    "Team enchant: %s %s (team has %s)"),
+                kindZh, tostring(want), tostring(have)),
+            colour = GREEN_COLOUR,
+            style = style,
+        }
+        if have >= want then
+            rows[#rows + 1] = {
+                text = Lang("mcf_shop_team_ench_owned",
+                    "本边已解锁该档（同一档只能买一次）",
+                    "Already unlocked for your team"),
+                colour = DIM_COLOUR,
+                style = style,
+            }
+        elseif want > have + 1 then
+            rows[#rows + 1] = {
+                text = string.format(
+                    Lang("mcf_shop_team_ench_locked",
+                        "需先解锁 %s %d", "Unlock %s %d first"),
+                    kindZh, have + 1),
+                colour = RED_COLOUR,
+                style = style,
+            }
+        end
+    end
     if sku.invalid == true then
         rows[#rows + 1] = {
             text = Lang("mcf_shop_invalid_item",

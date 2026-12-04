@@ -1650,18 +1650,28 @@ local function UseState(st)  -- 用存档状态接管本机 State
     State.lastPhysicsFrame = nil
     return State
 end
+-- 本局世界序号：换局 +1，用来区分"同一局重进"和"新的一局"
+local function WorldSerialNow()
+    local ret = CallFramework("mcf_api_GetWorldSerial", {})
+    return math.floor(tonumber(ret) or 0)
+end
 -- 结构计划与已铺方块都在存档里：只补完成标志，绝不重建计划
+-- settled / serial：这份"跳过"标记只对当前这一局有效，换局后必须失效并重排
 local function MarkNaturalSettled()
     if type(State.natural) ~= "table" then
-        State.natural = {
-            started = true, done = true, legacy = true,
-            plan = {}, cursor = 1, busy = false,
-        }
-        return
+        State.natural = { plan = {}, cursor = 1, legacy = true }
     end
     State.natural.started = true
     State.natural.done = true
     State.natural.busy = false
+    State.natural.settled = true
+    State.natural.serial = WorldSerialNow()
+end
+-- 本局是否已经"真的计划过结构"：有计划的按完成处理，换局才重排
+local function NaturalPlanned(nat)
+    if type(nat) ~= "table" then return false end
+    if type(nat.plan) == "table" and #nat.plan > 0 then return true end
+    return (tonumber(nat.placed) or 0) > 0
 end
 -- 无存档却已是重进：世界早跑过一段时间，不补生成结构。
 -- ★ 判据**不再是帧号**（同步规范 §5.2 / §7.7）：帧号是本机发散值，中途加入的
@@ -1694,9 +1704,40 @@ function MCFBiomes.Boot(frame)
     if type(data) ~= "table" then data = {} end
     if type(data.mcfBiomes) == "table" then
         UseState(data.mcfBiomes)
--- 存档里没有结构进度（旧档）或计划还没开始的，一律视为已铺完
-        if type(State.natural) ~= "table" or State.natural.started ~= true then
+-- 结构进度：只有"老档完全没有记录"才当作已铺完；记录还在但计划没开始的要让它继续排
+        local nat = State.natural
+        if type(nat) ~= "table" then
             MarkNaturalSettled()
+        else
+            local planned = NaturalPlanned(nat)
+            local armed = false
+-- ① 旧的强制完成标记：没有计划、没有落地、也没记住地形世代 —— 本局其实一颗结构都没铺
+            if nat.settled ~= true and nat.started == true
+                and not planned and nat.genSeed == nil then
+                armed = true
+            end
+-- ② 跳过标记属于上一局（世界序号已变）：本局地形里没有结构，必须重排
+            if nat.settled == true then
+                local savedSerial = tonumber(nat.serial) or 0
+                local serialNow = WorldSerialNow()
+                if savedSerial > 0 and serialNow > 0 and savedSerial ~= serialNow then
+                    armed = true
+                end
+            end
+            if armed then
+-- 起床战争按需求本来就不长结构：直接记成已铺完，免得白排一遍计划
+                local gm = CallFramework("mcf_api_GameMode", {})
+                if type(gm) == "table" and gm.mode == "bedwars" then
+                    MarkNaturalSettled()
+                else
+                    State.natural = {
+                        started = false, done = false, plan = {}, cursor = 1,
+                        busy = false, placed = 0, cells = 0, chests = 0,
+                    }
+                    U.LogBoth("natural plan re-armed for this world (settled without placing)",
+                        L"[MCF] 本局结构需要重新规划")
+                end
+            end
         end
         if RegisterBlocks() then
             rejoinRegister = nil
@@ -1744,12 +1785,16 @@ function MCFBiomes.Boot(frame)
         started = false, done = false, plan = {}, cursor = 1,
         busy = false, placed = 0, cells = 0, chests = 0,
     }
--- 无存档却已是重进（框架的本局标记说"已有对局"）：世界早跑过一段时间，不补生成结构
-    if existing == true then MarkNaturalSettled() end
+-- 无存档但框架说"已有对局"：本模块这一局从没跑过，世界里不可能有它铺的结构。
+-- 不跳过：地形树林由框架负责，结构照常按本局地形规划（生成种子不变，重排结果一致）。
+    if existing == true then
+        U.LogBoth("world already running without biome save: natural plan starts empty",
+            L"[MCF] 已有对局且无群系存档：结构从零开始规划")
+    end
     U.LogBoth("biome module " .. tostring(State.version) .. " loaded", L"[MCF] 群系模块 ", State.version, L" 已加载")
 -- ASCII 构建标记：log.txt 里能直接确认这一局加载的是不是新脚本
 -- （LogW 在本版本不可用，中文那行不会出现在日志里）
-    U.Log("module load build=v41-2026-11-23-mineshaft-tunnels")
+    U.Log("module load build=v42-2026-12-04-natural-rearm")
     return true
 end
 function MCFBiomes.OnRestart()  -- 新战局清掉本局存档，下一物理帧按新局重读

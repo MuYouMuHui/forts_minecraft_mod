@@ -342,6 +342,41 @@ Grid.BedWarsShopConfig = {
                   count = 1, price = 500, pos = 9 },
             },
         },
+-- 页 7：团队附魔增效（6 件，2026-12-04 用户需求）
+-- 价格 = 经验等级（与其它商品同一钱包 data.mcfLevel）：
+--   保护 I 300 / 保护 II 800 / 保护 III 1500
+--   锋利 I 500 / 锋利 II 1200 / 锋利 III 1800
+-- ★ 这三种字段是本页专属：
+--   team_enchant = { kind = "protection"|"sharpness", level = 1..3 }
+--   购买不发货（Item 只用于图标 / 缺省名），由 script/04_bedwars_api.lua 的
+--   BuyApply 写 data.mcfBWTeamEnch[队伍边]，一键给全边玩家已穿护具 / 已有
+--   剑斧锄补词条；同一档买过就永久锁死，只能 1 -> 2 -> 3 顺序升。
+-- ★ kind 与等级都写死在条目的 id 里（team_prot_1 …），配置唯一，便于日志排查。
+        {
+            id = "team_enchants",
+            label_key = "mcf_shop_page_team_ench",
+            label = "团队附魔",
+            items = {
+                { id = "team_prot_1", label_key = "mcf_shop_team_prot_1",
+                  item = "ench_book_protection", count = 1, price = 300, pos = 1,
+                  team_enchant = { kind = "protection", level = 1 } },
+                { id = "team_prot_2", label_key = "mcf_shop_team_prot_2",
+                  item = "ench_book_protection", count = 1, price = 800, pos = 2,
+                  team_enchant = { kind = "protection", level = 2 } },
+                { id = "team_prot_3", label_key = "mcf_shop_team_prot_3",
+                  item = "ench_book_protection", count = 1, price = 1500, pos = 3,
+                  team_enchant = { kind = "protection", level = 3 } },
+                { id = "team_sharp_1", label_key = "mcf_shop_team_sharp_1",
+                  item = "ench_book_sharpness", count = 1, price = 500, pos = 7,
+                  team_enchant = { kind = "sharpness", level = 1 } },
+                { id = "team_sharp_2", label_key = "mcf_shop_team_sharp_2",
+                  item = "ench_book_sharpness", count = 1, price = 1200, pos = 8,
+                  team_enchant = { kind = "sharpness", level = 2 } },
+                { id = "team_sharp_3", label_key = "mcf_shop_team_sharp_3",
+                  item = "ench_book_sharpness", count = 1, price = 1800, pos = 9,
+                  team_enchant = { kind = "sharpness", level = 3 } },
+            },
+        },
     },
 -- 面板几何（全部为屏幕像素；默认值即最终取值，ShopPanel 只读）
 -- cols / rows 固定 6×6；配成其它值会报 PANEL_GRID_INVALID 并按 6×6 处理。

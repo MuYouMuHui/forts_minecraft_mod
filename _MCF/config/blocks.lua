@@ -381,18 +381,26 @@ Blocks.config.FluidQuenchSourceBlock = "obsidian"
 -- 直接改方块表时才填个正数（比如 600 = 每 24 秒扫一遍全图）。
 -- event-driven fluid: blocks are pushed in on place/break instead of polling per frame
 Blocks.config.FluidSourceRescanFrames = 0
--- 沙子 / 铁砧坠落（scripts/blocks/gravity.lua）：主机权威，按格结算。
+-- 沙子 / 铁砧坠落（scripts/blocks/gravity.lua，2026-12-04 改为实体式连续下坠）：
+-- 主机权威判定落点，客户端只画跟随贴图；下落途中不写格子，落地才广播一次绝对值。
 -- 下方无方块就继续下落，落地时按累计格数扣血；铁砧额外播落地音效。
 Blocks.config.GravityEnabled = true
--- 会自然下落的方块：false = 悬空也停住（沙子 / 铁砧默认关闭）
-Blocks.config.GravityBlocks = { sand = false, anvil = false }
--- 每下落一格的间隔（物理帧）：4 ≈ 0.16 秒/格
+-- 会自然下落的方块：true = 悬空就掉（沙子 / 铁砧）
+Blocks.config.GravityBlocks = { sand = true, anvil = true }
+-- 下落速度：加速度（格/秒²）与终端速度（格/秒）。
+-- 40 / 18 ≈ 起步一格约 0.22 秒、长距离最快 18 格/秒，观感和实体下落一致。
+Blocks.config.GravityAccel = 40
+Blocks.config.GravityMaxSpeed = 18
+-- 每个物理帧向下预扫多少格找落点（越大越早知道地面，24 足够跨过常见落差）
+Blocks.config.GravityScanCellsPerTick = 24
+-- 旧版的“每下落一格的间隔（物理帧）”：新模型不再逐格移动，留作旧配置兼容
 Blocks.config.GravityTickFrames = 4
--- 每下落一格的伤害（点血量）
-Blocks.config.GravityDamagePerCell = 3
+-- 每下落一格的伤害（点血量，玩家满血 20）：
+-- 2 = 原版铁砧口径（2 点/格，10 格即 20 点必死）；掩埋后另有窒息伤害
+Blocks.config.GravityDamagePerCell = 2
 -- 落地时会造成伤害的方块；不想要某种方块压人就把它改成 false
 Blocks.config.GravityDamageBlocks = { sand = true, anvil = true }
--- 每物理帧最多推进多少块，防止大面积塌方时卡帧
+-- 每物理帧最多结算多少块（落地写格 + 广播），防止大面积塌方时卡帧
 Blocks.config.GravityBudgetPerTick = 80
 -- 每帧补扫的列数（自愈用：漏掉的悬空块最多一列一列补起来）
 Blocks.config.GravityScanColumnsPerFrame = 1

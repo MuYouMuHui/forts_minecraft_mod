@@ -546,6 +546,17 @@ MCF_Language.Add("Russian", {
     mcf_shop_item_bow = "Лук",
     mcf_shop_item_arrow = "Стрела",
     mcf_shop_item_shield = "Щит",
+-- Bed Wars: командные чары (2026-12-04)
+    mcf_shop_page_team_ench = "Чары команды",
+    mcf_shop_team_prot_1 = "Защита I (броня команды)",
+    mcf_shop_team_prot_2 = "Защита II (броня команды)",
+    mcf_shop_team_prot_3 = "Защита III (броня команды)",
+    mcf_shop_team_sharp_1 = "Острота I (оружие команды)",
+    mcf_shop_team_sharp_2 = "Острота II (оружие команды)",
+    mcf_shop_team_sharp_3 = "Острота III (оружие команды)",
+    mcf_shop_team_ench_now = "Чары команды: %s %s (у команды %s)",
+    mcf_shop_team_ench_owned = "Уже открыто для команды",
+    mcf_shop_team_ench_locked = "Сначала откройте %s %d",
 -- Bed Wars: опыт
     mcf_xp_name = "Опыт",
     mcf_xp_total = "Всего",

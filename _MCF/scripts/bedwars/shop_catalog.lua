@@ -376,6 +376,7 @@ local function BuildSkus()
                     stock = sku.stock,
                     maxHold = sku.maxHold,
                     armorSet = sku.armorSet,
+                    teamEnchant = sku.teamEnchant,
                     grant = { item = sku.grant.item, count = sku.grant.count },
                     pos = sku.pos,
                     page = sku.source_page,
@@ -509,6 +510,28 @@ local function BuildSku(raw, pageId, seenSkuIds)
                 "armor_set must be a ^[%w_]+$ material name; ignored")
         end
     end
+-- team_enchant：团队附魔增效（起床战争村民商店，2026-12-04 需求）
+--   { kind = "protection" | "sharpness", level = 1..3 }
+-- 这类商品不发货、不占"本店库存"：购买后写共同 data 的按边状态，
+-- 一键给全边玩家补词条，并把该档永久锁住（结算见 script/04_bedwars_api.lua）。
+    local teamEnchant = nil
+    if raw.team_enchant ~= nil then
+        local t = raw.team_enchant
+        local kind, lv = nil, nil
+        if type(t) == "table" then
+            kind, lv = t.kind, tonumber(t.level)
+        elseif type(t) == "string" then
+            local k, v = t:match("^([%a_]+):(%d+)$")
+            kind, lv = k, tonumber(v)
+        end
+        if (kind == "protection" or kind == "sharpness")
+            and lv ~= nil and lv == math.floor(lv) and lv >= 1 and lv <= 3 then
+            teamEnchant = { kind = kind, level = math.floor(lv) }
+        else
+            Diag("TEAM_ENCHANT_INVALID", "warn", pageId, id,
+                "team_enchant must be protection/sharpness level 1..3; ignored")
+        end
+    end
     local sku = {
         id = id,
         item = item,
@@ -521,6 +544,7 @@ local function BuildSku(raw, pageId, seenSkuIds)
         stock = stock,
         maxHold = maxHold,
         armorSet = armorSet,
+        teamEnchant = teamEnchant,
         pos = nil,
         source_page = pageId,
         segment = 1,

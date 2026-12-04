@@ -214,6 +214,9 @@ local function EnsureTables()
 -- islandKey 用字符串（见 MCF_BW_Buy 的 string.format("%d", island)），
 -- 避免与数组部分混用；两级桶都在 MCF_BW_Buy 里按需懒建。
     if type(data.mcfBWShopStock) ~= "table" then data.mcfBWShopStock = {} end
+-- 团队附魔增效（2026-12-04）：data.mcfBWTeamEnch[队伍边] = { protection=档, sharpness=档 }
+-- 键是 teamId % MAX_SIDES 的字符串形式；换局 data 重建，档位自然清零。
+    if type(data.mcfBWTeamEnch) ~= "table" then data.mcfBWTeamEnch = {} end
     return data
 end
 -- params = "pid|islandIndex"：右键村民打开购买 UI
@@ -326,6 +329,240 @@ function mcf_bw_free_capacity(rec, item)
     end
     return free
 end
+-- ===== 团队附魔增效（起床战争村民商店，2026-12-04 需求）=====
+-- 价位写在 config/bedwars_shop.lua 的 6 条 team_enchant 商品里
+-- （保护 I/II/III = 300/800/1500，锋利 I/II/III = 500/1200/1800，单位是经验等级）。
+-- 共享口径：**按队伍边**（teamId % MAX_SIDES，用户指定）——
+--   · data.mcfBWTeamEnch[边] = { protection = 档, sharpness = 档 }
+--   · 同一档买过就永久锁死，只能 1 -> 2 -> 3 顺序升（买 2 之前必须先有 1）。
+-- 作用面：
+--   保护 -> 已穿护具四件 rec.wornEnch[slot]（买新护甲时自动补上）
+--   锋利 -> 背包里所有 剑 / 斧 / 锄 的词条（买新剑斧锄时自动补上）
+-- ★ 互斥：protection / sharpness 各自有 excl 家族（protect / edged），
+--   写入前必须先把同家族词条清掉，否则 MCF_ENCH.Valid 会判整份背包非法，
+--   同步层直接丢包（新护甲看起来"没穿上"的经典原因）。
+local TEAM_ENCH_KIND = { protection = true, sharpness = true }
+local TEAM_ENCH_ROMAN = { [1] = "I", [2] = "II", [3] = "III" }
+local TEAM_ENCH_ZH = { protection = "保护", sharpness = "锋利" }
+local TEAM_ENCH_EN = { protection = "Protection", sharpness = "Sharpness" }
+local TEAM_ENCH_DUI_KEY = {
+    protection = { "mcf_bw_team_ench_prot_1", "mcf_bw_team_ench_prot_2", "mcf_bw_team_ench_prot_3" },
+    sharpness = { "mcf_bw_team_ench_sharp_1", "mcf_bw_team_ench_sharp_2", "mcf_bw_team_ench_sharp_3" },
+}
+-- 队伍边：teamId % MAX_SIDES（1..MAX_SIDES 的游戏队伍号 -> 0..MAX_SIDES-1 的边）
+local function TeamSideOf(teamId)
+    local t = tonumber(teamId)
+    if t == nil or t <= 0 then return nil end
+    local sides = tonumber(MAX_SIDES) or 2
+    if sides < 1 then sides = 2 end
+    return math.floor(t) % sides
+end
+local function TeamEnchBucket(d, side, create)
+    if type(d) ~= "table" or side == nil then return nil end
+    if type(d.mcfBWTeamEnch) ~= "table" then
+        if create ~= true then return nil end
+        d.mcfBWTeamEnch = {}
+    end
+    local key = tostring(math.floor(side))
+    local bucket = d.mcfBWTeamEnch[key]
+    if type(bucket) ~= "table" then
+        if create ~= true then return nil end
+        bucket = {}
+        d.mcfBWTeamEnch[key] = bucket
+    end
+    return bucket
+end
+local function TeamEnchLevel(d, side, kind)
+    local bucket = TeamEnchBucket(d, side, false)
+    if bucket == nil then return 0 end
+    return math.max(0, math.floor(tonumber(bucket[kind]) or 0))
+end
+-- 物品是不是"剑 / 斧 / 锄"（锋利的作用面，与需求一致）
+local function IsEdgedItem(item)
+    if type(item) ~= "string" or item == "" then return false end
+    local raw = nil
+    if type(MCFItems) == "table" and type(MCFItems.Config) == "table"
+        and type(MCFItems.Config.Items) == "table" then
+        raw = MCFItems.Config.Items[item]
+    end
+    if type(raw) == "table" then
+        local w, t = tostring(raw.weapon or ""), tostring(raw.tool or "")
+        if w == "sword" or w == "axe" or w == "hoe" then return true end
+        if t == "axe" or t == "hoe" then return true end
+    end
+    return item:match("_sword$") ~= nil or item:match("_axe$") ~= nil
+        or item:match("_hoe$") ~= nil
+end
+-- 槽位附魔可能是表，也可能是同步往返后的打包字符串
+local function EnchOf(value)
+    local e = value
+    if type(e) == "string" and type(MCF_ENCH) == "table"
+        and type(MCF_ENCH.Unpack) == "function" then
+        e = MCF_ENCH.Unpack(e)
+    end
+    return type(e) == "table" and e or {}
+end
+-- 写词条前清掉同互斥家族的其它词条（protect / edged），再覆盖自己
+local function PutEnchant(ench, id, level)
+    if type(ench) ~= "table" then return false end
+    local defs = (type(MCF_ENCH) == "table") and MCF_ENCH.Defs or nil
+    local tag = nil
+    if type(defs) == "table" and type(defs[id]) == "table" then
+        tag = defs[id].excl
+    end
+    if type(tag) == "string" and tag ~= "" and type(defs) == "table" then
+        for other, otherDef in pairs(defs) do
+            if other ~= id and type(otherDef) == "table" and otherDef.excl == tag then
+                ench[other] = nil
+            end
+        end
+    end
+    ench[id] = math.max(1, math.floor(tonumber(level) or 1))
+    return true
+end
+-- 给已穿的四件护具补保护（没有护具的部位跳过）
+local function ApplyTeamProtection(rec, level)
+    if type(rec) ~= "table" or type(level) ~= "number" or level < 1 then return false end
+    local order = MCFPlayers and MCFPlayers.ARMOR_SLOT_ORDER or nil
+    if type(order) ~= "table" or #order == 0 then return false end
+    if type(rec.wornEnch) ~= "table" then rec.wornEnch = {} end
+    local changed = false
+    for i = 1, #order do
+        local slot = order[i]
+        local item = type(rec.worn) == "table" and rec.worn[slot] or nil
+        if type(item) == "string" and item ~= "" then
+            local ench = EnchOf(rec.wornEnch[slot])
+            PutEnchant(ench, "protection", level)
+            rec.wornEnch[slot] = ench
+            changed = true
+        end
+    end
+    return changed
+end
+-- 给背包里所有剑 / 斧 / 锄补锋利
+local function ApplyTeamSharpness(rec, level)
+    if type(rec) ~= "table" or type(level) ~= "number" or level < 1 then return false end
+    local total = math.floor(tonumber(MCFPlayers and MCFPlayers.SLOT_COUNT) or 36)
+    if type(rec.slots) ~= "table" then return false end
+    local changed = false
+    for slot = 1, total do
+        local entry = rec.slots[slot]
+        if type(entry) == "table" and IsEdgedItem(entry.item) then
+            local ench = EnchOf(entry.ench)
+            PutEnchant(ench, "sharpness", level)
+            entry.ench = ench
+            changed = true
+        end
+    end
+    return changed
+end
+-- 给一名玩家套上本边已解锁的两种词条（买新装备后也调用它）
+local function ApplyTeamEnchants(rec, d, side)
+    if type(rec) ~= "table" then return false end
+    local changed = false
+    local prot = TeamEnchLevel(d, side, "protection")
+    if prot > 0 and ApplyTeamProtection(rec, prot) then changed = true end
+    local sharp = TeamEnchLevel(d, side, "sharpness")
+    if sharp > 0 and ApplyTeamSharpness(rec, sharp) then changed = true end
+    return changed
+end
+-- 一键给同边所有在线玩家补词条（有人买新档时调用）
+local function ApplyTeamEnchantsToSide(d, side)
+    if type(d) ~= "table" or side == nil then return 0 end
+    local root = type(data) == "table" and data.mcfPlayers or nil
+    local byId = type(root) == "table" and root.byId or nil
+    if type(byId) ~= "table" then return 0 end
+    local count = 0
+    for _, rec in pairs(byId) do
+        if type(rec) == "table" and rec.online == true
+            and TeamSideOf(rec.teamId) == side then
+            local changed = ApplyTeamEnchants(rec, d, side)
+            if changed then
+                if type(MCFNet) == "table" and type(MCFNet.BumpInventory) == "function" then
+                    MCF_Invoke(MCFNet.BumpInventory, rec)
+                end
+                count = count + 1
+            end
+        end
+    end
+    return count
+end
+-- DUI 提示：谁买了什么（只在本边玩家的客户端显示，见 MCF_BW_TeamEnch）
+-- 文案 = "玩家 3 购买了" + 宽字符词条；引擎不支持宽串拼接时退回纯静态中文词条。
+local function DuiTeamEnchant(pid, kind, level)
+    if type(MCF_DuiToast) ~= "function" then return false end
+    local keys = TEAM_ENCH_DUI_KEY[kind]
+    if keys == nil or type(level) ~= "number" or level < 1 or level > 3 then return false end
+    local key = keys[level]
+    local fallback = string.format("Player %d bought team %s %s",
+        pid, TEAM_ENCH_EN[kind] or kind, TEAM_ENCH_ROMAN[level])
+-- 词条是宽串（中文 / 俄文）时把"玩家 N 购买了 "拼在前面，凑成完整的一句话；
+-- 英文环境没有宽词条，直接走 MCF_DuiToast 的英文兜底。
+-- 注意 MCF_DuiTipText 返回 (text, wide)，第二个返回值是"是不是真宽串"的标记。
+    if type(MCF_DuiTipText) == "function" and type(towstring) == "function" then
+        local okTip, tipText, tipWide = MCF_Invoke(MCF_DuiTipText, key, fallback)
+        if okTip and tipWide == true and tipText ~= nil then
+            local okPrefix, prefix = MCF_Invoke(towstring, string.format("玩家 %d 购买了 ", pid))
+            if okPrefix and type(prefix) == "wstring" then
+                local okJoin, joined = pcall(function() return prefix .. tipText end)
+                if okJoin and type(joined) == "wstring" then
+                    local okShow, id = MCF_Invoke(MCF_DynamicUI_ShowW, "HUD", "mcf_bw_team_ench",
+                        joined, 6, nil)
+                    local code = okShow and tonumber(id) or nil
+                    if code ~= nil and code > 0 then return true end
+                end
+            end
+        end
+    end
+    local ok = MCF_DuiToast(key, "mcf_bw_team_ench", fallback, 6, nil)
+    return ok == true
+end
+-- params = "side|kindCode|level|pid"（0 = 保护 / 1 = 锋利）
+-- 各端收到后取本地队伍边比对，通过才弹 DUI（用户指定的过滤方式）
+function MCF_BW_TeamEnch(packet)
+    local s, k, l, p = tostring(packet or ""):match("^(%d+)|(%d+)|(%d+)|(%d+)$")
+    local side, kindCode, level, pid = tonumber(s), tonumber(k), tonumber(l), tonumber(p)
+    if side == nil or kindCode == nil or level == nil or pid == nil then return false end
+    local kind = (kindCode == 0) and "protection" or "sharpness"
+    if TEAM_ENCH_KIND[kind] ~= true or level < 1 or level > 3 then return false end
+    local localTeam = nil
+    if type(GetLocalTeamId) == "function" then
+        local okT, team = MCF_Invoke(GetLocalTeamId)
+        if okT then localTeam = tonumber(team) end
+    end
+    local localSide = TeamSideOf(localTeam)
+    if localSide == nil or localSide ~= side then return true end -- 别的边：静默丢弃
+    DuiTeamEnchant(pid, kind, level)
+    return true
+end
+-- 成交：按边写档 + 给全边补词条 + 广播锁定/提示
+local function BuyTeamEnchant(rec, d, sku, price)
+    local info = sku.teamEnchant
+    if type(info) ~= "table" then return false end
+    local kind, level = info.kind, math.floor(tonumber(info.level) or 0)
+    if TEAM_ENCH_KIND[kind] ~= true or level < 1 or level > 3 then return false end
+    local side = TeamSideOf(rec.teamId)
+    if side == nil then return false end
+    local current = TeamEnchLevel(d, side, kind)
+    if current >= 3 or level ~= current + 1 then return false end -- 顺序解锁，已买档永久锁死
+    local wallet = math.max(0, XPInt(XPGet(d.mcfLevel, rec.id), 1))
+    if wallet < price then return false end
+    XPSet(d.mcfLevel, rec.id, wallet - price)
+    local bucket = TeamEnchBucket(d, side, true)
+    if bucket == nil then return false end
+    bucket[kind] = level
+    ApplyTeamEnchantsToSide(d, side)
+    if type(MCFNet) == "table" and type(MCFNet.BumpInventory) == "function" then
+        MCF_Invoke(MCFNet.BumpInventory, rec)
+    end
+    MCF_BW_Send("MCF_BW_TeamEnch", string.format("%d|%d|%d|%d",
+        side, (kind == "protection") and 0 or 1, level, rec.id))
+    BuyLogLimited("team:" .. tostring(side) .. ":" .. kind,
+        string.format("team enchant side=%d kind=%s level=%d by pid=%d level=%d->%d",
+            side, kind, level, rec.id, wallet, wallet - price))
+    return true
+end
+
 -- 交易物品、等级和库存一次提交；发货计划全量可行才收费。
 local function BuyApply(rec, island, skuId, session)
     local pid = rec.id -- 共同买家身份
@@ -343,6 +580,10 @@ local function BuyApply(rec, island, skuId, session)
     local price, qty = MCFNet.Int(sku.price, 1, 65535), MCFNet.Int(sku.grant.count or 1, 1, 65535) -- 价格与货量
     local level = math.max(0, XPInt(XPGet(d.mcfLevel, pid), 1)) -- 共同钱包余额
     if not price or not qty or level < price then return false end
+-- 团队附魔增效：不发货、不占本店库存，只写"队伍边"状态并给全边补词条
+    if type(sku.teamEnchant) == "table" then
+        return BuyTeamEnchant(rec, d, sku, price)
+    end
     local islandKey = tostring(island) -- 每座岛独立限购
     local stockLimit = MCFNet.Int(sku.stock, 1, 65535) -- 空值表示不限购
     local bucket = d.mcfBWShopStock[islandKey] -- 共同限购记录
@@ -377,6 +618,10 @@ local function BuyApply(rec, island, skuId, session)
         if not bucket then bucket = {}; d.mcfBWShopStock[islandKey] = bucket end
         bucket[skuId] = purchased + 1
     end
+-- 团队附魔增效：新买的护甲 / 剑斧锄自动继承本边已解锁的保护、锋利
+-- （买新护甲那条分支刚把 wornEnch 清空，这里必须补回来，否则本队加成"丢了"）
+    local teamSide = TeamSideOf(rec.teamId)
+    if teamSide ~= nil then ApplyTeamEnchants(rec, d, teamSide) end
     MCFNet.BumpInventory(rec)
     BuyLogLimited("ok:" .. pid .. ":" .. skuId, string.format("ok pid=%d sku=%s price=%d level=%d->%d",
         pid, skuId, price, level, XPInt(XPGet(d.mcfLevel, pid), 0)))

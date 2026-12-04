@@ -549,6 +549,17 @@ MCF_Language.Add("Chinese", {
     mcf_shop_item_bow = "弓",
     mcf_shop_item_arrow = "箭",
     mcf_shop_item_shield = "盾牌",
+-- 起床战争：团队附魔增效（2026-12-04）
+    mcf_shop_page_team_ench = "团队附魔",
+    mcf_shop_team_prot_1 = "保护 I（全队护甲）",
+    mcf_shop_team_prot_2 = "保护 II（全队护甲）",
+    mcf_shop_team_prot_3 = "保护 III（全队护甲）",
+    mcf_shop_team_sharp_1 = "锋利 I（全队剑斧锄）",
+    mcf_shop_team_sharp_2 = "锋利 II（全队剑斧锄）",
+    mcf_shop_team_sharp_3 = "锋利 III（全队剑斧锄）",
+    mcf_shop_team_ench_now = "团队附魔：%s %s　（本边当前 %s）",
+    mcf_shop_team_ench_owned = "本边已解锁该档（同一档只能买一次）",
+    mcf_shop_team_ench_locked = "需先解锁 %s %d",
 -- 起床战争：经验系统
     mcf_xp_name = "经验",
     mcf_xp_total = "累计",

@@ -303,6 +303,11 @@ function Grid.Api.OnDrawFrame(timeDelta)
 -- 挖掘：推进度 + 盖裂纹遮罩（纯本机）
     ok, err = MCF_Invoke(Blocks.Mining.Frame, timeDelta)
     if not ok then __MCF_SCOPE.Util.ErrorRate("mining", "mining frame failed: " .. tostring(err)) end
+-- 沙子 / 铁砧下落：渲染帧只挪跟随贴图（连续插值），格子数据在共同物理帧里结算
+    if Grid.Gravity ~= nil and type(Grid.Gravity.Frame) == "function" then
+        ok, err = MCF_Invoke(Grid.Gravity.Frame, timeDelta)
+        if not ok then __MCF_SCOPE.Util.ErrorRate("gravity", "gravity frame failed: " .. tostring(err)) end
+    end
 -- 鼠标方块选框：先算好 active，附近网格线才知道要不要让出鼠标格高亮
     if Grid.Selection ~= nil then
         ok, err = MCF_Invoke(Grid.Selection.Draw)

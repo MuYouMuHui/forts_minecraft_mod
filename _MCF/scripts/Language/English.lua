@@ -526,6 +526,17 @@ MCF_Language.Add("English", {
     mcf_shop_item_bow = "Bow",
     mcf_shop_item_arrow = "Arrow",
     mcf_shop_item_shield = "Shield",
+-- Bed Wars: team enchant upgrades (2026-12-04)
+    mcf_shop_page_team_ench = "Team Enchants",
+    mcf_shop_team_prot_1 = "Protection I (team armor)",
+    mcf_shop_team_prot_2 = "Protection II (team armor)",
+    mcf_shop_team_prot_3 = "Protection III (team armor)",
+    mcf_shop_team_sharp_1 = "Sharpness I (team weapons)",
+    mcf_shop_team_sharp_2 = "Sharpness II (team weapons)",
+    mcf_shop_team_sharp_3 = "Sharpness III (team weapons)",
+    mcf_shop_team_ench_now = "Team enchant: %s %s (team has %s)",
+    mcf_shop_team_ench_owned = "Already unlocked for your team",
+    mcf_shop_team_ench_locked = "Unlock %s %d first",
 -- Row 5: explosives & throwables
     mcf_shop_item_tnt = "TNT",
     mcf_shop_item_tnt_desc = "Ignites on placement: short fuse, breaks weak blocks, blasts creatures back.",
