@@ -384,8 +384,9 @@ Blocks.config.FluidSourceRescanFrames = 0
 -- 沙子 / 铁砧坠落（scripts/blocks/gravity.lua，2026-12-04 改为实体式连续下坠）：
 -- 主机权威判定落点，客户端只画跟随贴图；下落途中不写格子，落地才广播一次绝对值。
 -- 下方无方块就继续下落，落地时按累计格数扣血；铁砧额外播落地音效。
-Blocks.config.GravityEnabled = true
--- 会自然下落的方块：true = 悬空就掉（沙子 / 铁砧）
+-- 铁砧 / 沙子不再自然下落；恢复下落时改回 true。
+Blocks.config.GravityEnabled = false
+-- 会自然下落的方块名单；总开关关闭时此表不生效。
 Blocks.config.GravityBlocks = { sand = true, anvil = true }
 -- 下落速度：加速度（格/秒²）与终端速度（格/秒）。
 -- 40 / 18 ≈ 起步一格约 0.22 秒、长距离最快 18 格/秒，观感和实体下落一致。
