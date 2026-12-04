@@ -207,12 +207,10 @@ local function MoveInvToFurnace(slot, field, rightOrCount)
 -- 需求 2026-11-23：新占格时带上背包槽的耐久（工具进熔炉不回满）
     local moved = ST.FurnaceAdd(field, entry.item, want, entry.dur)
     STLog("put slot=" .. tostring(slot) .. " " .. tostring(entry.item) .. "x" .. tostring(entry.count) .. " field=" .. tostring(field) .. " want=" .. tostring(want) .. " moved=" .. tostring(moved))
+-- 需求 2026-12-04：放不进去就静默退回，不再写「%s 不是燃料 / %s 不能烧」。
+-- 那两句在"槽里已经压着另一种燃料/原料"时也会弹（熔岩桶本身就是燃料），
+-- 说法是错的；只看格子没变就够了，跟原版一样不给文字。
     if moved <= 0 then
-        if field == "input" then
-            ST.status = StT("not_smeltable", B.ItemLabel(entry.item))
-        elseif field == "fuel" then
-            ST.status = StT("not_fuel", B.ItemLabel(entry.item))
-        end
         return false
     end
     local left = entry.count - moved

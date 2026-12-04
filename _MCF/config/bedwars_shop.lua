@@ -34,7 +34,7 @@
 -- （旧 station 实现保持原样，不删除）。
 Grid = Grid or {}
 Grid.BedWarsShopConfig = {
-    Version = 22,
+    Version = 24,
 -- true = 回到旧 station 箱子界面（回滚路径，见 R6.2）
     UseLegacyChestPanel = false,
 -- 页面定义（作者视角）
@@ -43,9 +43,12 @@ Grid.BedWarsShopConfig = {
 -- label : 页面名字面兜底
 -- items : 商品数组（可空）
     Pages = {
--- 页 1：武器装备（30 件）—— 剑 / 斧 / 锄 各自成行；行 1 第六格放方块类
--- （白色羊毛，拾取时自动转队伍色），行 4 由合金锄 + 剪刀 / 金苹果 / 弓 +
--- 箭矢 / 盾牌补满 6 格，行 5 收尾附魔金苹果 + 弩，行 6 首格钓鱼竿。
+-- 页 1：武器装备（30 件）—— 剑 / 斧 / 长矛 各自成行；行 1 第六格放方块类
+-- （白色羊毛，拾取时自动转队伍色）。锄头 7 档已整体下架（2026-12-04 需求：
+-- 商店不再出售任何锄头，合成路径保留），空出的格子由后面的商品前移补齐：
+-- 行 2 末格剪刀，行 3 金苹果 / 弓 / 箭矢 / 盾牌 / TNT / 末影珍珠，
+-- 行 4 火焰弹 / 击退棒 / 附魔金苹果 / 弩 / 钓鱼竿 / 回城火药，
+-- 行 5 长矛 6 档（2026-12-04 需求：原「长矛」页整体并入本页，pos 25-30）。
 -- ★ 定价基准（对齐四级资源环的产出节奏，见 config/mode.lua DropProfiles）：
 -- 家岛 铁 +1 级 / 5 秒 ≈ 12 级每分钟
 -- 金岛 金 +10 级 / 10 秒 ≈ 60 级每分钟
@@ -74,7 +77,7 @@ Grid.BedWarsShopConfig = {
                 { id = "wool_white", label_key = "mcf_shop_wool_white",
                   item = "white_wool", count = 8, price = 1, pos = 6,
                   desc_key = "mcf_shop_wool_white_desc" },
--- 行 2（pos 7-12）：斧 5 档（与剑同价：近战收益相当）
+-- 行 2（pos 7-12）：斧 5 档（与剑同价：近战收益相当）+ 剪刀收尾
                 { id = "wooden_axe", label_key = "mcf_shop_item_wooden_axe",
                   item = "wooden_axe", count = 1, price = 4, pos = 7 },
                 { id = "stone_axe", label_key = "mcf_shop_item_stone_axe",
@@ -85,103 +88,82 @@ Grid.BedWarsShopConfig = {
                   item = "diamond_axe", count = 1, price = 1000, pos = 10 },
                 { id = "netherite_axe", label_key = "mcf_shop_item_netherite_axe",
                   item = "netherite_axe", count = 1, price = 2000, pos = 11 },
--- 行 3（pos 13-18）：锄 6 档占满一行（低伤害击退工具，前档便宜）
-                { id = "wooden_hoe", label_key = "mcf_shop_item_wooden_hoe",
-                  item = "wooden_hoe", count = 1, price = 2, pos = 13 },
-                { id = "stone_hoe", label_key = "mcf_shop_item_stone_hoe",
-                  item = "stone_hoe", count = 1, price = 4, pos = 14 },
-                { id = "copper_hoe", label_key = "mcf_shop_item_copper_hoe",
-                  item = "copper_hoe", count = 1, price = 8, pos = 15 },
-                { id = "golden_hoe", label_key = "mcf_shop_item_golden_hoe",
-                  item = "golden_hoe", count = 1, price = 8, pos = 16 },
-                { id = "iron_hoe", label_key = "mcf_shop_item_iron_hoe",
-                  item = "iron_hoe", count = 1, price = 200, pos = 17 },
-                { id = "diamond_hoe", label_key = "mcf_shop_item_diamond_hoe",
-                  item = "diamond_hoe", count = 1, price = 600, pos = 18 },
--- 行 4（pos 19-24）：合金锄换行行首 + 剪刀 / 金苹果 / 弓 / 箭矢 / 盾牌
-                { id = "netherite_hoe", label_key = "mcf_shop_item_netherite_hoe",
-                  item = "netherite_hoe", count = 1, price = 1400, pos = 19 },
 -- 剪刀 5 级：只比木档（4 级）高一档，与"羊毛 1 级 8 块"配套 —— 拆羊毛的
 -- 工具不该比它要拆的方块贵太多。price 同时是最低交易等级门槛。
+-- 2026-12-04：锄头 7 档下架后剪刀前移到斧这一行末格（原 pos 20）。
                 { id = "shears", label_key = "mcf_shop_shears", item = "shears",
-                  count = 1, price = 5, pos = 20 },
+                  count = 1, price = 5, pos = 12 },
+-- 行 3（pos 13-18）：金苹果 / 弓 / 箭矢 / 盾牌 / TNT / 末影珍珠
                 { id = "golden_apple", label_key = "mcf_shop_golden_apple",
-                  item = "golden_apple", count = 1, price = 100, pos = 21 },
+                  item = "golden_apple", count = 1, price = 100, pos = 13 },
                 { id = "bow", label_key = "mcf_shop_item_bow", item = "bow",
-                  count = 1, price = 60, pos = 22 },
+                  count = 1, price = 60, pos = 14 },
                 { id = "arrow", label_key = "mcf_shop_item_arrow", item = "arrow",
 -- 需求：一次只卖 4 支（原来 16 支）。价格保持 20 不变 —— 只改包装不改总价，
 -- 于是每支箭的实际成本从 1.25 变成 5：弓想打得久就得多买几次。
 -- 注意合成表那边一次出 8 支（_MCF_world 的 craft_arrow），两条路互不影响。
-                  count = 4, price = 20, pos = 23 },
+                  count = 4, price = 20, pos = 15 },
                 { id = "shield", label_key = "mcf_shop_item_shield", item = "shield",
-                  count = 1, price = 40, pos = 24 },
--- 行 5（pos 25-28）：爆炸与投掷物 + 击退棒（TNT 200 / 末影珍珠 400 / 火焰弹 50）
--- TNT 放置即点燃（床战口径）；末影珍珠命中传送；火焰弹命中爆炸；
--- 击退棒命中把目标推开 3 格（上限，见 config/vitals.lua 的 maxCells；伤害很低，靠推人）。
+                  count = 1, price = 40, pos = 16 },
+-- 爆炸与投掷物：TNT 放置即点燃（床战口径）；末影珍珠命中传送。
 -- maxHold = 1：TNT 最多同时持有 1 个，
 -- 买满后再买直接拒绝；背包里被塞到超过 1 个的部分由
 -- scripts/bedwars/limits.lua 每 25 帧（1 秒）清扫销毁一次。
                 { id = "tnt", label_key = "mcf_shop_item_tnt", item = "tnt",
-                  count = 1, price = 200, pos = 25, maxHold = 1,
+                  count = 1, price = 200, pos = 17, maxHold = 1,
                   desc_key = "mcf_shop_item_tnt_desc" },
                 { id = "ender_pearl", label_key = "mcf_shop_item_ender_pearl",
-                  item = "ender_pearl", count = 1, price = 400, pos = 26,
+                  item = "ender_pearl", count = 1, price = 400, pos = 18,
                   desc_key = "mcf_shop_item_ender_pearl_desc" },
+-- 行 4（pos 19-24）：火焰弹 / 击退棒 / 附魔金苹果 / 弩 / 钓鱼竿 / 回城火药
+-- 火焰弹命中爆炸；击退棒命中把目标推开 3 格（上限，见 config/vitals.lua 的
+-- maxCells；伤害很低，靠推人）。
                 { id = "fire_charge", label_key = "mcf_shop_item_fire_charge",
-                  item = "fire_charge", count = 1, price = 50, pos = 27,
+                  item = "fire_charge", count = 1, price = 50, pos = 19,
                   desc_key = "mcf_shop_item_fire_charge_desc" },
                 { id = "knockback_stick", label_key = "mcf_shop_item_knockback_stick",
-                  item = "knockback_stick", count = 1, price = 300, pos = 28,
+                  item = "knockback_stick", count = 1, price = 300, pos = 20,
                   desc_key = "mcf_shop_item_knockback_stick_desc" },
 -- 附魔金苹果：原版只能开箱 / 合成，这里同时上架（原价未定，暂取 800 级）。
 -- 效果：伤害吸收 IV + 再生 II + 抗性 I + 抗火 I，详见 config/vitals.lua 的 foodEffects。
                 { id = "enchanted_golden_apple",
                   label_key = "mcf_shop_item_enchanted_golden_apple",
-                  item = "enchanted_golden_apple", count = 1, price = 800, pos = 29,
+                  item = "enchanted_golden_apple", count = 1, price = 800, pos = 21,
                   desc_key = "mcf_shop_item_enchanted_golden_apple_desc" },
--- 弩：250 级。放在行 5 末格（pos 30），与"弓 60 / 箭 20 / 盾 40"同一行收尾；
+-- 弩：250 级。行 4 第 4 格（pos 22），与"弓 60 / 箭 20 / 盾 40"同一行收尾；
 -- 装填 1.25 秒、固定 6 点伤害，见 config/ranged.lua 的 R.Crossbow。
                 { id = "crossbow", label_key = "mcf_shop_item_crossbow",
-                  item = "crossbow", count = 1, price = 250, pos = 30,
+                  item = "crossbow", count = 1, price = 250, pos = 22,
                   desc_key = "mcf_shop_item_crossbow_desc" },
--- 钓鱼竿：150 级（用户指定）。放在行 6 首个商品格（pos 32；行 6 的 31 / 36
--- 是上一页 / 下一页按钮）：右键抛鱼饵，勾中玩家或射弹后再右键拉拽 ——
--- 零伤害纯位移的抓人工具，详见 scripts/fishing_rod.lua。
+-- 钓鱼竿：150 级（用户指定）。行 4 第 5 格（pos 23）：右键抛鱼饵，
+-- 勾中玩家或射弹后再右键拉拽 —— 零伤害纯位移的抓人工具，详见 scripts/fishing_rod.lua。
                 { id = "fishing_rod", label_key = "mcf_shop_item_fishing_rod",
-                  item = "fishing_rod", count = 1, price = 150, pos = 32,
+                  item = "fishing_rod", count = 1, price = 150, pos = 23,
                   desc_key = "mcf_shop_item_fishing_rod_desc" },
 -- 回城火药：100 级 / 一次 1 份。右键起 5 秒读条，到点传回本队家岛；
 -- 读条期间移动或受击会中断，火药退回背包（见 scripts/bedwars/return_charge.lua）。
                 { id = "gunpowder_return",
                   label_key = "mcf_shop_item_gunpowder_return",
                   desc_key = "mcf_shop_item_gunpowder_return_desc",
-                  item = "gunpowder", count = 1, price = 100, pos = 33 },
-            },
-        },
--- 页 2：长矛（7 种材质里的 6 档；金矛数值低，不上架，仍走合成）
+                  item = "gunpowder", count = 1, price = 100, pos = 24 },
+-- 行 5（pos 25-30）：长矛 6 档（7 种材质里的 6 档；金矛数值低，不上架，仍走合成）
 -- 价格由用户逐项指定：木 5 / 石 15 / 铜 50 / 铁 250 / 钻石 600 / 下界合金 1000。
 -- 长矛是"远距离低伤害"武器（木矛只 1 点），档位差价按攻击距离与突刺伤害递增。
-        {
-            id = "spears",
-            label_key = "mcf_shop_page_spears",
-            label = "长矛",
-            items = {
                 { id = "wooden_spear", label_key = "mcf_shop_item_wooden_spear",
-                  item = "wooden_spear", count = 1, price = 5, pos = 1 },
+                  item = "wooden_spear", count = 1, price = 5, pos = 25 },
                 { id = "stone_spear", label_key = "mcf_shop_item_stone_spear",
-                  item = "stone_spear", count = 1, price = 15, pos = 2 },
+                  item = "stone_spear", count = 1, price = 15, pos = 26 },
                 { id = "copper_spear", label_key = "mcf_shop_item_copper_spear",
-                  item = "copper_spear", count = 1, price = 50, pos = 3 },
+                  item = "copper_spear", count = 1, price = 50, pos = 27 },
                 { id = "iron_spear", label_key = "mcf_shop_item_iron_spear",
-                  item = "iron_spear", count = 1, price = 250, pos = 4 },
+                  item = "iron_spear", count = 1, price = 250, pos = 28 },
                 { id = "diamond_spear", label_key = "mcf_shop_item_diamond_spear",
-                  item = "diamond_spear", count = 1, price = 600, pos = 5 },
+                  item = "diamond_spear", count = 1, price = 600, pos = 29 },
                 { id = "netherite_spear", label_key = "mcf_shop_item_netherite_spear",
-                  item = "netherite_spear", count = 1, price = 1000, pos = 6 },
+                  item = "netherite_spear", count = 1, price = 1000, pos = 30 },
             },
         },
--- 页 3：方块（10 件，村民商店「单开一页方块页」）
+-- 页 2：方块（10 件，村民商店「单开一页方块页」）
 -- 行 1（pos 1-4）：建筑方块四件套 —— 木板 / 深板岩 / 黑曜石 / 末地石，价目由用户指定：
 -- 木板 10 级 / 深板岩 30 级 / 黑曜石 100 级。
 -- ★ **每次购买只给 1 块**（count = 1，用户需求）：与"羊毛 8 块 / 1 级"
@@ -264,7 +246,7 @@ Grid.BedWarsShopConfig = {
                   count = 1, price = 500, pos = 10 },
             },
         },
--- 页 4：防护用品（5 件，固定第一列自上而下：铜 / 锁链 / 铁 / 钻 / 下界合金）
+-- 页 3：防护用品（5 件，固定第一列自上而下：铜 / 锁链 / 铁 / 钻 / 下界合金）
 -- 购买即自动穿戴全套（armor_set，见文件头说明），图标按对应材质胸甲显示。
 -- 全套价：铜 = 家岛开局几分钟；锁链 / 铁 = 金岛一趟；
 -- 钻 = 钻石岛 6 颗；下界合金 = 中央岛 9 颗绿宝石。
@@ -290,7 +272,7 @@ Grid.BedWarsShopConfig = {
                   count = 1, price = 8000, pos = 25 },
             },
         },
--- 页 5：兑换箱（4 件）
+-- 页 4：兑换箱（4 件）
 -- ★ 普通箱子 / 末影箱已挪到「方块」页（pos 5 / pos 6，和建筑方块同一行），
 --   本页只剩四种兑换箱（铁 / 金 / 钻 / 绿宝石），排满第 1 行。
 -- 兑换箱：只能手持右键 = 兑换成自己的对应经验（不再支持丢给队友）。
@@ -312,7 +294,7 @@ Grid.BedWarsShopConfig = {
                   count = 1, price = 200, pos = 4 },
             },
         },
--- 页 6：药水（9 件，价格逐项指定：力量 500 / 力量 II 1100 / 疾跑 300 /
+-- 页 5：药水（9 件，价格逐项指定：力量 500 / 力量 II 1100 / 疾跑 300 /
 -- 疾跑 II 800 / 跳跃 400 / 跳跃 II 950 / 生命恢复 200 / 神龟 1000 /
 -- 喷溅虚弱 500）。
 -- 效果与时长见 config/potions.lua 的 Effects；显示名 / 简介走物品自带三语文案
@@ -342,7 +324,7 @@ Grid.BedWarsShopConfig = {
                   count = 1, price = 500, pos = 9 },
             },
         },
--- 页 7：团队附魔增效（6 件，2026-12-04 用户需求）
+-- 页 6：团队附魔增效（6 件，2026-12-04 用户需求）
 -- 价格 = 经验等级（与其它商品同一钱包 data.mcfLevel）：
 --   保护 I 300 / 保护 II 800 / 保护 III 1500
 --   锋利 I 500 / 锋利 II 1200 / 锋利 III 1800
