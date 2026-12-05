@@ -48,31 +48,11 @@ local chainDepth = 0
 -- 这里只登记格子，等提交落定后再判定。
 local ARM_DELAY = 3
 local pendingChecks = {}
--- 被"顶住"的格：铁砧砸进玩家头部格后停在那里，下面其实是空的。
--- 不登记的话自愈扫描 / 写入钩子会把它当悬空方块，下一秒又掉一遍（人还没埋住就被穿过）。
--- 键 = "dim:col:row"，值 = 当时钉住的方块名；格子被挖空 / 换成别的方块时自动失效。
-local pinned = {}
 
 local function Key(dim, col, row)
     return tostring(dim) .. ":" .. tostring(col) .. ":" .. tostring(row)
 end
 
-local function Pin(dim, col, row, name)
-    pinned[Key(dim, col, row)] = name
-end
-
-local function Unpin(dim, col, row)
-    pinned[Key(dim, col, row)] = nil
-end
-
--- true = 这一格的方块是"被玩家顶住"的，不参与坠落判定
-local function IsPinned(dim, col, row, name)
-    local k = Key(dim, col, row)
-    local held = pinned[k]
-    if held == nil then return false end
-    if held ~= name then pinned[k] = nil; return false end
-    return true
-end
 
 -- 世界"下"的行号方向：+1 / -1，由共同地形取样决定
 local function DownStep()
@@ -155,7 +135,6 @@ end
 -- 从格子里静默摘掉一块（不播挖掘音、不掉落），并记进编辑表。
 -- 下落的起点 / 落点都走这一条，保证各端编辑表一致。
 local function TakeCell(dim, col, row)
-    Unpin(dim, col, row)
     local ok, removed = pcall(Blocks.WithViewDim, dim, function()
         local done = Grid.BlockSync.Apply(col, row, "", nil, true)
         if done == true then
@@ -307,28 +286,29 @@ local function ClearAllViews()
 end
 
 -- ===== 落点判定 =====
--- 返回：落点行（方块最终占的格）、被压住的 pid（nil = 只是落地）、是否掉出地图
+-- 返回：落点行（方块最终占的格）、被砸中的 pid（nil = 没砸到人）、是否掉出地图
+-- 人不是实心方块：砸中只记伤害，落点照旧往下算到脚下那一格。
+-- 停在头格的话方块下面就是空的，会一直悬在半空，人也动不了。
 local function ScanStop(f, headMap)
     local down = DownStep()
     local limit = math.floor(tonumber(Config.GravityScanCellsPerTick) or 24)
     if limit < 1 then limit = 1 end
     local row = f.row or f.startRow
+-- 命中要跨帧记住：方块穿过头格之后那几帧，扫描从更低的格开始，就再也看不到人了
+    local hit = headMap[Key(f.dim, f.col, row)] or f.hitPid
     for _ = 1, limit do
         local nextRow = row + down
         if not GridGrid.InRange(f.col, nextRow) then
-            return nil, nil, true
+            return nil, hit, true
         end
         if Blocks.IsSolid(f.col, nextRow) then
-            return row, nil, false
+            return row, hit, false
         end
         local pid = headMap[Key(f.dim, f.col, nextRow)]
-        if pid ~= nil then
--- 压进玩家头部格 = 掩埋（砸中后把人封在方块里）
-            return nextRow, pid, false
-        end
+        if pid ~= nil and hit == nil then hit = pid end
         row = nextRow
     end
-    return nil, nil, false
+    return nil, hit, false
 end
 
 -- 落地伤害：只打命中名单里的人（房主判定，名单随落地包下发，各端算同一批）
@@ -347,20 +327,6 @@ local function DamageAt(pids, fall, name)
     for i = 1, #pids do
         MCF_Invoke(V.ApplyDamage, pids[i], amount, frame, nil, source)
     end
-end
-
--- 把被砸中的人冻结在方块里（只冻结本机操控的那个角色）。
--- 解冻在 modules/players/script/04_movement.lua 的 buried 分支里做：
--- 一旦 CheckSqueeze 不再成立（方块被挖掉 / 被替换）就自动恢复。
-local function BuryLocal(pid)
-    if pid == nil then return end
-    local actors = MCFActors
-    if type(actors) ~= "table" or type(actors.GetControlled) ~= "function" then return end
-    local ok, actor = MCF_Invoke(actors.GetControlled)
-    if not ok or type(actor) ~= "table" then return end
-    if tonumber(actor.playerId) ~= tonumber(pid) then return end
-    actor.buried = true
-    actor.buriedFrame = math.floor(tonumber(data and data.mcfFrame) or 0)
 end
 
 -- 开始一块下落：摘格 + 广播开始包（只有房主走这里）
@@ -420,13 +386,8 @@ local function Consider(col, row, dim)
     local name = Blocks.NameAt(col, row)
     local below = row + DownStep()
     local supported = GridGrid.InRange(col, below) and Blocks.IsSolid(col, below)
--- 格子空了：把这条格子上的钉住记录一起清掉，避免日后往同一格放方块时被误判成"顶住"
-    if name == nil or name == "" then
-        Unpin(dim, col, row)
-        return
-    end
+    if name == nil or name == "" then return end
     if FALLING[name] ~= true then return end
-    if IsPinned(dim, col, row, name) then return end
 -- 用 IsSolid 而不是 "有方块"：沙子 / 铁砧要穿过水、树苗这些非实心方块
     if not supported then
         if G.armed == true then AddFall(dim, col, row, name) end
@@ -507,11 +468,6 @@ function G.OnSettle(params)
     if endRow >= 0 then
         if not GridGrid.InRange(col, endRow) then return false end
         local placed = PutCell(dim, col, endRow, name)
--- 压进玩家身体那一格：下面本来就是空的，登记"顶住"，
--- 否则自愈扫描下一秒就把这一块当成悬空沙 / 铁砧再掉一遍，玩家等于没被埋住
-        if placed == true and hitPid ~= nil and hitPid > 0 then
-            Pin(dim, col, endRow, name)
-        end
         if placed ~= true and type(Util.LogBoth) == "function" then
             MCF_Invoke(Util.LogBoth, string.format(
                 "[MCF.Gravity] settle write failed dim=%d col=%d row=%d name=%s",
@@ -526,9 +482,8 @@ function G.OnSettle(params)
             MCF_Invoke(Grid.Sound.World, "anvilLand", wx, wy)
         end
     end
--- 掩埋 + 伤害：命中名单来自房主，各端对同一个 pid 做同一件事
+-- 伤害：命中名单来自房主，各端对同一个 pid 做同一件事
     if hitPid ~= nil and hitPid > 0 then
-        BuryLocal(hitPid)
         if type(MCFNet) == "table" and type(MCFNet.SharedCall) == "function" then
             MCF_Invoke(MCFNet.SharedCall, DamageAt, { hitPid }, fall, name)
         else
@@ -610,7 +565,7 @@ local function ScanStep()
     local down = DownStep()
     for row = 0, rows - 1 do
         local name = Blocks.NameAt(scanCol, row)
-        if name ~= nil and FALLING[name] == true and not IsPinned(dim, scanCol, row, name) then
+        if name ~= nil and FALLING[name] == true then
             local below = row + down
             if not GridGrid.InRange(scanCol, below) or not Blocks.IsSolid(scanCol, below) then
                 AddFall(dim, scanCol, row, name)
@@ -628,7 +583,6 @@ end
 
 local function ResetAll()
     ClearAllViews()
-    pinned = {}
     pendingChecks = {}
     scanDim, scanCol = 1, 0
     nextId = 0
@@ -778,8 +732,7 @@ function G.Update(frame)
                     fallers[item.id] = nil
                     PutCell(item.dim, item.col, item.stopRow, item.name)
                     if item.hitPid ~= nil and item.hitPid > 0 then
-                        Pin(item.dim, item.col, item.stopRow, item.name)
-                        BuryLocal(item.hitPid)
+                        DamageAt({ item.hitPid }, math.floor(math.abs(item.stopRow - item.startRow)), item.name)
                     end
                     if type(Util.LogBoth) == "function" then
                         MCF_Invoke(Util.LogBoth, string.format(

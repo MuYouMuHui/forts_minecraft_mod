@@ -182,9 +182,9 @@ function __MCF_SCOPE.Actors.Tick(nowSec)
             end
 -- 液体探测必须在 Step 之前：这一帧的重力/速度要按"泡没泡在水里"算
             MCF_Invoke(__MCF_SCOPE.Control.DetectLiquid, controlled)
--- 被铁砧 / 沙子埋住（gravity 落地包把 buried 置位）：这一帧不许跑物理。
--- 方块已经占住玩家的头部格，跑 Step 会让 ResolvePenetration 把人往上/往侧面弹出去
--- （用户反馈的“玩家位置被强制重置”），所以原地冻结；窒息由下面 TrackSqueeze 结算。
+-- 被方块压住（buried 由外部置位）：这一帧不许跑物理。
+-- 方块占住身体时跑 Step 会让 ResolvePenetration 把人往上/往侧面弹出去，
+-- 所以原地冻结；窒息由下面 TrackSqueeze 结算。
 -- 方块被挖掉 / 被别的方块替换后 CheckSqueeze 不再成立，这里自动解除，不需要外部清理。
             local buried = (controlled.buried == true)
             if buried and MCFPlayers ~= nil and MCFPlayers.Vitals ~= nil
