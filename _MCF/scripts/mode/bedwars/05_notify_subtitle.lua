@@ -57,7 +57,7 @@ local BREAK_DENY_TEXT = {
 -- 需求：石头方块（含矿石 / 深板岩 / 黑曜石）玩家和 TNT 都拆不动
     bedwars_no_break_stone = { key = "mcf_bw_no_break_stone", zh = "起床战争里不能破坏石头方块",
                 en = "Stone blocks cannot be broken in Bed Wars" },
--- BreakEnabled = false 时的旧理由（只有羊毛可拆，其余都是地图骨架）
+-- BreakEnabled = false 时的旧理由（只有羊毛与床围可拆，其余都是地图骨架）
     bedwars_protected = { key = "mcf_bw_no_break_protected", zh = "这个方块不允许破坏",
                 en = "This block cannot be broken" },
 }

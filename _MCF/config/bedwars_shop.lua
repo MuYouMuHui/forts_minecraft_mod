@@ -34,7 +34,7 @@
 -- （旧 station 实现保持原样，不删除）。
 Grid = Grid or {}
 Grid.BedWarsShopConfig = {
-    Version = 25,
+    Version = 26,
 -- true = 回到旧 station 箱子界面（回滚路径，见 R6.2）
     UseLegacyChestPanel = false,
 -- 页面定义（作者视角）
@@ -294,11 +294,20 @@ Grid.BedWarsShopConfig = {
                   count = 1, price = 200, pos = 4 },
             },
         },
--- 页 5：药水（9 件，价格逐项指定：力量 500 / 力量 II 1100 / 疾跑 300 /
+-- 页 5：药水 + 团队附魔增效（15 件，原「团队附魔」页并入本页 pos 10-15）
+-- 药水 9 件，价格逐项指定：力量 500 / 力量 II 1100 / 疾跑 300 /
 -- 疾跑 II 800 / 跳跃 400 / 跳跃 II 950 / 生命恢复 200 / 神龟 1000 /
--- 喷溅虚弱 500）。
--- 效果与时长见 config/potions.lua 的 Effects；显示名 / 简介走物品自带三语文案
+-- 喷溅虚弱 500。
+-- 效果与时长见 config/potions.lua 的 Effects；药水显示名 / 简介走物品自带三语文案
 -- （不写 label_key / desc_key，与 chest 条目同款最小写法）。
+-- ★ 团队附魔 6 件（pos 10-15）的专属字段：
+--   team_enchant = { kind = "protection"|"sharpness", level = 1..3 }
+--   购买不发货，由 script/04_bedwars_api.lua 的 BuyTeamEnchant 写 data.mcfBWTeamEnch
+--   [队伍边]，一键给全边玩家已穿护具 / 背包里的剑斧矛补词条；同一档买过就永久锁死，
+--   只能 1 -> 2 -> 3 顺序升。
+-- ★ 图标用 buff 栏的增益贴图（保护 = 抗性提升，锋利 = 力量）：附魔书是
+--   _MCF_enchant 追加包的物品，不加载时 item 查不到注册，写了 icon 后目录校验
+--   就不再要求 item 存在（见 shop_catalog 的 Validate）。
         {
             id = "potions",
             label_key = "mcf_shop_page_potions",
@@ -322,53 +331,33 @@ Grid.BedWarsShopConfig = {
                   count = 1, price = 1000, pos = 8 },
                 { id = "splash_potion_weakness", item = "splash_potion_weakness",
                   count = 1, price = 500, pos = 9 },
-            },
-        },
--- 页 6：团队附魔增效（6 件，2026-12-04 用户需求）
--- 价格 = 经验等级（与其它商品同一钱包 data.mcfLevel）：
---   保护 I 300 / 保护 II 800 / 保护 III 1500
---   锋利 I 500 / 锋利 II 1200 / 锋利 III 1800
--- ★ 这三种字段是本页专属：
---   team_enchant = { kind = "protection"|"sharpness", level = 1..3 }
---   购买不发货，由 script/04_bedwars_api.lua 的 BuyTeamEnchant 写 data.mcfBWTeamEnch
---   [队伍边]，一键给全边玩家已穿护具 / 背包里的剑斧补词条；同一档买过就永久锁死，
---   只能 1 -> 2 -> 3 顺序升。
--- ★ 图标用 buff 栏的增益贴图（保护 = 抗性提升，锋利 = 力量）：附魔书是
---   _MCF_enchant 追加包的物品，不加载时 item 查不到注册，商品会被整页摘掉；
---   写了 icon 后目录校验就不再要求 item 存在（见 shop_catalog 的 Validate）。
--- ★ kind 与等级都写死在条目的 id 里（team_prot_1 …），配置唯一，便于日志排查。
-        {
-            id = "team_enchants",
-            label_key = "mcf_shop_page_team_ench",
-            label = "团队附魔",
-            items = {
                 { id = "team_prot_1", label_key = "mcf_shop_team_prot_1",
-                  item = "ench_book_protection", count = 1, price = 300, pos = 1,
+                  item = "ench_book_protection", count = 1, price = 300, pos = 10,
                   icon = "MCFP_BUFF_RESISTANCE",
                   desc_key = "mcf_shop_team_prot_desc",
                   team_enchant = { kind = "protection", level = 1 } },
                 { id = "team_prot_2", label_key = "mcf_shop_team_prot_2",
-                  item = "ench_book_protection", count = 1, price = 800, pos = 2,
+                  item = "ench_book_protection", count = 1, price = 800, pos = 11,
                   icon = "MCFP_BUFF_RESISTANCE",
                   desc_key = "mcf_shop_team_prot_desc",
                   team_enchant = { kind = "protection", level = 2 } },
                 { id = "team_prot_3", label_key = "mcf_shop_team_prot_3",
-                  item = "ench_book_protection", count = 1, price = 1500, pos = 3,
+                  item = "ench_book_protection", count = 1, price = 1500, pos = 12,
                   icon = "MCFP_BUFF_RESISTANCE",
                   desc_key = "mcf_shop_team_prot_desc",
                   team_enchant = { kind = "protection", level = 3 } },
                 { id = "team_sharp_1", label_key = "mcf_shop_team_sharp_1",
-                  item = "ench_book_sharpness", count = 1, price = 500, pos = 7,
+                  item = "ench_book_sharpness", count = 1, price = 500, pos = 13,
                   icon = "MCFP_BUFF_STRENGTH",
                   desc_key = "mcf_shop_team_sharp_desc",
                   team_enchant = { kind = "sharpness", level = 1 } },
                 { id = "team_sharp_2", label_key = "mcf_shop_team_sharp_2",
-                  item = "ench_book_sharpness", count = 1, price = 1200, pos = 8,
+                  item = "ench_book_sharpness", count = 1, price = 1200, pos = 14,
                   icon = "MCFP_BUFF_STRENGTH",
                   desc_key = "mcf_shop_team_sharp_desc",
                   team_enchant = { kind = "sharpness", level = 2 } },
                 { id = "team_sharp_3", label_key = "mcf_shop_team_sharp_3",
-                  item = "ench_book_sharpness", count = 1, price = 1800, pos = 9,
+                  item = "ench_book_sharpness", count = 1, price = 1800, pos = 15,
                   icon = "MCFP_BUFF_STRENGTH",
                   desc_key = "mcf_shop_team_sharp_desc",
                   team_enchant = { kind = "sharpness", level = 3 } },

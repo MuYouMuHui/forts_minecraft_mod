@@ -608,7 +608,7 @@ Mode.config.BedWars = {
     InventoryConvertFrames = 25,
 -- 起床战争**启用方块破坏**，但泥土 / 草方块 / 床一律不许破坏。
 -- true = 允许破坏任意方块，泥土 / 草方块 / 床除外（当前行为）
--- false = 退回旧行为：只允许破坏羊毛和床（其它方块是地图骨架，拆掉就掉虚空）
+-- false = 退回旧行为：只允许破坏羊毛、床与床围深板岩（其它方块是地图骨架，拆掉就掉虚空）
 -- 判据只有一处：Grid.BedWars.BreakRule；爆炸另走 Blocks.Remove 的
 -- block.break 钩子（Grid.BedWars.OnBlockBreak），两条路共用同一份规则。
     BreakEnabled = true,
@@ -635,7 +635,7 @@ Mode.config.BedWars = {
 -- 别写 (255,0,0) 那种鲜红 —— 那正是用户不要的。
 -- 格式 { R, G, B, A }，各 0..255；A = 不透明度（255 = 不透明）。
     BedDownSubtitleColor = { 200, 0, 0, 255 },
--- 已废弃：旧开关（只允许破坏羊毛和床）。保留只为老配置兼容，
+-- 已废弃：旧开关（只允许破坏羊毛、床与床围深板岩）。保留只为老配置兼容，
 -- 真正生效的是上面的 BreakEnabled（false 时才等价于旧行为）。
     BreakOnlyWoolAndBeds = true,
 -- ★ 掉进虚空 = 触底即死：网格外的格子是实心碰撞（rig/control.lua 的

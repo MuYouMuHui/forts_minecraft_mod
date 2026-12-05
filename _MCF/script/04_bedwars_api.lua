@@ -337,7 +337,7 @@ end
 --   · 同一档买过就永久锁死，只能 1 -> 2 -> 3 顺序升（买 2 之前必须先有 1）。
 -- 作用面：
 --   保护 -> 已穿护具四件 rec.wornEnch[slot]（买新护甲时自动补上）
---   锋利 -> 背包里所有 剑 / 斧 / 锄 的词条（买新剑斧锄时自动补上）
+--   锋利 -> 背包里所有 剑 / 斧 / 锄 / 矛 的词条（买新剑斧锄矛时自动补上）
 -- ★ 互斥：protection / sharpness 各自有 excl 家族（protect / edged），
 --   写入前必须先把同家族词条清掉，否则 MCF_ENCH.Valid 会判整份背包非法，
 --   同步层直接丢包（新护甲看起来"没穿上"的经典原因）。
@@ -377,7 +377,7 @@ local function TeamEnchLevel(d, side, kind)
     if bucket == nil then return 0 end
     return math.max(0, math.floor(tonumber(bucket[kind]) or 0))
 end
--- 物品是不是"剑 / 斧 / 锄"（锋利的作用面，与需求一致）
+-- 物品是不是"剑 / 斧 / 锄 / 矛"（锋利的作用面）
 local function IsEdgedItem(item)
     if type(item) ~= "string" or item == "" then return false end
     local raw = nil
@@ -387,11 +387,11 @@ local function IsEdgedItem(item)
     end
     if type(raw) == "table" then
         local w, t = tostring(raw.weapon or ""), tostring(raw.tool or "")
-        if w == "sword" or w == "axe" or w == "hoe" then return true end
-        if t == "axe" or t == "hoe" then return true end
+        if w == "sword" or w == "spear" or w == "axe" or w == "hoe" then return true end
+        if t == "spear" or t == "axe" or t == "hoe" then return true end
     end
-    return item:match("_sword$") ~= nil or item:match("_axe$") ~= nil
-        or item:match("_hoe$") ~= nil
+    return item:match("_sword$") ~= nil or item:match("_spear$") ~= nil
+        or item:match("_axe$") ~= nil or item:match("_hoe$") ~= nil
 end
 -- 槽位附魔可能是表，也可能是同步往返后的打包字符串
 local function EnchOf(value)
@@ -439,7 +439,7 @@ local function ApplyTeamProtection(rec, level)
     end
     return changed
 end
--- 给背包里所有剑 / 斧 / 锄补锋利
+-- 给背包里所有剑 / 斧 / 锄 / 矛补锋利
 local function ApplyTeamSharpness(rec, level)
     if type(rec) ~= "table" or type(level) ~= "number" or level < 1 then return false end
     local total = math.floor(tonumber(MCFPlayers and MCFPlayers.SLOT_COUNT) or 36)
@@ -488,7 +488,15 @@ local function ApplyTeamEnchantsToSide(d, side)
     return count
 end
 -- DUI 提示：谁买了什么（只在本边玩家的客户端显示，见 MCF_BW_TeamEnch）
--- 文案 = "玩家 3 购买了" + 宽字符词条；引擎不支持宽串拼接时退回纯静态中文词条。
+-- ★ 前缀 / 中缀必须取 lang/dui.lua 的宽字面量：
+--   towstring 按 ANSI(GBK) 解释入参，UTF-8 中文会被转成"璐拱浜?"这类乱码；
+--   只有纯 ASCII 的数字才适合交给它。
+local function WideAscii(text)
+    if type(text) ~= "string" or type(towstring) ~= "function" then return nil end
+    local ok, wide = MCF_Invoke(towstring, text)
+    if ok and type(wide) == "wstring" then return wide end
+    return nil
+end
 local function DuiTeamEnchant(pid, kind, level)
     if type(MCF_DuiToast) ~= "function" then return false end
     local keys = TEAM_ENCH_DUI_KEY[kind]
@@ -496,20 +504,26 @@ local function DuiTeamEnchant(pid, kind, level)
     local key = keys[level]
     local fallback = string.format("Player %d bought team %s %s",
         pid, TEAM_ENCH_EN[kind] or kind, TEAM_ENCH_ROMAN[level])
--- 词条是宽串（中文 / 俄文）时把"玩家 N 购买了 "拼在前面，凑成完整的一句话；
+-- 中文 / 俄文：宽前缀 + ASCII 数字 + 宽中缀 + 宽词条，拼成完整一句；
 -- 英文环境没有宽词条，直接走 MCF_DuiToast 的英文兜底。
--- 注意 MCF_DuiTipText 返回 (text, wide)，第二个返回值是"是不是真宽串"的标记。
-    if type(MCF_DuiTipText) == "function" and type(towstring) == "function" then
+    if type(MCF_DuiTipText) == "function" then
         local okTip, tipText, tipWide = MCF_Invoke(MCF_DuiTipText, key, fallback)
         if okTip and tipWide == true and tipText ~= nil then
-            local okPrefix, prefix = MCF_Invoke(towstring, string.format("玩家 %d 购买了 ", pid))
-            if okPrefix and type(prefix) == "wstring" then
-                local okJoin, joined = pcall(function() return prefix .. tipText end)
-                if okJoin and type(joined) == "wstring" then
-                    local okShow, id = MCF_Invoke(MCF_DynamicUI_ShowW, "HUD", "mcf_bw_team_ench",
-                        joined, 6, nil)
-                    local code = okShow and tonumber(id) or nil
-                    if code ~= nil and code > 0 then return true end
+            local okPre, prefix, preWide = MCF_Invoke(MCF_DuiTipText, "mcf_bw_buy_prefix", "")
+            local okMid, mid, midWide = MCF_Invoke(MCF_DuiTipText, "mcf_bw_buy_mid", "")
+            if okPre and okMid and preWide == true and midWide == true
+                and type(prefix) == "wstring" and type(mid) == "wstring" then
+                local num = WideAscii(tostring(math.floor(tonumber(pid) or 0)))
+                if num ~= nil then
+                    local okJoin, joined = pcall(function()
+                        return prefix .. num .. mid .. tipText
+                    end)
+                    if okJoin and type(joined) == "wstring" then
+                        local okShow, id = MCF_Invoke(MCF_DynamicUI_ShowW, "HUD", "mcf_bw_team_ench",
+                            joined, 6, nil)
+                        local code = okShow and tonumber(id) or nil
+                        if code ~= nil and code > 0 then return true end
+                    end
                 end
             end
         end
@@ -618,7 +632,7 @@ local function BuyApply(rec, island, skuId, session)
         if not bucket then bucket = {}; d.mcfBWShopStock[islandKey] = bucket end
         bucket[skuId] = purchased + 1
     end
--- 团队附魔增效：新买的护甲 / 剑斧锄自动继承本边已解锁的保护、锋利
+-- 团队附魔增效：新买的护甲 / 剑斧锄矛自动继承本边已解锁的保护、锋利
 -- （买新护甲那条分支刚把 wornEnch 清空，这里必须补回来，否则本队加成"丢了"）
     local teamSide = TeamSideOf(rec.teamId)
     if teamSide ~= nil then ApplyTeamEnchants(rec, d, teamSide) end

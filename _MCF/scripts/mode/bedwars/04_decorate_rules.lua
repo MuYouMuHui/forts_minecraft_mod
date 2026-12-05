@@ -473,7 +473,7 @@ function BW.BreakRule(col, row, def)
     local okMode, mode = MCF_Invoke(Grid.Mode.Current)
     if not okMode or tostring(mode) ~= "bedwars" then return nil end
     local cfg = Cfg()
--- ★ 破坏功能整个关掉时，退回旧行为：只有羊毛可拆（地图骨架不许动）
+-- ★ 破坏功能整个关掉时，退回旧行为：只有羊毛与床围深板岩可拆（地图骨架不许动）
     if cfg.BreakEnabled == false then
         if type(def) ~= "table" then return nil end
         local bedInfoOff = nil
@@ -493,6 +493,10 @@ function BW.BreakRule(col, row, def)
             return nil
         end
         if tostring(def.category) == "wool" then return nil end
+-- 床围深板岩：破坏开关关闭时仍要能拆，否则床会被永久封死
+        local shell = type(data) == "table" and type(data.mcfBWBedShell) == "table"
+            and data.mcfBWBedShell[tostring(col) .. "," .. tostring(row)] == true
+        if shell then return nil end
         return "bedwars_protected"
     end
     if type(def) ~= "table" then return nil end

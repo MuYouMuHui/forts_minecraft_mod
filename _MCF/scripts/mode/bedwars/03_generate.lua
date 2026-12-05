@@ -9,6 +9,7 @@ local GridGrid = __MCF_SCOPE.GridGrid
 function BW.Prepare(detail)
     data = data or {}
     data.mcfBeds = {}
+    data.mcfBWBedShell = {}
     data.mcfNoRespawn = nil   -- 床战允许复活（拆了床才禁复活，见 BW.OnBedRemoved / TeamBedDown）
 -- 新一局：所有队伍的床都还是好的（拆床状态由 bed.lua 在拆掉整张床后重新写入）
     data.mcfBWBedsDown = {}
@@ -46,6 +47,7 @@ function BW.PostGenerate()
     if BW.bedPlaced then return true end
     BW.bedPlaced = true
     data.mcfBeds = data.mcfBeds or {}
+    if type(data.mcfBWBedShell) ~= "table" then data.mcfBWBedShell = {} end
     local islands = BW.Islands()
     if #islands == 0 then
         LogBoth("bedwars: no island layout, beds skipped", L"[MCF] 起床战争: 没有空岛布局，跳过布床")
@@ -136,12 +138,12 @@ function BW.PostGenerate()
                     MCF_Invoke(Blocks.Remove, colFoot, rowBelow, true)
                     MCF_Invoke(Blocks.Place, colFoot, rowBelow, bedrockId)
                 end
-                -- 床外围包一圈队伍色羊毛（1 队蓝 / 2 队红）：床占两格，外围
-                -- 4 列 x 3 行的外框去掉床自身、床下基岩，还剩 8 格就是这一圈。
+                -- 床外围包一圈深板岩：床占两格，外围 4 列 x 3 行的外框去掉
+                -- 床自身、床下基岩，还剩 8 格就是这一圈。
                 -- 只填空格 —— 台阶列的地面、已有的方块、床下基岩一律不动，
                 -- 环形自然贴着地形（外侧台阶低一格时那格就是空的，正好补上）。
-                local woolId = Blocks.IdOf(color .. "_wool") or 0
-                if woolId ~= 0 and type(Blocks.Place) == "function"
+                local shellId = Blocks.IdOf("deepslate") or 0
+                if shellId ~= 0 and type(Blocks.Place) == "function"
                     and type(Blocks.At) == "function" then
                     local lo = math.min(colHead, colFoot)
                     local hi = math.max(colHead, colFoot)
@@ -155,7 +157,10 @@ function BW.PostGenerate()
                                 or (r == row + up)
                             if edge and not onBed and not onBedrock
                                 and (Blocks.At(c, r) or 0) == 0 then
-                                Blocks.Place(c, r, woolId)
+-- 记住围壳格：破坏功能关闭时按旧羊毛口径放行（见 04_decorate_rules）
+                                if Blocks.Place(c, r, shellId) then
+                                    data.mcfBWBedShell[tostring(c) .. "," .. tostring(r)] = true
+                                end
                             end
                         end
                     end
