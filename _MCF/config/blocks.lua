@@ -384,14 +384,16 @@ Blocks.config.FluidSourceRescanFrames = 0
 -- 沙子 / 铁砧坠落（scripts/blocks/gravity.lua，2026-12-04 改为实体式连续下坠）：
 -- 主机权威判定落点，客户端只画跟随贴图；下落途中不写格子，落地才广播一次绝对值。
 -- 下方无方块就继续下落，落地时按累计格数扣血；铁砧额外播落地音效。
--- 铁砧 / 沙子不再自然下落；恢复下落时改回 true。
-Blocks.config.GravityEnabled = false
+-- 铁砧 / 沙子自然下落总开关：false = 悬空也停住。
+Blocks.config.GravityEnabled = true
 -- 会自然下落的方块名单；总开关关闭时此表不生效。
 Blocks.config.GravityBlocks = { sand = true, anvil = true }
 -- 下落速度：加速度（格/秒²）与终端速度（格/秒）。
--- 40 / 18 ≈ 起步一格约 0.22 秒、长距离最快 18 格/秒，观感和实体下落一致。
-Blocks.config.GravityAccel = 40
-Blocks.config.GravityMaxSpeed = 18
+-- 30 / 12 = 起步是慢的、越掉越快：第 1 格约 0.26 秒，0.4 秒后到达 12 格/秒（每格 0.083 秒）。
+-- 短距离（1~3 格）看得清一整段飞行，长距离又不会慢得离谱。
+-- 要匀速就把 GravityAccel 调很大（如 500），终端速度 = 1 / 每格秒数。
+Blocks.config.GravityAccel = 30
+Blocks.config.GravityMaxSpeed = 12
 -- 每个物理帧向下预扫多少格找落点（越大越早知道地面，24 足够跨过常见落差）
 Blocks.config.GravityScanCellsPerTick = 24
 -- 旧版的“每下落一格的间隔（物理帧）”：新模型不再逐格移动，留作旧配置兼容

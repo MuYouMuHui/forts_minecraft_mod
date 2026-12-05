@@ -836,6 +836,10 @@ local function ValidateImpl()
         ApplySkuLabels(sku)
         if ItemExists(sku.item) then
             sku.invalid = false
+-- 团队附魔增效不发货：item 只借名字兜底，图标由 sku.icon 指定，
+-- 物品没注册也要能上架（否则整页按"物品未注册"被摘掉）
+        elseif type(sku.teamEnchant) == "table" and IsNonEmptyString(sku.icon) then
+            sku.invalid = false
         else
             sku.invalid = true
             Diag("SKU_ITEM_UNKNOWN", "warn", sku.source_page, sku.id,

@@ -536,13 +536,15 @@ function S.RequestBuy(skuId)
     local grantItem = nil
     if type(sku.grant) == "table" then grantItem = tostring(sku.grant.item or "") end
     local isArmor = type(sku.armorSet) == "string" and sku.armorSet ~= ""
+-- 团队附魔增效不发货：不占背包格、也没有持有上限，跳过 3b 的两道判定
+    local noGrant = isArmor or (type(sku.teamEnchant) == "table")
     if inv == nil then
         SetStatus("error", "mcf_shop_deny_full", nil)
         ShopLog("deny-buy pid=" .. tostring(pid) .. " sku=" .. skuId .. " reason=no-record")
         PlayDeny(pid)
         return false
     end
-    if not isArmor and sku.maxHold ~= nil and grantItem ~= "" then
+    if not noGrant and sku.maxHold ~= nil and grantItem ~= "" then
         local limit = math.floor(tonumber(sku.maxHold) or 0)
         if limit >= 1 then
             local held = 0
@@ -560,7 +562,7 @@ function S.RequestBuy(skuId)
             end
         end
     end
-    if not isArmor and grantItem ~= "" then
+    if not noGrant and grantItem ~= "" then
         local free = nil
         if type(mcf_bw_free_capacity) == "function" then
             local okF, got = Invoke(mcf_bw_free_capacity, inv, grantItem)

@@ -530,7 +530,8 @@ MCF_Language.Add("Chinese", {
     mcf_shop_item_iron_spear = "铁长矛",
     mcf_shop_item_diamond_spear = "钻石长矛",
     mcf_shop_item_netherite_spear = "下界合金长矛",
--- 武器装备页：剑 / 斧 / 锄 / 弓 / 箭 / 盾（只补名字，简介走物品定义）
+-- 武器装备页：剑 / 斧 / 弓 / 箭 / 盾（只补名字，简介走物品定义）
+-- 锄头 7 档已从商店下架，语言 key 保留：合成 / 箱子里的锄头仍要用名字
     mcf_shop_item_wooden_sword = "木剑",
     mcf_shop_item_stone_sword = "石剑",
     mcf_shop_item_netherite_sword = "下界合金剑",
@@ -554,9 +555,11 @@ MCF_Language.Add("Chinese", {
     mcf_shop_team_prot_1 = "保护 I（全队护甲）",
     mcf_shop_team_prot_2 = "保护 II（全队护甲）",
     mcf_shop_team_prot_3 = "保护 III（全队护甲）",
-    mcf_shop_team_sharp_1 = "锋利 I（全队剑斧锄）",
-    mcf_shop_team_sharp_2 = "锋利 II（全队剑斧锄）",
-    mcf_shop_team_sharp_3 = "锋利 III（全队剑斧锄）",
+    mcf_shop_team_sharp_1 = "锋利 I（全队剑斧）",
+    mcf_shop_team_sharp_2 = "锋利 II（全队剑斧）",
+    mcf_shop_team_sharp_3 = "锋利 III（全队剑斧）",
+    mcf_shop_team_prot_desc = "本边全员已穿护甲永久获得这档保护，后买的护甲自动继承",
+    mcf_shop_team_sharp_desc = "本边全员背包里的剑 / 斧永久获得这档锋利，后买的自动继承",
     mcf_shop_team_ench_now = "团队附魔：%s %s　（本边当前 %s）",
     mcf_shop_team_ench_owned = "本边已解锁该档（同一档只能买一次）",
     mcf_shop_team_ench_locked = "需先解锁 %s %d",

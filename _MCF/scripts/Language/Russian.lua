@@ -557,6 +557,8 @@ MCF_Language.Add("Russian", {
     mcf_shop_team_ench_now = "Чары команды: %s %s (у команды %s)",
     mcf_shop_team_ench_owned = "Уже открыто для команды",
     mcf_shop_team_ench_locked = "Сначала откройте %s %d",
+    mcf_shop_team_prot_desc = "Надетая броня каждого союзника навсегда получает этот уровень «Защиты»; купленная позже — тоже.",
+    mcf_shop_team_sharp_desc = "Мечи и топоры в инвентаре каждого союзника навсегда получают этот уровень «Остроты»; купленные позже — тоже.",
 -- Bed Wars: опыт
     mcf_xp_name = "Опыт",
     mcf_xp_total = "Всего",

@@ -537,6 +537,8 @@ MCF_Language.Add("English", {
     mcf_shop_team_ench_now = "Team enchant: %s %s (team has %s)",
     mcf_shop_team_ench_owned = "Already unlocked for your team",
     mcf_shop_team_ench_locked = "Unlock %s %d first",
+    mcf_shop_team_prot_desc = "Worn armor of every teammate keeps this Protection tier for good; armor bought later inherits it.",
+    mcf_shop_team_sharp_desc = "Swords and axes in every teammate's inventory keep this Sharpness tier for good; later purchases inherit it.",
 -- Row 5: explosives & throwables
     mcf_shop_item_tnt = "TNT",
     mcf_shop_item_tnt_desc = "Ignites on placement: short fuse, breaks weak blocks, blasts creatures back.",

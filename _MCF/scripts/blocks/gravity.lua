@@ -1,28 +1,13 @@
--- blocks/gravity.lua —— 沙子 / 铁砧自然下落（实体式连续下坠，2026-12-04 重写）
--- ★ 旧实现（逐格 BlockSync 写入 + 每格广播）的三个遗留问题，对应用户反馈：
---   ① 铁砧砸到玩家时"在其他客户端消失"：房主把方块逐格写进玩家身体那一格，
---      其余端的 ApplyMove 在自身预测 / 已被占用的格上失败 → 停在半空或整块丢失。
---   ② "不会造成伤害"：伤害是按"落点格住着谁"在落地包里回算的，
---      各端名册 / 位置不同步时算不到人，命中判定根本落不到被砸的玩家身上。
---   ③ "一格一格，不够流畅"：每 GravityTickFrames 帧才下移一格。
--- ★ 现在的模型（一句话：下落期间它是实体，落地才变回方块）：
+-- blocks/gravity.lua —— 沙子 / 铁砧自然下落（实体式连续下坠）
+-- 模型（一句话：下落期间它是实体，落地才变回方块）：
 --   · 开始时把方块从格子里静默摘掉，之后只维护"连续距离 dist + 速度 vy"，
 --     渲染帧按世界坐标画一张跟随贴图（与掉落物同一套世界坐标控件）；
 --   · 只有房主判定落点，落地时广播一次绝对值 MCF_GravitySettle（带命中 pid 名单），
---     全端按同一格静默写入 —— 下落途中没有任何格子写操作，不会再出现
+--     全端按同一格静默写入 —— 下落途中没有任何格子写操作，不会出现
 --     "某端方块消失 / 两端格子不一致"；
 --   · 下落的下一格正好是某人的头部格 → 直接压进那一格（掩埋），
 --     房主把命中名单写进落地包；各端把被埋玩家冻结在方块里（窒息伤害由
---     vitals 的 CheckSqueeze 结算），不再被碰撞解算弹出去（用户说的"位置重置"）。
--- ★ 现在的模型（一句话：下落期间它是实体，落地才变回方块）：
---   · 开始时把方块从格子里静默摘掉，之后只维护"连续距离 dist + 速度 vy"，
---     渲染帧按世界坐标画一张跟随贴图（与掉落物同一套世界坐标控件）；
---   · 只有房主判定落点，落地时广播一次绝对值 MCF_GravitySettle，
---     全端按同一格静默写入 —— 下落途中没有任何格子写操作，不会再出现
---     "某端方块消失 / 两端格子不一致"；
---   · 下落的下一格正好是某人的头部格 → 直接压进那一格（掩埋），
---     房主把命中名单写进落地包；各端把被埋玩家冻结在方块里（窒息伤害由
---     vitals 的 CheckSqueeze 结算），不再被碰撞解算弹出去（用户说的"位置重置"）。
+--     vitals 的 CheckSqueeze 结算），不会被碰撞解算弹出去。
 Grid.Gravity = Grid.Gravity or {}
 local G = Grid.Gravity
 local GridGrid = Grid.Grid
@@ -58,6 +43,11 @@ local LOCAL_FALLBACK = 75
 local pending = {}
 -- 一次写入引发的连锁起始深度（沙柱一次塌很多块时防递归过深）
 local chainDepth = 0
+-- 写入钩子的延迟判定：写格与"记编辑"是同一事务里的两步，写格当帧就坠落会把刚放的
+-- 方块先摘掉、随后那条编辑再把它写回来，起点格会永久留一块悬空方块。
+-- 这里只登记格子，等提交落定后再判定。
+local ARM_DELAY = 3
+local pendingChecks = {}
 -- 被"顶住"的格：铁砧砸进玩家头部格后停在那里，下面其实是空的。
 -- 不登记的话自愈扫描 / 写入钩子会把它当悬空方块，下一秒又掉一遍（人还没埋住就被穿过）。
 -- 键 = "dim:col:row"，值 = 当时钉住的方块名；格子被挖空 / 换成别的方块时自动失效。
@@ -203,6 +193,9 @@ local function Broadcast(event, payload, toSelf)
 end
 
 -- ===== 视觉层：一张跟随的方块贴图 =====
+-- 建不出来的贴图名（各报一次，避免每块都刷一行）
+local viewFailed = {}
+
 local function ViewName(id)
     return "mcfg_" .. tostring(id)
 end
@@ -218,50 +211,91 @@ local function SpriteSize()
     return cell * sx, cell * sy
 end
 
-local function EnsureView(f)
-    if f.nodraw == true then return end
-    if type(AddSpriteControl) ~= "function" then return end
-    if f.view == true then return f end
-    local sprite = Blocks.SpriteOf(Blocks.IdOf(f.name))
-    if type(sprite) ~= "string" or sprite == "" then return end
-    local w, h = SpriteSize()
-    local z = (tonumber(Config.Z) or -210) + 1
-    Util.WithControlFrame(1, function()
--- 先删同名残留（重进对局 / 上一局没删干净时 Add 会因重名失败）
-        if type(DeleteControl) == "function" then
-            MCF_Invoke(DeleteControl, "", ViewName(f.id))
-        end
-        MCF_Invoke(AddSpriteControl, "", ViewName(f.id), sprite, ANCHOR_TOP_LEFT or 0,
-            { x = w, y = h, z = 0 },
-            { x = 0, y = 0, z = z }, true)
-    end)
-    f.view = true
-    return f
-end
-
-local function DeleteView(f)
-    if f.view ~= true then return end
-    if type(DeleteControl) == "function" then
-        Util.WithControlFrame(1, function()
-            MCF_Invoke(DeleteControl, "", ViewName(f.id))
-        end)
-    end
-    f.view = false
-end
-
--- 画的位置：当前格角 + 格内进度（连续），z 比方块层靠前一点
-local function PlaceView(f, dist)
-    if f.view ~= true then return end
+-- 贴图左上角的世界坐标：当前格角 + 格内连续进度
+local function ViewPos(f, dist)
     local down = DownStep()
     local cell = CellSize()
     local idx = math.floor(dist)
     local frac = dist - idx
-    local row = f.startRow + down * idx
-    local left, bottom = GridGrid.WorldCellCorner(f.col, row)
-    if left == nil or bottom == nil then return end
-    local z = (tonumber(Config.Z) or -210) + 1
-    MCF_Invoke(SetControlAbsolutePos, "", ViewName(f.id),
-        { x = left, y = bottom + down * frac * cell, z = z })
+    local left, bottom = GridGrid.WorldCellCorner(f.col, f.startRow + down * idx)
+    if left == nil or bottom == nil then return nil end
+    return left, bottom + down * frac * cell, (tonumber(Config.Z) or -210) + 1
+end
+
+-- 世界坐标控件只能在世界帧（SetControlFrame(1)）里碰，调用方已经在那一帧里。
+-- AddSpriteControl 建不出来时返回 false，就用返回值判断成功与否；
+-- 不要拿 ControlExists 去复核：复核一失败就得删了重建，贴图一建一删
+-- 在玩家眼里就是"空中一闪一闪的"。
+local MAX_TRIES = 20
+
+local function EnsureView(f, dist)
+    if f.view == true or f.broken == true then return end
+    if type(AddSpriteControl) ~= "function" then return end
+    local frame = math.floor(tonumber(data and data.mcfFrame) or 0)
+-- 建失败的重试也要限速，否则一瞬间就把次数耗光
+    if frame < (tonumber(f.retryAt) or 0) then return end
+    f.retryAt = frame + 5
+    local sprite = Blocks.SpriteOf(Blocks.IdOf(f.name))
+    if type(sprite) ~= "string" or sprite == "" then return end
+    local w, h = SpriteSize()
+    local left, y, z = ViewPos(f, dist or f.dist or 0)
+    if left == nil then return end
+    local created = false
+-- 先删同名残留（重进对局 / 上一局没删干净时 Add 会因重名失败）
+    if type(DeleteControl) == "function" then
+        MCF_Invoke(DeleteControl, "", ViewName(f.id))
+    end
+    local ok, res = MCF_Invoke(AddSpriteControl, "", ViewName(f.id), sprite, ANCHOR_TOP_LEFT or 0,
+        { x = w, y = h, z = 0 },
+        { x = left, y = y, z = z }, true)
+    if ok and res ~= false then created = true end
+    if created then
+        f.view = true
+        f.tries = 0
+        f.px, f.py = left, y
+        return f
+    end
+    f.tries = (tonumber(f.tries) or 0) + 1
+    if f.tries > MAX_TRIES then
+-- 同一张贴图反复建不出来：报一次，这个坠落物不再画（方块本体照常下落）
+        f.broken = true
+        if viewFailed[sprite] ~= true and type(Util.LogBoth) == "function" then
+            viewFailed[sprite] = true
+            MCF_Invoke(Util.LogBoth, "gravity sprite creation failed: " .. tostring(sprite))
+        end
+    end
+end
+
+-- 删控件也要在渲染帧里做：物理帧里删不掉的话，落地后会在半空留一张静止贴图
+local pendingDeletes = {}
+
+local function DeleteView(f)
+    if f.view ~= true then return end
+    f.view = false
+    f.px, f.py = nil, nil
+    pendingDeletes[f.id] = true
+end
+
+local function FlushDeletes()
+    for id in pairs(pendingDeletes) do
+        if type(DeleteControl) == "function" then
+            Util.WithControlFrame(1, function()
+                MCF_Invoke(DeleteControl, "", ViewName(id))
+            end)
+        end
+    end
+    pendingDeletes = {}
+end
+
+-- 画的位置：当前格角 + 格内进度（连续），z 比方块层靠前一点
+-- 调用方已经在世界帧（SetControlFrame(1)）里；坐标没变就不碰引擎
+local function PlaceView(f, dist)
+    if f.view ~= true then return end
+    local left, y, z = ViewPos(f, dist)
+    if left == nil then return end
+    if f.px == left and f.py == y then return end
+    f.px, f.py = left, y
+    MCF_Invoke(SetControlAbsolutePos, "", ViewName(f.id), { x = left, y = y, z = z })
 end
 
 local function ClearAllViews()
@@ -289,7 +323,7 @@ local function ScanStop(f, headMap)
         end
         local pid = headMap[Key(f.dim, f.col, nextRow)]
         if pid ~= nil then
--- 压进玩家头部格 = 掩埋（用户要求：击中后把人埋进方块里）
+-- 压进玩家头部格 = 掩埋（砸中后把人封在方块里）
             return nextRow, pid, false
         end
         row = nextRow
@@ -377,12 +411,15 @@ local function AddFall(dim, col, row, name)
 end
 
 -- 这一格的方块是否会掉：在名单里且下方没有方块
+-- 只在 G.Update 里调用（全程开着盲视），读到的都是权威方块表
 local function Consider(col, row, dim)
     col, row = tonumber(col), tonumber(row)
     if col == nil or row == nil then return end
     if not GridGrid.InRange(col, row) then return end
     dim = tonumber(dim) or Blocks.viewDim or 0
     local name = Blocks.NameAt(col, row)
+    local below = row + DownStep()
+    local supported = GridGrid.InRange(col, below) and Blocks.IsSolid(col, below)
 -- 格子空了：把这条格子上的钉住记录一起清掉，避免日后往同一格放方块时被误判成"顶住"
     if name == nil or name == "" then
         Unpin(dim, col, row)
@@ -390,24 +427,54 @@ local function Consider(col, row, dim)
     end
     if FALLING[name] ~= true then return end
     if IsPinned(dim, col, row, name) then return end
-    local below = row + DownStep()
 -- 用 IsSolid 而不是 "有方块"：沙子 / 铁砧要穿过水、树苗这些非实心方块
-    if not GridGrid.InRange(col, below) or not Blocks.IsSolid(col, below) then
+    if not supported then
         if G.armed == true then AddFall(dim, col, row, name) end
     end
 end
 
 -- 方块写入钩子：本格新放了沙 / 铁砧，或本格被挖空导致上方方块失去支撑
+-- 只登记格子，判定放到之后的物理帧（见 ARM_DELAY）
 local function OnCellWrite(col, row)
     if G.armed ~= true or G.applying == true then return end
 -- 同步层自己的回放 / 结算写入不算"玩家改动"：不然落地那一格会被当成新放的方块再判一次坠落
     if type(Grid.BlockSync) == "table" and Grid.BlockSync.applying == true then return end
     local dim = Blocks.viewDim or 0
-    local down = DownStep()
-    Consider(col, row, dim)
-    Consider(col, row - down, dim)
+    local frame = math.floor(tonumber(data and data.mcfFrame) or 0)
+    local key = Key(dim, col, row)
+    local item = pendingChecks[key]
+    if item == nil then
+        item = { dim = dim, col = col, row = row }
+        pendingChecks[key] = item
+    end
+    item.at = frame + ARM_DELAY
 end
 Blocks.AddCellWriteHook(OnCellWrite)
+
+-- 到期后按最终落定的世界判定这一格与它上方那一格
+local function FlushPending(frame)
+    local due = nil
+    local key, item
+    for key, item in pairs(pendingChecks) do
+        if frame >= (tonumber(item.at) or 0) then
+            due = due or {}
+            due[#due + 1] = key
+        end
+    end
+    if due == nil then return end
+    table.sort(due)
+    for i = 1, #due do
+        item = pendingChecks[due[i]]
+        pendingChecks[due[i]] = nil
+        if item ~= nil then
+            Blocks.WithViewDim(item.dim, function()
+                local down = DownStep()
+                Consider(item.col, item.row, item.dim)
+                Consider(item.col, item.row - down, item.dim)
+            end)
+        end
+    end
+end
 
 -- ===== 落地结算（共同事件，各端都跑）=====
 -- params = "id|dim|col|startRow|endRow|name|fall|hitPid"
@@ -498,7 +565,7 @@ function G.OnBegin(params)
         born = math.floor(tonumber(data and data.mcfFrame) or 0),
     }
     fallers[id] = f
-    EnsureView(f)
+-- 贴图交给渲染帧（G.Frame）去建：事件回调里不在世界帧，建出来会落进别的控件帧
     return true
 end
 
@@ -562,6 +629,7 @@ end
 local function ResetAll()
     ClearAllViews()
     pinned = {}
+    pendingChecks = {}
     scanDim, scanCol = 1, 0
     nextId = 0
     stepErr = nil
@@ -616,6 +684,9 @@ function G.Update(frame)
     G.realViewDim = previousDim
     G.updating = true
     stepErr = nil
+-- 到期的写入登记：同一事务里的编辑记录已经写好，此时判定才不会被后续写入推翻
+    local okPending, pendingErr = pcall(FlushPending, f)
+    if not okPending then stepErr = pendingErr end
     local budget = math.floor(tonumber(Config.GravityBudgetPerTick) or 80)
     if budget < 1 then budget = 1 end
     local used = 0
@@ -668,7 +739,9 @@ function G.Update(frame)
                             local maxDist = math.abs(stopRow - item.startRow)
                             if item.dist >= maxDist then
                                 item.dist = maxDist
-                                if G.armed == true and used < budget then
+-- 落地包只发一次：重复发会把 pending 的计时一直往后推，丢包兜底永远等不到
+                                if G.armed == true and used < budget
+                                    and pending[item.id] == nil then
                                     used = used + 1
                                     local payload = string.format("%d|%d|%d|%d|%d|%s|%d|%d",
                                         item.id, item.dim, item.col, item.startRow, stopRow,
@@ -755,10 +828,14 @@ end
 
 -- 渲染帧：只更新贴图位置（连续插值），不写任何方块数据
 function G.Frame(timeDelta)
-    local dt = tonumber(timeDelta) or 0
-    if dt < 0 then dt = 0 elseif dt > 0.1 then dt = 0.1 end
+-- 显示帧步长：引擎可能不给 timeDelta（nil / 0），兜底 1/60，否则插值不动，
+-- 下坠就只剩物理帧那几次跳变
+    local dt = tonumber(timeDelta)
+    if dt == nil or dt ~= dt or dt <= 0 then dt = 1 / 60 end
+    if dt > 0.1 then dt = 0.1 end
     G.since = (tonumber(G.since) or 0) + dt
     if G.since > 0.1 then G.since = 0.1 end
+    FlushDeletes()
 -- 按维度分组画，避免 pairs 随机顺序导致每帧反复切视图
     local byDim = {}
     local dimOrder = {}
@@ -772,7 +849,7 @@ function G.Frame(timeDelta)
         list[#list + 1] = f
     end
     if #dimOrder == 0 then return end
-    local previousDim = Blocks.viewDim
+    local previousDim = math.floor(tonumber(Blocks.viewDim) or 0)
     local views = 0
     for i = 1, #dimOrder do
         local dim = dimOrder[i]
@@ -786,22 +863,25 @@ function G.Frame(timeDelta)
             end
         else
             Blocks.SetViewDim(dim)
-            for k = 1, #list do
-                local f = list[k]
-                if views >= MAX_VIEWS then
-                    if f.nodraw ~= true then f.nodraw = true; DeleteView(f) end
-                else
-                    views = views + 1
-                    if f.nodraw == true then f.nodraw = nil end
-                    local dist = f.dist + (tonumber(f.vy) or 0) * (tonumber(G.since) or 0)
-                    if f.stopRow ~= nil then
-                        local maxDist = math.abs(f.stopRow - f.startRow)
-                        if dist > maxDist then dist = maxDist end
+-- 世界坐标控件的建 / 挪都必须在世界帧里做，整批一起切，省得每个坠落物各切一次
+            Util.WithControlFrame(1, function()
+                for k = 1, #list do
+                    local f = list[k]
+                    if views >= MAX_VIEWS then
+                        if f.nodraw ~= true then f.nodraw = true; DeleteView(f) end
+                    else
+                        views = views + 1
+                        if f.nodraw == true then f.nodraw = nil end
+                        local dist = f.dist + (tonumber(f.vy) or 0) * (tonumber(G.since) or 0)
+                        if f.stopRow ~= nil then
+                            local maxDist = math.abs(f.stopRow - f.startRow)
+                            if dist > maxDist then dist = maxDist end
+                        end
+                        EnsureView(f, dist)
+                        PlaceView(f, dist)
                     end
-                    EnsureView(f)
-                    PlaceView(f, dist)
                 end
-            end
+            end)
         end
     end
     Blocks.SetViewDim(previousDim)
