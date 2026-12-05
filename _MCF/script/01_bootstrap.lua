@@ -179,7 +179,7 @@ __MCF_SCOPE.SID.Load("scripts/rules/init.lua")  -- 规则模块（原 _MCF_rules
 MCF = {}
 MCF.Path = __MCF_SCOPE.SID.ModPath
 MCF.Name = "Forts Minecraft Beta"
-MCF.Version = "0.8.5"
+MCF.Version = "0.8.6"
 -- 开局标题：每局只显示一次（依赖 3806137280 的 DynamicUI）
 MCF.titleShown = false
 MCF.titleTryFrame = nil
