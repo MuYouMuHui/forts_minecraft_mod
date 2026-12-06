@@ -133,6 +133,9 @@ __MCF_SCOPE.SID.Load("scripts/mobs/villager_skin.lua")
 -- 自然村民：实体注册 / 村庄生成 / 固定交易表 / 交易面板（依赖 mobs 的行为表）
 __MCF_SCOPE.SID.Load("scripts/mobs/villager.lua")
 __MCF_SCOPE.SID.Load("scripts/mobs/villager_trade_ui.lua")
+-- 环境动物：鸡 / 猪 / 羊 / 牛的皮肤（MC 侧视部件）、动画、属性与自然生成。
+-- 依赖 mobs 的注册表；皮肤注册推迟到物理帧（人物模块的皮肤表装载更晚）。
+__MCF_SCOPE.SID.Load("scripts/mobs/animals.lua")
 -- 起床战争子系统：必须在 mode/bedwars.lua 之前装配（BW.Update 要调用它们）。
 __MCF_SCOPE.SID.Load("scripts/bedwars/villagers.lua")  -- 2D 村民：世界精灵 + 右键命中
 -- 商店目录编译器：必须在 shop.lua 之前装载 —— 装载期就要派生

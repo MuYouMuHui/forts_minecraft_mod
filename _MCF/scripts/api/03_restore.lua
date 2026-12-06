@@ -149,7 +149,13 @@ function Grid.Api.OnUpdate(frame)
     if type(MCFMob) == "table" and type(MCFMob.Update) == "function" then
         local modeId = (Grid.Mode ~= nil and type(Grid.Mode.Current) == "function")
             and Grid.Mode.Current() or "survival"
-        if modeId ~= "bedwars" then MCF_Invoke(MCFMob.Update, frame) end
+        if modeId ~= "bedwars" then
+            -- 动物与生物同帧推进：先补生成，再让 MCFMob 统一走行为与物理
+            if type(MCFAnimals) == "table" and type(MCFAnimals.Update) == "function" then
+                MCF_Invoke(MCFAnimals.Update, frame)
+            end
+            MCF_Invoke(MCFMob.Update, frame)
+        end
     end
 -- 自然村民：待生成队列 + 清理失效的交易打开记录（全端确定性写 data）
     if type(MCFVillagers) == "table" and type(MCFVillagers.Update) == "function" then
