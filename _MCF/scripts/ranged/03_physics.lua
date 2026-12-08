@@ -157,6 +157,28 @@ local function MoveAndCollide(rec, dt, frame)
                 and type(__MCF_SCOPE.Collision.HitPlayer) == "function" then
                 hit = __MCF_SCOPE.Collision.HitPlayer(rec, prevX, prevY, rec.x, rec.y, frame)
             end
+-- ①b 动物命中：同一段线路上和玩家一起比，线段先撞到谁就算谁。
+-- 只对有伤害的射弹生效：珍珠 / 火焰弹 / 扔出的 TNT 命中动物时保持原行为
+-- （穿过去，交给各自的钩子），否则它们会被动物挡住还什么都不发生。
+            local mobHit = nil
+            if (tonumber(rec.damage) or 0) > 0
+                and type(__MCF_SCOPE.Collision) == "table"
+                and type(__MCF_SCOPE.Collision.HitMob) == "function" then
+                local okM, gotM = MCF_Invoke(__MCF_SCOPE.Collision.HitMob,
+                    rec, prevX, prevY, rec.x, rec.y)
+                if okM and type(gotM) == "table" then mobHit = gotM end
+            end
+            if mobHit ~= nil and (hit == nil or mobHit.t < hit.t) then
+                if type(__MCF_SCOPE.Damage) == "table"
+                    and type(__MCF_SCOPE.Damage.OnHitMob) == "function" then
+                    MCF_Invoke(__MCF_SCOPE.Damage.OnHitMob, rec, mobHit, frame)
+                end
+                if rec.pierce ~= true then
+                    PJ.Destroy(rec.id, 2)
+                    return "mob"
+                end
+                hit = nil
+            end
             if hit ~= nil then
 -- 命中钩子优先（末影珍珠 / 火焰弹 / 扔出 TNT 用）：返回 true = 已处理
                 local handled = false

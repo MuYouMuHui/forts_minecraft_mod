@@ -255,3 +255,86 @@ function CO.HitPlayer(rec, x0, y0, x1, y1, frame)
     end
     return best
 end
+--  动物命中盒：脚底中心 + 体高 / 半宽（格）。
+--  动物比人物矮一头，盒子按最矮的鸡取再放宽一点，箭擦到边也算命中。
+CO.MobHalfWidth = 0.45
+CO.MobHeight = 1.0
+function CO.MobBox(rec)
+    if type(rec) ~= "table" then return nil end
+    local ax, ay = tonumber(rec.x), tonumber(rec.y)
+    if ax == nil or ay == nil then return nil end
+    local cell = 128
+    if type(Grid) == "table" and type(Grid.Grid) == "table" then
+        cell = tonumber(Grid.Grid.cellSize) or 128
+    end
+    if cell <= 0 then cell = 128 end
+    local halfW = CO.MobHalfWidth * cell
+    local height = CO.MobHeight * cell
+    local up = 1
+    if type(__MCF_SCOPE.Physics) == "table"
+        and type(__MCF_SCOPE.Physics.UpSign) == "function" then
+        up = __MCF_SCOPE.Physics.UpSign()
+    end
+    local y0 = ay
+    local y1 = ay + up * height
+    return {
+        minX = ax - halfW, maxX = ax + halfW,
+        minY = math.min(y0, y1), maxY = math.max(y0, y1),
+        x = ax, y = ay,
+    }
+end
+--  命中检测：线段 (x0,y0)->(x1,y1) 上最近的生物（动物 / 怪物）
+--  返回 { mob=id, t=, x=, y= } 或 nil
+--  维度口径与打人一致：按射弹自己的 dim 盖章比，缺省退回 0。
+--  ★ 怪物射出的箭（rec.mobShot）不撞怪物：箭是从它自己胸口生成的，
+--    不排除的话第一帧就会"命中自己"，骷髅当场把自己射死。
+function CO.HitMob(rec, x0, y0, x1, y1)
+    if rec == nil then return nil end
+    if type(x0) ~= "number" or type(x1) ~= "number" then return nil end
+    if type(MCFMob) ~= "table" or type(MCFMob.ListAlive) ~= "function" then return nil end
+    local okList, list = MCF_Invoke(MCFMob.ListAlive)
+    if not okList or type(list) ~= "table" or #list < 1 then return nil end
+    local cell = 128
+    if type(Grid) == "table" and type(Grid.Grid) == "table" then
+        cell = tonumber(Grid.Grid.cellSize) or 128
+    end
+    if cell <= 0 then cell = 128 end
+    local pad = (tonumber(rec.hitRadius) or 0.18) * cell
+    local arrowDim = math.floor(tonumber(rec.dim) or 0)
+    local fromMob = rec.mobShot == true
+    if type(rec.hitMobs) ~= "table" then rec.hitMobs = {} end
+    local best = nil
+    for i = 1, #list do
+        local m = list[i]
+        local hittable = (m ~= nil) and m.alive == true
+            and (m.tag == "animal" or (m.tag == "monster" and not fromMob))
+        if hittable then
+            local mDim = math.floor(tonumber(m.dim) or 0)
+            if mDim == arrowDim then
+                local box = CO.MobBox(m)
+                if box ~= nil then
+                    local tt = CO.SweepAABB(x0, y0, x1, y1,
+                        box.minX - pad, box.minY - pad, box.maxX + pad, box.maxY + pad)
+                    if tt ~= nil then
+                        if best == nil or tt < best.t then
+                            best = {
+                                mob = m.id,
+                                t = tt,
+                                x = x0 + (x1 - x0) * tt,
+                                y = y0 + (y1 - y0) * tt,
+                            }
+                        end
+                    end
+                end
+            end
+        end
+    end
+-- 已经命中过的动物（穿透箭）不再重复结算
+    if best ~= nil and type(rec.hitMobs) == "table" and rec.hitMobs[best.mob] then
+        return nil
+    end
+    if best ~= nil and type(rec.hitMobs) == "table" then
+        rec.hitMobs[best.mob] = true
+    end
+    return best
+end

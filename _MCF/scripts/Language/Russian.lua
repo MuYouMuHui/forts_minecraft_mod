@@ -297,6 +297,8 @@ MCF_Language.Add("Russian", {
     hotkeys_row_skin = "панель скинов",
     hotkeys_row_spawn = "появиться / возродиться",
     hotkeys_row_dummy = "тестовый манекен",
+    hotkeys_row_spawn_animal = "случайное животное по X мыши",
+    hotkeys_row_spawn_monster = "случайный монстр по X мыши",
     hotkeys_row_suicide = "самоубийство",
     hotkeys_row_camlock = "блокировка / разблокировка управления (по умолчанию заблокировано)",
 -- HUD-подсказки (переключатели / нет прав): Ctrl+W проверка победы, Ctrl+J чит-режим JEI

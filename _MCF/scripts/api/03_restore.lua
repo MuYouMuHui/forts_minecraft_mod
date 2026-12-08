@@ -154,6 +154,10 @@ function Grid.Api.OnUpdate(frame)
             if type(MCFAnimals) == "table" and type(MCFAnimals.Update) == "function" then
                 MCF_Invoke(MCFAnimals.Update, frame)
             end
+            -- 怪物补生成要在 MCFMob.Update 之前：本帧撒下的怪同一帧就能走行为
+            if type(MCFMonsters) == "table" and type(MCFMonsters.Update) == "function" then
+                MCF_Invoke(MCFMonsters.Update, frame)
+            end
             MCF_Invoke(MCFMob.Update, frame)
         end
     end

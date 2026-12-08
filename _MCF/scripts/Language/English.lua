@@ -297,6 +297,8 @@ MCF_Language.Add("English", {
     hotkeys_row_skin = "skin panel",
     hotkeys_row_spawn = "spawn / revive",
     hotkeys_row_dummy = "test dummy",
+    hotkeys_row_spawn_animal = "spawn a random animal at mouse X",
+    hotkeys_row_spawn_monster = "spawn a random monster at mouse X",
     hotkeys_row_suicide = "suicide",
     hotkeys_row_camlock = "lock / unlock game controls (locked by default)",
 -- HUD toasts (hotkey toggles / missing permission): Ctrl+W victory check, Ctrl+J JEI cheat mode

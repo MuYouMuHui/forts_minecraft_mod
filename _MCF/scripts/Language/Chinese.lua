@@ -297,6 +297,8 @@ MCF_Language.Add("Chinese", {
     hotkeys_row_skin = "皮肤面板",
     hotkeys_row_spawn = "生成 / 复活",
     hotkeys_row_dummy = "测试假人（生成/移除）",
+    hotkeys_row_spawn_animal = "生成动物（鼠标 X 位置，随机一种）",
+    hotkeys_row_spawn_monster = "生成怪物（鼠标 X 位置，随机一种）",
     hotkeys_row_suicide = "自杀",
     hotkeys_row_camlock = "锁定 / 解锁游戏操控（默认锁定）",
 -- HUD 提示（快捷键开关 / 权限不足）：Ctrl+W 胜利检查、Ctrl+J JEI 作弊模式

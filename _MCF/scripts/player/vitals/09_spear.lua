@@ -124,6 +124,31 @@ local function CollectTargets(actor, ax, ay, face, minReach, reach, unit, height
             end
         end
     end
+-- 动物：同一个锥形窗口里一起收（已按身前 / reach / 竖直容差筛过一遍，
+-- 这里再叠一层长矛自己的 minReach / heightTol）；调用方按 dist 统一排序。
+    if type(MCFMob) == "table" and type(MCFMob.HitCandidates) == "function" then
+        local okMob, mobList = MCF_Invoke(MCFMob.HitCandidates, ax, ay, reach, face, unit)
+        -- 严格一轮空手而归时补一轮宽松兜底（与近战同口径：忽略维度 / 放宽竖直）
+        if okMob and type(mobList) == "table" and #mobList == 0 then
+            local okLoose, looseList = MCF_Invoke(MCFMob.HitCandidates, ax, ay, reach, face, unit,
+                { loose = true })
+            if okLoose and type(looseList) == "table" then mobList = looseList end
+        end
+        if okMob and type(mobList) == "table" then
+            for i = 1, #mobList do
+                local c = mobList[i]
+                if c.dist >= minReach and math.abs(c.y - ay) <= heightTol then
+                    local blocked = nil
+                    if MCFPlayers ~= nil and type(MCFPlayers.AttackBlocked) == "function" then
+                        blocked = MCFPlayers.AttackBlocked(ax, ay, c.x, c.y)
+                    end
+                    if blocked == nil then
+                        out[#out + 1] = { mob = c.id, x = c.x, y = c.y, dist = c.dist }
+                    end
+                end
+            end
+        end
+    end
     return out
 end
 -- 突刺伤害：物品 damage，最低 1 点
@@ -185,13 +210,18 @@ function V.SpearJab(actor, frame, nowSec)
     for i = 1, #cands do
         local c = cands[i]
         local kbDir = ((c.x - ax) >= 0) and 1 or -1
-        V.SendHit(c.pid, baseDamage, hitSource, frame, kbDir)
-        if fireLv > 0 then V.SendHit(c.pid, fireLv, "fire", frame, kbDir) end
+        if c.mob ~= nil then
+            V.SendMobHit(c.mob, baseDamage, kbDir, frame)
+            if fireLv > 0 then V.SendMobHit(c.mob, fireLv, kbDir, frame) end
+        else
+            V.SendHit(c.pid, baseDamage, hitSource, frame, kbDir)
+            if fireLv > 0 then V.SendHit(c.pid, fireLv, "fire", frame, kbDir) end
+        end
         if best == nil or c.dist < best.dist then best = c end
     end
     -- [Codex 2026-11-20] Only play the thrust effect when a target was hit.
     if best ~= nil then V.PlayCombatFx(actor, "spear_thrust", frame, best) end
-    V.lastAttackTarget = best and best.pid or nil
+    V.lastAttackTarget = best and (best.pid or best.mob) or nil
     V.lastAttackFrame = frame
     if best == nil then
         SpearSound("miss", actor, frame, item)
@@ -323,7 +353,7 @@ function V.SpearStep(actor, frame)
     local best = nil
     for i = 1, #cands do
         local c = cands[i]
-        local last = tonumber(S.hitAt[c.pid])
+        local last = tonumber(S.hitAt[c.pid or c.mob])
         if last == nil or f - last >= interval then
             if best == nil or c.dist < best.dist then best = c end
         end
@@ -337,20 +367,26 @@ function V.SpearStep(actor, frame)
     if attackToward >= CHARGE_KB_SPEED and stage <= 2 then
         kb = ((best.x - ax) >= 0) and 1 or -1
     end
-    V.SendHit(best.pid, damage, hitSource, f, kb)
-    if fireLv > 0 then V.SendHit(best.pid, fireLv, "fire", f, kb) end
-    S.hitAt[best.pid] = f
+    local hitKey = best.pid or best.mob
+    if best.mob ~= nil then
+        V.SendMobHit(best.mob, damage, kb, f)
+        if fireLv > 0 then V.SendMobHit(best.mob, fireLv, kb, f) end
+    else
+        V.SendHit(best.pid, damage, hitSource, f, kb)
+        if fireLv > 0 then V.SendHit(best.pid, fireLv, "fire", f, kb) end
+    end
+    S.hitAt[hitKey] = f
     S.thrustDone = true
     S.thrustFrame = f
     S.thrustOwner = S.owner
-    S.hitTarget = best.pid
+    S.hitTarget = hitKey
     V.PlayCombatFx(actor, "spear_thrust", f, best)
     SpearSound("attack", actor, f, item)
-    V.lastAttackTarget = best.pid
+    V.lastAttackTarget = hitKey
     V.lastAttackFrame = f
     __MCF_SCOPE.SubLogFile(string.format(
         "spear thrust pid=%s dmg=%d stage=%d kb=%d frame=%d",
-        tostring(best.pid), damage, stage, kb, f))
+        tostring(hitKey), damage, stage, kb, f))
 -- 需求：戳中之后**立刻结束冲锋状态**（不再往后推进疲劳 / 脱力两段）。
 -- 以前这里只是置 thrustDone 然后继续跑：人还锁在冲锋姿势里好几秒，
 -- 松开右键才能停下。终止之后要再冲一次得重新按右键（hitAt 的同目标

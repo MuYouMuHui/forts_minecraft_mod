@@ -162,6 +162,11 @@ local function ViewDimOk(rec)
 end
 function DM.IsAuthority(rec)
     if rec == nil then return false end
+--  怪物射的箭（骷髅）：只由房主端结算伤害。
+--  ★ owner = -1 走的是下面"无主箭，谁算都行"的口径，多人局里每个客户端
+--    都会发一次 MCF_MobHit / MCF_PlayerHit，结果就是一箭扣 N 次血
+--    （N = 在线端数）。怪物箭没有"射手客户端"，房主端就是唯一权威。
+    if rec.mobShot == true then return LocalClientIndex() == 0 end
     local ownerClient = OwnerClient(rec.owner)
     if ownerClient < 0 then return true end  -- 无主箭（调试生成）：谁算都行
     return ownerClient == LocalClientIndex()
@@ -251,6 +256,39 @@ function DM.OnHitPlayer(rec, hit, frame)
         pid = hit.pid, damage = dmg, crit = crit,
         charge = charge, knockback = kb, dir = dir,
         frame = frame,
+    }
+end
+-- 命中动物：伤害 / 击退口径与打人同源（速度 -> 伤害曲线），
+-- 但结算不走 vitals 的玩家协议，而是交给 MCFMob.RequestHit 的共同事件，
+-- 各端读同一份 data 扣同一次血。动物没有护甲 / 抗性，不必分端权威判定。
+function DM.OnHitMob(rec, hit, frame)
+    if rec == nil or type(hit) ~= "table" or hit.mob == nil then return end
+    if (tonumber(rec.damage) or 0) <= 0 then return end
+    local charge = tonumber(rec.charge) or 0
+    local dmg = select(1, DM.DamageFor(rec, charge))
+    if dmg == nil or dmg < 1 then dmg = 1 end
+    local dir = ((rec.vx or 0) >= 0) and 1 or -1
+    local visualOk = ViewDimOk(rec)
+    if visualOk and type(__MCF_SCOPE.Draw) == "table"
+        and type(__MCF_SCOPE.Draw.PlayHitEffect) == "function" then
+        MCF_Invoke(__MCF_SCOPE.Draw.PlayHitEffect, hit.x, hit.y, "mob")
+    end
+    if visualOk then
+        BowHitSound("hit_entity", hit.x, hit.y, {
+            mob = hit.mob, charge = charge, target = "mob",
+        })
+    end
+    if type(MCFMob) ~= "table" or type(MCFMob.RequestHit) ~= "function" then return end
+-- 只有发射端权威结算：物理在每个端都跑，各端都发一次事件就会扣 N 次血
+    if not DM.IsAuthority(rec) then return end
+    local ok, done = MCF_Invoke(MCFMob.RequestHit, hit.mob, dmg, dir)
+    if not ok or done ~= true then
+        PJ.Warn("mobhitfail", "RequestHit failed: " .. tostring(done))
+        return
+    end
+    DM.lastArrowMobHit = {
+        mob = hit.mob, damage = dmg, charge = charge,
+        knockback = DM.KnockbackFor(rec, charge), dir = dir, frame = frame,
     }
 end
 -- 命中地形：播一次火花 + 在命中点**插住**一支箭

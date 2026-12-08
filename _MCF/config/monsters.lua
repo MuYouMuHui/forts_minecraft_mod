@@ -1,0 +1,151 @@
+-- config/monsters.lua —— 怪物数值表（僵尸 / 骷髅 / 苦力怕 / 蜘蛛 / 猪灵）
+-- ★ 为什么单独一份 config 而不是塞进 scripts/mobs/monsters.lua：
+--   ① MCFMob.Register 只保留它认识的字段（hp / speed / attackDamage …），
+--      自定义字段（ranged / fuse / climb / loot）传进去会被丢掉，
+--      所以怪物私有的调参统一放这张表，行为函数按 rec.def 现查；
+--   ② 数值调整不该逼着脚本文件重载，config 装载一次、运行期每次现读，
+--      改完重载模组即可生效（与 config/explosion.lua 同一个口径）。
+-- ★ 尺寸口径：MC 模型里 1 像素 = 1/16 格，文件里 height 直接写格数。
+--   人形三只（僵尸 / 骷髅 / 猪灵）的骨架与玩家逐项相同（腿 0.675 / 躯干 0.775 /
+--   臂 0.675 / 头 0.45），所以玩家能穿的护甲遮罩它们穿上去严丝合缝。
+MCFMonsterConfig = {
+    -- 僵尸：只会走过来挠人（复用 mobs 的 hostile 行为，零新增代码）。
+    -- damage = 3 是按玩家 20 点血、三下见底调的，与原版普通难度一致。
+    zombie = {
+        name = "Zombie",
+        height = 1.9,          -- 碰撞体高度（格）：腿 0.675 + 躯干 0.775 + 头 0.45
+        hp = 20,
+        speed = 0.55,          -- 巡逻 / 追击速度（格/秒），比玩家慢一拍
+        damage = 3,
+        aggroRange = 16,       -- 索敌半径（格）
+        attackRange = 1.15,    -- 近战出手距离（格）
+        attackCooldown = 25,   -- 两次出手间隔（物理帧，25 帧 = 1 秒）
+        armorChance = 30,      -- 生成时穿护甲的概率（百分比，0 = 永远裸奔）
+        loot = { { item = "rotten_flesh", min = 0, max = 2 } },
+    },
+    -- 骷髅：站定拉弓，玩家贴脸就后退（monster_archer 行为）。
+    -- attackDamage 不写 = 0：骷髅的近战是"不存在"的，
+    -- 一旦给了正值，hostile 行为会贴着人开始砍（与弓箭手定位冲突）。
+    skeleton = {
+        name = "Skeleton",
+        height = 1.9,
+        hp = 20,
+        speed = 0.42,
+        damage = 3,            -- 箭矢伤害（写进射弹记录，见 monsters.FireArrow）
+        aggroRange = 20,
+        keepDist = 3.6,        -- 太近就后退的距离（格）
+        attackCooldown = 48,   -- 两箭间隔（物理帧）≈ 1.9 秒
+        arrowSpeed = 22,       -- 出手速度（格/秒）
+        armorChance = 25,
+        -- 手持弓：effects/tool_mcf_bow.lua（由 build_weapon_sprites.py 转正的竖直弓）。
+        -- 握点在弓身中段，所以 holdLen = 0：贴图中心正好压在手上。
+        hold = "mcf_bow",
+        holdLen = 0,
+        holdFollowArm = false,  -- 弓身保持竖直，不跟手臂一起转
+        loot = {
+            { item = "bone", min = 0, max = 2 },
+            { item = "arrow", min = 0, max = 2 },
+        },
+    },
+    -- 苦力怕：靠近到 fuseRange 就点火，站住闪白，fuseFrames 帧后自爆。
+    -- 自己炸死的不掉东西（原版口径），被玩家砍死照常掉火药。
+    creeper = {
+        name = "Creeper",
+        height = 1.625,        -- 躯干 0.75 + 头 0.5 + 短腿 0.375
+        hp = 20,
+        speed = 0.7,
+        aggroRange = 20,       -- 索敌半径（格）：宁可早发现玩家，别站在远处发呆
+        fuseRange = 2.0,       -- 进入这个距离（格，只算水平差）就点火
+        fuseReachUp = 2.5,     -- 高度带（格）：竖直差在此之内才算"够得着"，可以点火
+        fuseFrames = 30,       -- 引信时长（物理帧）= 1.2 秒
+        centerLift = 0.5,      -- 爆心抬高（格）：从脚底挪到身体中段，贴身才炸得准
+        loot = { { item = "gunpowder", min = 0, max = 2 } },
+    },
+    -- 蜘蛛：贴墙会往上爬（引擎侧 StepPhysicsIn 读 climb），近战咬人。
+    spider = {
+        name = "Spider",
+        height = 1.2,
+        hp = 16,
+        speed = 0.8,           -- 蜘蛛比玩家快，逃跑要付出代价
+        damage = 2,
+        aggroRange = 16,
+        attackRange = 1.1,
+        attackCooldown = 20,
+        climb = true,          -- 允许爬方块（mobs.StepPhysicsIn 的爬墙分支）
+        climbSpeed = 1.2,      -- 爬墙速度（格/秒）：比走路慢，看得出在"爬"
+        loot = {
+            { item = "string", min = 0, max = 2 },
+            { item = "spider_eye", min = 0, max = 1 },
+        },
+    },
+    -- 猪灵：拿金剑砍人，走得比僵尸快、伤害也高（下界怪的口径）。
+    piglin = {
+        name = "Piglin",
+        height = 1.9,
+        hp = 20,
+        speed = 0.6,
+        damage = 5,
+        aggroRange = 16,
+        attackRange = 1.2,
+        attackCooldown = 22,
+        -- 手持金剑：effects/tool_mcf_sword.lua（转正的竖直剑，剑柄在下）。
+        -- 剑柄要落在手心 → holdLen = 贴图整个高度（1.05 = 特效文件里的 length）
+        hold = "mcf_sword",
+        holdLen = 1.05,
+        loot = {
+            { item = "gold_ingot", min = 0, max = 1 },
+            { item = "golden_sword", min = 0, max = 1 },  -- 手上那把剑有概率掉下来
+        },
+    },
+}
+-- 自然生成的抽取顺序（固定数组，各端遍历顺序一致 —— pairs 的顺序不可靠，
+-- 用它抽签会让不同端刷出不同的怪）。
+MCFMonsterKinds = { "zombie", "skeleton", "creeper", "spider", "piglin" }
+-- 自然生成的地面：只有这些方块朝上的那一面能刷怪（名字见 scripts/blocks/registry.lua）。
+-- 用户口径：怪物从岩层里出来 —— 石头 / 深板岩；草皮、泥土是动物的地盘。
+-- 想让怪物也能在草地地表刷，把 grass 之类的名字加进来即可（代码不用动）。
+-- 地图上如果没有裸露的岩石（纯草皮地图）会自动退回"任意地表"，并在日志里提示一次。
+MCFMonsterGroundBlocks = { stone = true, deepslate = true, deepslate_top = true }
+-- 会穿护甲的种类：只限"人形 + 有对应遮罩"的两只，苦力怕 / 蜘蛛没有护甲层。
+MCFMonsterArmored = { zombie = true, skeleton = true }
+-- 护甲材质：与 effects/armor_<材质>_{body,leg,leggings,boots,helmetL,helmetR}.lua 对应。
+-- 顺序固定，抽签用 seq 取模，各端一致。本模组没做皮革套遮罩，所以不列。
+MCFMonsterArmorMats = { "chainmail", "iron", "gold", "copper", "diamond", "netherite" }
+
+-- >>> GENERATED PARTS (tools/build_monster_parts.py) >>>
+-- 由 AI_WORK/_MCF/tools/build_monster_parts.py 生成：每个部件的贴图像素高 / MC 像素高。
+-- pxH 是特效文件里的 canvas，必须等于 PNG 实际高度，缩放才准。
+MCFMonsterParts = {
+    zombie = {
+        arm = { pxW = 76, pxH = 228, mcW = 4.000, mcH = 12.000 },
+        body = { pxW = 76, pxH = 228, mcW = 4.000, mcH = 12.000 },
+        head = { pxW = 152, pxH = 152, mcW = 8.000, mcH = 8.000 },
+        leg = { pxW = 76, pxH = 228, mcW = 4.000, mcH = 12.000 },
+    },
+    skeleton = {
+        arm = { pxW = 38, pxH = 228, mcW = 2.000, mcH = 12.000 },
+        body = { pxW = 76, pxH = 228, mcW = 4.000, mcH = 12.000 },
+        head = { pxW = 152, pxH = 152, mcW = 8.000, mcH = 8.000 },
+        leg = { pxW = 38, pxH = 228, mcW = 2.000, mcH = 12.000 },
+    },
+    creeper = {
+        body = { pxW = 76, pxH = 228, mcW = 4.000, mcH = 12.000 },
+        head = { pxW = 152, pxH = 152, mcW = 8.000, mcH = 8.000 },
+        legB = { pxW = 76, pxH = 114, mcW = 4.000, mcH = 6.000 },
+        legF = { pxW = 76, pxH = 114, mcW = 4.000, mcH = 6.000 },
+    },
+    spider = {
+        body = { pxW = 228, pxH = 152, mcW = 12.000, mcH = 8.000 },
+        head = { pxW = 152, pxH = 152, mcW = 8.000, mcH = 8.000 },
+        legB = { pxW = 456, pxH = 38, mcW = 24.000, mcH = 2.000 },
+        legF = { pxW = 456, pxH = 38, mcW = 24.000, mcH = 2.000 },
+    },
+    piglin = {
+        arm = { pxW = 76, pxH = 228, mcW = 4.000, mcH = 12.000 },
+        body = { pxW = 76, pxH = 228, mcW = 4.000, mcH = 12.000 },
+        head = { pxW = 152, pxH = 152, mcW = 8.000, mcH = 8.000 },
+        leg = { pxW = 76, pxH = 228, mcW = 4.000, mcH = 12.000 },
+    },
+}
+-- <<< GENERATED PARTS <<<
+

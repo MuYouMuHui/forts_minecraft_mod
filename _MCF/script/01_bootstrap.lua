@@ -38,6 +38,9 @@ __MCF_SCOPE.SID.Load("config/villagers.lua")
 -- 村民分段部件索引（贴图 / 特效 / 长度 / 层深）：villager_skin.lua 装配皮肤的唯一数据源，
 -- 漏载这张表会让村民皮肤装配失败、整批回落到默认模型
 __MCF_SCOPE.SID.Load("config/villager_parts.lua")
+-- 怪物数值表（僵尸 / 骷髅 / 苦力怕 / 蜘蛛 / 猪灵）：身高 / 血量 / 索敌 / 引信 / 掉落。
+-- 必须在 scripts/mobs/monsters.lua 之前载入 —— 那边注册实体时按 id 现查这张表
+__MCF_SCOPE.SID.Load("config/monsters.lua")
 -- 逻辑层：单向依赖，越靠前越底层
 __MCF_SCOPE.SID.Load("scripts/utils.lua")  -- 通用工具（无业务依赖）
 __MCF_SCOPE.SID.Load("scripts/rand_pool.lua")  -- 共享随机池（重进安全的中期随机源，Load 时抽满存 data）
@@ -136,6 +139,10 @@ __MCF_SCOPE.SID.Load("scripts/mobs/villager_trade_ui.lua")
 -- 环境动物：鸡 / 猪 / 羊 / 牛的皮肤（MC 侧视部件）、动画、属性与自然生成。
 -- 依赖 mobs 的注册表；皮肤注册推迟到物理帧（人物模块的皮肤表装载更晚）。
 __MCF_SCOPE.SID.Load("scripts/mobs/animals.lua")
+-- 敌对怪物：僵尸 / 骷髅 / 苦力怕 / 蜘蛛 / 猪灵（皮肤 + 行为 + 自然生成）。
+-- 与动物同一个套路：皮肤注册推迟到物理帧（人物模块的皮肤表装载更晚），
+-- 武器 / 射弹 / 爆炸模块也必须运行期懒取 —— 它们都排在更后面。
+__MCF_SCOPE.SID.Load("scripts/mobs/monsters.lua")
 -- 起床战争子系统：必须在 mode/bedwars.lua 之前装配（BW.Update 要调用它们）。
 __MCF_SCOPE.SID.Load("scripts/bedwars/villagers.lua")  -- 2D 村民：世界精灵 + 右键命中
 -- 商店目录编译器：必须在 shop.lua 之前装载 —— 装载期就要派生
@@ -182,7 +189,7 @@ __MCF_SCOPE.SID.Load("scripts/rules/init.lua")  -- 规则模块（原 _MCF_rules
 MCF = {}
 MCF.Path = __MCF_SCOPE.SID.ModPath
 MCF.Name = "Forts Minecraft Beta"
-MCF.Version = "0.8.6"
+MCF.Version = "0.8.7"
 -- 开局标题：每局只显示一次（依赖 3806137280 的 DynamicUI）
 MCF.titleShown = false
 MCF.titleTryFrame = nil

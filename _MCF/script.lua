@@ -92,6 +92,27 @@ function MCF_VillagerSound(params)
     local ok, applied = MCF_Invoke(MCFVillagers.OnSound, params)
     return ok and applied == true
 end
+-- 手动生成动物共同事件入口：params = "dim|x|y"。引擎只认根脚本的全局函数，
+-- 实现放在 scripts/mobs/animals.lua。
+function MCF_SpawnAnimal(params)
+    if type(MCFAnimals) ~= "table" or type(MCFAnimals.OnSpawnEvent) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(MCFAnimals.OnSpawnEvent, params)
+    return ok and applied == true
+end
+-- 生物受击共同事件入口：params = "mob_id|伤害|击退方向"。
+-- 扣血写在共同 data 上，各端读同一份记录，所以不会互相打脸也不会重复结算。
+function MCF_MobHit(params)
+    if type(MCFMob) ~= "table" or type(MCFMob.OnHitEvent) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(MCFMob.OnHitEvent, params)
+    return ok and applied == true
+end
+-- 怪物手动生成共同事件入口：params = "维度|世界x|世界y"（Y 键只发落点）。
+-- 与动物分开一个事件名，避免两套生成的载荷格式互相干扰。
+function MCF_SpawnMonster(params)
+    if type(MCFMonsters) ~= "table" or type(MCFMonsters.OnSpawnEvent) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(MCFMonsters.OnSpawnEvent, params)
+    return ok and applied == true
+end
 -- 自然结构落成回调（_MCF_world 经 CallScript 调）：参数是 houses 表
 function mcf_villagers_house(spec)
     if type(MCFVillagers) ~= "table" or type(MCFVillagers.OnHouseSpec) ~= "function" then return false end

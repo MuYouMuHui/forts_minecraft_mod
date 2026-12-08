@@ -311,6 +311,45 @@ function Grid.Input.OnKey(key, down)
 -- 面板按住锁还没解时不要吞，留给下面的 HUD 解锁分支处理。
         if Grid.Input.hudHeld ~= true then return true end
     end
+-- T：在鼠标 X 那一列生成一只随机动物。这里只读鼠标、发事件，
+-- 真正写共同 data 的是 MCF_SpawnAnimal（scripts/mobs/animals.lua 的 A.OnSpawnEvent）。
+-- 界面开着时不生成：背包 / 工作台里按 T 是在找物品。
+    if Hit("spawn_animal") then
+        if ModUIOpen() ~= true then
+            if type(MCFAnimals) ~= "table"
+                or type(MCFAnimals.ManualSpawnFromMouse) ~= "function" then
+                Util.LogBoth("spawn animal unavailable (animals module missing)",
+                    L"[MCF] 生成动物不可用（动物模块没装载）")
+            else
+                local okSpawn, done = MCF_Invoke(MCFAnimals.ManualSpawnFromMouse)
+                if okSpawn ~= true or done ~= true then
+                    Util.LogBoth("spawn animal ignored (no ground under cursor)",
+                        L"[MCF] 生成动物已忽略（鼠标这一列没有地面）")
+                end
+            end
+        end
+        return true
+    end
+-- Y：在鼠标 X 那一列生成一只随机怪物（僵尸 / 骷髅 / 苦力怕 / 蜘蛛 / 猪灵）。
+-- 与 T 生成动物同一个套路：这里只读鼠标、发共同事件，
+-- 真正写共享 data 的是 MCF_SpawnMonster（scripts/mobs/monsters.lua 的 M.OnSpawnEvent）。
+-- 界面开着时不生成：背包 / 工作台里按 Y 是在找物品。
+    if Hit("spawn_monster") then
+        if ModUIOpen() ~= true then
+            if type(MCFMonsters) ~= "table"
+                or type(MCFMonsters.ManualSpawnFromMouse) ~= "function" then
+                Util.LogBoth("spawn monster unavailable (monsters module missing)",
+                    L"[MCF] 生成怪物不可用（怪物模块没装载）")
+            else
+                local okSpawn, done = MCF_Invoke(MCFMonsters.ManualSpawnFromMouse)
+                if okSpawn ~= true or done ~= true then
+                    Util.LogBoth("spawn monster ignored (no ground under cursor)",
+                        L"[MCF] 生成怪物已忽略（鼠标这一列没有地面）")
+                end
+            end
+        end
+        return true
+    end
 -- Ctrl+P：把整张图按 ASCII 网格写进日志（调试用）
 -- 放在最前面：它会顺手记录 Ctrl 的按下/松开状态
     local debugKeys = Grid.Input.DebugKeysAllowed()

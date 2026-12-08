@@ -121,6 +121,22 @@ MCFExplosion.config = {
         ThrowSpeed = 12,       -- 饥饿游戏扔出初速（格/秒）
         ThrowGravity = 10,
     },
+-- 苦力怕自爆（scripts/mobs/monsters.lua 的 Detonate 调用 E.Explode{kind="creeper"}）
+-- ★ 数值取位的理由：
+--   · Power 2.6 —— 破坏阈值 = 2.6 × 3.0 = 7.8：石头（抗性 6）炸得掉，
+--     铁块（抗性 10 挡）原地不动，比 TNT(4→12) 略弱、比火焰弹(1→3) 强得多；
+--   · Radius 2.6 格 —— 默认公式 power × RadiusPerPower = 1.56 格太寒酸，
+--     连玩家身体盒（半宽 0.16 + 身高 1.75）都擦不到边就会"明明挨着却没伤害"；
+--     2.6 格与原版苦力怕的爆炸半径（3 格，但本模组 1 格 = 2 方块）观感一致；
+--   · MaxDamage 22 —— 贴脸炸掉玩家 22 点血（玩家 20 血 = 必死，但穿甲能留口气），
+--     边缘按 1 − 0.7 × dist/radius 衰减（与 TNT 同一条公式，见 explosion.lua）；
+--   · BreaksBlocks = true —— 苦力怕要能拆墙，否则"僵尸拆家"的压迫感全靠 TNT。
+    Creeper = {
+        Power = 2.6,
+        MaxDamage = 22,
+        Radius = 2.6,
+        BreaksBlocks = true,
+    },
     -- 击退说明：爆炸击退走 V.SendHit 的既定管线。方向 = 爆心 → 玩家身体中心的
     -- 强度随伤害与 vitals 的 knockbackSpeed / knockbackPerDamage 配置走，
     -- 抬升量随方向的竖直分量缩放（爆心在头顶会往下砸），不单独设参。

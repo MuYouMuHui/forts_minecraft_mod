@@ -1,0 +1,1348 @@
+-- scripts/mobs/monsters.lua —— 敌对怪物：僵尸 / 骷髅 / 苦力怕 / 蜘蛛 / 猪灵
+-- ★ 本文件只做「皮肤 + 动画 + 行为 + 自然生成」，生成 / 物理 / 渲染 / 受击
+--   全部复用 MCFMob（scripts/mobs/mobs.lua），与 animals.lua 同一个套路。
+-- ★ 侧视部件由 AI_WORK/_MCF/tools/build_monster_parts.py 从 MC 实体展开图
+--   切出（相机在 +X 侧，只取东面 —— 所以侧视图天生不会出现眼睛）：
+--   1 MC 像素 = 1/16 格，特效 length = 部件像素高 / 16，canvas = PNG 实际高度。
+--   人形三只（僵尸 / 骷髅 / 猪灵）的骨架长度逐项照抄 characters.lua 的玩家模型，
+--   画出来的部件高度（0.75 / 0.75 / 0.75 / 0.5 格）也与玩家的 steve_*.png 一致，
+--   于是玩家那套护甲遮罩（283 画布、0.749 格）可以直接套在它们身上。
+-- ★ 依赖顺序：本文件在 bootstrap 里排在 animals.lua 之后、ranged / explosion
+--   之前装载，所以射弹与爆炸模块只能「运行期懒取」（MCFModules / Grid.Explosion），
+--   装载期一个都不能直接引用。
+MCFMonsters = MCFMonsters or {}
+local MON = MCFMonsters
+
+local MOD_PATH = MCF_SID.ModPath
+local PX = 1 / 16 -- 1 MC 模型像素 = 1/16 格
+
+-- 层深：数值越小越靠前。与 characters.lua 的 LayerZ 同值（护甲遮罩要对齐）。
+local Z = {
+    armL = -0.10, head = -0.26, legL = -0.30, legR = -0.36,
+    body = -0.44, armR = -0.60, hold = -0.66,
+}
+
+-- 自然生成参数：全图上限 / 开局先撒几只 / 补生成间隔（帧）/ 两只之间至少隔几格 /
+-- 离玩家至少几格（不能贴脸刷怪）/ 落点表多久重扫一次（帧）
+MON.CAP = 8
+MON.INITIAL = 3
+MON.GAP_FRAMES = 400
+MON.MIN_GAP = 6
+MON.MIN_PLAYER_GAP = 10
+MON.SCAN_TTL = 400
+MON.MANUAL_CAP = 24 -- 手动生成（Y 键）上限，自然生成只到 CAP
+MON.MANUAL_GAP = 4  -- 两次手动生成的最小间隔（共同帧）
+
+local function Num(v, fallback)
+    local n = tonumber(v)
+    if n == nil or n ~= n then return fallback end
+    return n
+end
+
+-- 前向声明：RandInt 实现在自然生成那一节，前半段也要用。
+local RandInt
+
+local function CellSize()
+    if type(Grid) == "table" and type(Grid.Grid) == "table" then
+        local n = tonumber(Grid.Grid.cellSize)
+        if n ~= nil and n > 0 then return n end
+    end
+    return 128
+end
+
+local function UpSign()
+    if type(mcf_api_GetUpSign) == "function" then
+        local ok, sign = MCF_Invoke(mcf_api_GetUpSign)
+        if ok and tonumber(sign) ~= nil and tonumber(sign) ~= 0 then return tonumber(sign) end
+    end
+    return 1
+end
+
+-- 只写 log.txt 的 ASCII 日志（Log 不允许中文）
+local function LogLine(text)
+    local msg = "[MCF.Monsters] " .. tostring(text)
+    if type(LogToFile) == "function" then
+        MCF_Invoke(LogToFile, msg)
+    elseif type(Log) == "function" then
+        MCF_Invoke(Log, msg)
+    end
+end
+
+-- 取一只怪的配置（config/monsters.lua）；取不到返回空表，后面全部走兜底值
+local function Cfg(key)
+    if type(MCFMonsterConfig) ~= "table" then return nil end
+    local c = MCFMonsterConfig[tostring(key or "")]
+    if type(c) ~= "table" then return nil end
+    return c
+end
+
+-- 特效路径。苦力怕不带 _hurt（它走白闪），其余怪走「泛红版」。
+local function EffectOf(key, part, flip)
+    return MOD_PATH .. "/effects/mob_" .. key .. "_" .. part
+        .. (flip and "_flip" or "") .. ".lua"
+end
+
+local function HurtEffectOf(key, part, flip)
+    if key == "creeper" then
+        -- 苦力怕：受击 / 引信闪白共用同一套白闪贴图（原版苦力怕挨打就是白闪）
+        return MOD_PATH .. "/effects/mobfx_" .. key .. "_" .. part
+            .. (flip and "_flip" or "") .. "_flash.lua"
+    end
+    return MOD_PATH .. "/effects/mob_" .. key .. "_" .. part
+        .. (flip and "_flip" or "") .. "_hurt.lua"
+end
+
+-- 一个部件（皮肤层）的完整描述：贴图 / 镜像 / 受击变体三件套一起给，
+-- 少给一件时 rig 会自己回落到原图（见 03_animation.lua 的 hurtNow 分支）。
+local function Part(key, part, z, extra)
+    local p = {
+        z = z,
+        effect = EffectOf(key, part, false),
+        mirrorEffect = EffectOf(key, part, true),
+        hurtEffect = HurtEffectOf(key, part, false),
+        hurtMirrorEffect = HurtEffectOf(key, part, true),
+    }
+    if type(extra) == "table" then
+        for k, v in pairs(extra) do p[k] = v end
+    end
+    return p
+end
+
+-- 人形骨架：与 characters.lua 的玩家模型逐项相同。
+-- 只有一处不同 —— 猪灵的剑 / 骷髅的弓挂成 armR 的子部件（ref="far" = 手心），
+-- 这样武器跟着手臂一起挥，不需要额外的 attachment 系统。
+local function BuildHumanoid(key, c)
+    local parts = {}
+    parts.body = Part(key, "body", Z.body, {
+        parent = nil,
+        pivot = { x = 0, y = 0.675 },  -- 胯高 = 腿长，脚底正好落在 0
+        up = true, swing = -1, len = 0.775, w = 0.225,
+    })
+    -- 后侧腿（z 更大 = 更靠后）
+    parts.legL = Part(key, "leg", Z.legL, {
+        parent = "body", attach = { ref = "pivot", along = 0, lateral = 0 },
+        up = false, swing = 1, len = 0.675, w = 0.225,
+    })
+    -- 前侧腿
+    parts.legR = Part(key, "leg", Z.legR, {
+        parent = "body", attach = { ref = "pivot", along = 0, lateral = 0 },
+        up = false, swing = 1, len = 0.675, w = 0.225,
+    })
+    -- 后侧手臂：排在所有部件之后（z 最大 = 最靠后），挥动时被躯干盖住一半
+    parts.armL = Part(key, "arm", Z.armL, {
+        parent = "body", attach = { ref = "top", along = 0, lateral = 0 },
+        up = false, swing = 1, len = 0.675, w = 0.148,
+    })
+    -- 前侧手臂：在躯干之前，砍人的那只
+    parts.armR = Part(key, "arm", Z.armR, {
+        parent = "body", attach = { ref = "top", along = 0, lateral = 0 },
+        up = false, swing = 1, len = 0.675, w = 0.148,
+    })
+    parts.head = Part(key, "head", Z.head, {
+        parent = "body", attach = { ref = "top", along = 0, lateral = 0 },
+        up = true, swing = -1, len = 0.45, w = 0.45,
+    })
+    local order = { "body", "legL", "legR", "armL", "armR", "head" }
+    local drawOrder = { "armL", "legL", "legR", "body", "armR", "head" }
+    -- 手持武器：挂在前臂远端（手心），层深压在 armR 之前，
+    -- 贴图直接用现成的 tool_*.lua（长度 = 玩家手持时的同一数值）。
+    -- ★ 四个特效栏位必须全给：rig 在朝左时只认 mirrorEffect，缺了那一条
+    --   这一帧就不生成武器（表现是"半边身子看不到弓/剑"）。
+    --   受击不做泛色版本，直接用原图（武器闪红没有意义，也省一批贴图）。
+    local hold = tostring(c.hold or "")
+    local holdLen = tonumber(c.holdLen) or 1.05
+    if hold ~= "" then
+        local holdFx = MOD_PATH .. "/effects/tool_" .. hold .. ".lua"
+        local holdFlipFx = MOD_PATH .. "/effects/tool_" .. hold .. "_flip.lua"
+        parts.hold = {
+            parent = "armR",
+            attach = { ref = "far", along = 0, lateral = 0 },
+            up = true, swing = 1,
+            len = holdLen,
+            z = Z.hold,
+            effect = holdFx,
+            mirrorEffect = holdFlipFx,
+            hurtEffect = holdFx,
+            hurtMirrorEffect = holdFlipFx,
+        }
+        -- poseAs = 跟宿主的最终角：刀 / 剑是"攥死在手里"的，手臂抬多少它转多少。
+        -- 弓例外（config 里 holdFollowArm = false）：弓身要一直竖着才像弓，
+        -- 跟着手臂平举 78° 会变成横着躺在前面的木棍。
+        if c.holdFollowArm ~= false then parts.hold.poseAs = "armR" end
+        order[#order + 1] = "hold"
+        drawOrder[#drawOrder + 1] = "hold"
+    end
+    return {
+        id = "monster_" .. key,
+        name = c.name or key,
+        height = tonumber(c.height) or 1.9,   -- 配置里已经是格，直接用
+        canvasPx = 128,
+        panelHidden = true,   -- 不进皮肤面板，也不能顶掉玩家默认外观
+        parts = parts,
+        order = order,
+        drawOrder = drawOrder,
+    }
+end
+
+-- 苦力怕：躯干 / 头按玩家尺寸，腿只有 6 像素（短腿），四条。
+-- 近侧两条 z 更小（更靠前），远侧两条收进一点，四腿才分得清。
+local function BuildCreeper(key, c)
+    local parts = {}
+    parts.body = Part(key, "body", Z.body, {
+        parent = nil, pivot = { x = 0, y = 0.375 }, up = true, swing = -1,
+        len = 0.75, w = 0.25,
+    })
+    local function Leg(tex, lateral, z)
+        return Part(key, tex, z, {
+            parent = "body",
+            attach = { ref = "pivot", along = 0, lateral = lateral },
+            up = false, swing = 1, len = 0.375, w = 0.25,
+        })
+    end
+    -- 近侧：前腿 / 后腿；远侧：同样的贴图，横向收进、层深靠后
+    parts.legFL = Leg("legF", 0.075, -0.36)
+    parts.legBL = Leg("legB", -0.075, -0.36)
+    parts.legFR = Leg("legF", 0.055, -0.30)
+    parts.legBR = Leg("legB", -0.095, -0.30)
+    parts.head = Part(key, "head", Z.head, {
+        parent = "body", attach = { ref = "top", along = 0, lateral = 0 },
+        up = true, swing = -1, len = 0.5, w = 0.5,
+    })
+    return {
+        id = "monster_" .. key,
+        name = c.name or key,
+        height = tonumber(c.height) or 1.625,
+        canvasPx = 128,
+        panelHidden = true,
+        parts = parts,
+        order = { "body", "legFL", "legBL", "legFR", "legBR", "head" },
+        drawOrder = { "legFR", "legBR", "legFL", "legBL", "body", "head" },
+    }
+end
+
+-- 蜘蛛：躯干 12x8、头 8x8，八条腿做成「水平长条」。
+-- ★ 为什么腿不是竖着的贴图：MC 的蜘蛛腿是沿 X 轴伸出去的 16x2x2，
+--   侧视图里只剩 2x2 的截面（等于看不见）。所以改取腿的顶面 (16x2) 当
+--   1.5 格长、0.125 格粗的横条，挂在髋部一圈 —— 侧视才读得出是蜘蛛。
+local function BuildSpider(key, c)
+    local parts = {}
+    parts.body = Part(key, "body", Z.body, {
+        parent = nil, pivot = { x = 0, y = 0 }, up = true, swing = -1,
+        len = 0.5, w = 0.75,
+    })
+    parts.head = Part(key, "head", -0.54, {
+        parent = "body",
+        --  along 抬高一点：MC 蜘蛛的头比躯干中线略高，抬起来侧视才不是"一整块"
+        attach = { ref = "pivot", along = 0.12, lateral = 0.6 },
+        up = true, swing = -1, len = 0.5, w = 0.5,
+    })
+    -- 近侧四条（层深在躯干之前）、远侧四条（躯干之后）。
+    -- ★ 每条腿再给不同的 along（沿躯干向上偏移）：八条腿如果都在髋部同一条线上，
+    --   侧视会糊成一根横条；错开高度之后才看得出是四条腿一组的蜘蛛腿。
+    --   最低的一条腿 along=0，贴图下缘正好落在 y=0（地面）上，不会沉进地里。
+    local legs = {
+        { name = "leg1L", tex = "legF", lat = 0.30, al = 0.24, z = -0.52 },
+        { name = "leg2L", tex = "legB", lat = 0.10, al = 0.17, z = -0.52 },
+        { name = "leg3L", tex = "legB", lat = -0.10, al = 0.10, z = -0.52 },
+        { name = "leg4L", tex = "legF", lat = -0.30, al = 0.04, z = -0.52 },
+        { name = "leg1R", tex = "legF", lat = 0.22, al = 0.20, z = -0.34 },
+        { name = "leg2R", tex = "legB", lat = 0.02, al = 0.13, z = -0.34 },
+        { name = "leg3R", tex = "legB", lat = -0.18, al = 0.06, z = -0.34 },
+        { name = "leg4R", tex = "legF", lat = -0.38, al = 0.00, z = -0.34 },
+    }
+    local order, drawOrder = { "body", "head" }, { "leg1R", "leg2R", "leg3R", "leg4R" }
+    for i = 1, #legs do
+        local L = legs[i]
+        parts[L.name] = Part(key, L.tex, L.z, {
+            parent = "body",
+            attach = { ref = "pivot", along = L.al, lateral = L.lat },
+            -- up=true：贴图是横条，绕根转 = 腿上下摆；swing=1 让「正角度」= 朝前摆
+            up = true, swing = 1, len = 0.125, w = 1.5,
+        })
+        order[#order + 1] = L.name
+        drawOrder[#drawOrder + 1] = L.name
+    end
+    return {
+        id = "monster_" .. key,
+        name = c.name or key,
+        height = 0.7,    -- 可见高度 ≈ 躯干 0.5 + 抬起的头（0.12+0.5=0.62）
+        canvasPx = 128,
+        panelHidden = true,
+        parts = parts,
+        order = order,
+        drawOrder = drawOrder,
+    }
+end
+
+-- 动画：注册表在人物模块里，装载期可能还没建好 —— 幂等重试，失败不报错
+local function RegAnim(name, T, lp, keys)
+    if type(MCFMob) ~= "table" or type(MCFMob.RegisterAnim) ~= "function" then return end
+    MCFMob.RegisterAnim(name, { n = name, T = T, lp = lp == true, keys = keys })
+end
+
+local function BuildAnims()
+    -- 待机：躯干轻微起伏 + 头小幅度摆（与动物同一个呼吸节奏，1.8 秒一轮）
+    RegAnim("monster_idle", 110, true, {
+        { t = 0, p = "body", y = 0 },
+        { t = 28, p = "body", y = 0.007, e = "in_out" },
+        { t = 60, p = "body", y = 0.011, e = "in_out" },
+        { t = 88, p = "body", y = 0.005, e = "in_out" },
+        { t = 110, p = "body", y = 0, e = "in_out" },
+        { t = 0, p = "head", r = 0 },
+        { t = 40, p = "head", r = 1.4, e = "in_out" },
+        { t = 78, p = "head", r = -1.0, e = "in_out" },
+        { t = 110, p = "head", r = 0, e = "in_out" },
+    })
+    -- 人形走路：腿前后摆 28°，手臂反相摆 22°（左手与左腿同相，看起来才不僵）
+    RegAnim("monster_walk", 26, true, {
+        { t = 0, p = "legL", r = 0 },
+        { t = 6.5, p = "legL", r = 28, e = "in_out" },
+        { t = 13, p = "legL", r = 0, e = "in_out" },
+        { t = 19.5, p = "legL", r = -28, e = "in_out" },
+        { t = 26, p = "legL", r = 0, e = "in_out" },
+        { t = 0, p = "legR", r = 0 },
+        { t = 6.5, p = "legR", r = -28, e = "in_out" },
+        { t = 13, p = "legR", r = 0, e = "in_out" },
+        { t = 19.5, p = "legR", r = 28, e = "in_out" },
+        { t = 26, p = "legR", r = 0, e = "in_out" },
+        { t = 0, p = "armL", r = 0 },
+        { t = 6.5, p = "armL", r = 18, e = "in_out" },
+        { t = 13, p = "armL", r = 0, e = "in_out" },
+        { t = 19.5, p = "armL", r = -18, e = "in_out" },
+        { t = 26, p = "armL", r = 0, e = "in_out" },
+        { t = 0, p = "armR", r = 0 },
+        { t = 6.5, p = "armR", r = -18, e = "in_out" },
+        { t = 13, p = "armR", r = 0, e = "in_out" },
+        { t = 19.5, p = "armR", r = 18, e = "in_out" },
+        { t = 26, p = "armR", r = 0, e = "in_out" },
+        { t = 0, p = "body", y = 0 },
+        { t = 6.5, p = "body", y = -0.008, e = "in_out" },
+        { t = 13, p = "body", y = 0, e = "in_out" },
+        { t = 19.5, p = "body", y = -0.008, e = "in_out" },
+        { t = 26, p = "body", y = 0, e = "in_out" },
+    })
+    -- 苦力怕走路：四条短腿前后摆，远侧两条与近侧反相（对角步）
+    RegAnim("monster_walk4", 24, true, {
+        { t = 0, p = "legFL", r = 0 },
+        { t = 6, p = "legFL", r = 30, e = "in_out" },
+        { t = 12, p = "legFL", r = 0, e = "in_out" },
+        { t = 18, p = "legFL", r = -30, e = "in_out" },
+        { t = 24, p = "legFL", r = 0, e = "in_out" },
+        { t = 0, p = "legBL", r = 0 },
+        { t = 6, p = "legBL", r = -30, e = "in_out" },
+        { t = 12, p = "legBL", r = 0, e = "in_out" },
+        { t = 18, p = "legBL", r = 30, e = "in_out" },
+        { t = 24, p = "legBL", r = 0, e = "in_out" },
+        { t = 0, p = "legFR", r = 0 },
+        { t = 6, p = "legFR", r = -30, e = "in_out" },
+        { t = 12, p = "legFR", r = 0, e = "in_out" },
+        { t = 18, p = "legFR", r = 30, e = "in_out" },
+        { t = 24, p = "legFR", r = 0, e = "in_out" },
+        { t = 0, p = "legBR", r = 0 },
+        { t = 6, p = "legBR", r = 30, e = "in_out" },
+        { t = 12, p = "legBR", r = 0, e = "in_out" },
+        { t = 18, p = "legBR", r = -30, e = "in_out" },
+        { t = 24, p = "legBR", r = 0, e = "in_out" },
+        { t = 0, p = "body", y = 0 },
+        { t = 6, p = "body", y = -0.006, e = "in_out" },
+        { t = 12, p = "body", y = 0, e = "in_out" },
+        { t = 18, p = "body", y = -0.006, e = "in_out" },
+        { t = 24, p = "body", y = 0, e = "in_out" },
+    })
+    -- 蜘蛛走路：八条腿两组交替小幅上下摆（横条绕根转 = 抬腿 / 落脚）
+    local spiderWalk = {
+        { t = 0, p = "body", y = 0 },
+        { t = 5, p = "body", y = 0.004, e = "in_out" },
+        { t = 10, p = "body", y = 0, e = "in_out" },
+        { t = 15, p = "body", y = 0.004, e = "in_out" },
+        { t = 20, p = "body", y = 0, e = "in_out" },
+    }
+    local spiderLegs = {
+        { "leg1L", 1 }, { "leg2L", -1 }, { "leg3L", 1 }, { "leg4L", -1 },
+        { "leg1R", -1 }, { "leg2R", 1 }, { "leg3R", -1 }, { "leg4R", 1 },
+    }
+    for i = 1, #spiderLegs do
+        local name, dir = spiderLegs[i][1], spiderLegs[i][2]
+        spiderWalk[#spiderWalk + 1] = { t = 0, p = name, r = 0 }
+        spiderWalk[#spiderWalk + 1] = { t = 5, p = name, r = 14 * dir, e = "in_out" }
+        spiderWalk[#spiderWalk + 1] = { t = 10, p = name, r = 0, e = "in_out" }
+        spiderWalk[#spiderWalk + 1] = { t = 15, p = name, r = -14 * dir, e = "in_out" }
+        spiderWalk[#spiderWalk + 1] = { t = 20, p = name, r = 0, e = "in_out" }
+    end
+    RegAnim("monster_walk8", 20, true, spiderWalk)
+    -- ★ 僵尸专用三套 + 专用倒地：原版僵尸的手臂是常态前平举（≈90°）的，
+    --   共用 monster_idle / walk / swing 会把骷髅和猪灵也一起举起来。
+    --   手臂 swing=1（正角度朝 facing），所以 90° 正好水平前伸；
+    --   armL 87 / armR 92 差 5°，两条手臂前后才分得开。
+    RegAnim("monster_idle_zombie", 110, true, {
+        { t = 0, p = "body", y = 0 },
+        { t = 28, p = "body", y = 0.007, e = "in_out" },
+        { t = 60, p = "body", y = 0.011, e = "in_out" },
+        { t = 88, p = "body", y = 0.005, e = "in_out" },
+        { t = 110, p = "body", y = 0, e = "in_out" },
+        { t = 0, p = "head", r = 0 },
+        { t = 40, p = "head", r = 1.4, e = "in_out" },
+        { t = 78, p = "head", r = -1.0, e = "in_out" },
+        { t = 110, p = "head", r = 0, e = "in_out" },
+        { t = 0, p = "armL", r = 87 },
+        { t = 55, p = "armL", r = 88.5, e = "in_out" },
+        { t = 110, p = "armL", r = 87, e = "in_out" },
+        { t = 0, p = "armR", r = 92 },
+        { t = 55, p = "armR", r = 93.5, e = "in_out" },
+        { t = 110, p = "armR", r = 92, e = "in_out" },
+    })
+    -- 走路：腿照常迈，手臂不离前举位（只在 ±3° 内轻轻晃）
+    RegAnim("monster_walk_zombie", 26, true, {
+        { t = 0, p = "legL", r = 0 },
+        { t = 6.5, p = "legL", r = 28, e = "in_out" },
+        { t = 13, p = "legL", r = 0, e = "in_out" },
+        { t = 19.5, p = "legL", r = -28, e = "in_out" },
+        { t = 26, p = "legL", r = 0, e = "in_out" },
+        { t = 0, p = "legR", r = 0 },
+        { t = 6.5, p = "legR", r = -28, e = "in_out" },
+        { t = 13, p = "legR", r = 0, e = "in_out" },
+        { t = 19.5, p = "legR", r = 28, e = "in_out" },
+        { t = 26, p = "legR", r = 0, e = "in_out" },
+        { t = 0, p = "armL", r = 87 },
+        { t = 6.5, p = "armL", r = 90, e = "in_out" },
+        { t = 13, p = "armL", r = 87, e = "in_out" },
+        { t = 19.5, p = "armL", r = 84, e = "in_out" },
+        { t = 26, p = "armL", r = 87, e = "in_out" },
+        { t = 0, p = "armR", r = 92 },
+        { t = 6.5, p = "armR", r = 89, e = "in_out" },
+        { t = 13, p = "armR", r = 92, e = "in_out" },
+        { t = 19.5, p = "armR", r = 95, e = "in_out" },
+        { t = 26, p = "armR", r = 92, e = "in_out" },
+        { t = 0, p = "body", y = 0 },
+        { t = 6.5, p = "body", y = -0.008, e = "in_out" },
+        { t = 13, p = "body", y = 0, e = "in_out" },
+        { t = 19.5, p = "body", y = -0.008, e = "in_out" },
+        { t = 26, p = "body", y = 0, e = "in_out" },
+    })
+    -- 挥击：手臂不许落下来 —— 先往上抬 12°、再往下压 18°、回到前举位
+    RegAnim("monster_swing_zombie", 25, false, {
+        { t = 0, p = "armR", r = 92 },
+        { t = 4, p = "armR", r = 104, e = "out" },
+        { t = 9, p = "armR", r = 74, e = "in" },
+        { t = 16, p = "armR", r = 96, e = "in_out" },
+        { t = 25, p = "armR", r = 92, e = "in_out" },
+        { t = 0, p = "armL", r = 87 },
+        { t = 4, p = "armL", r = 90, e = "out" },
+        { t = 9, p = "armL", r = 82, e = "in" },
+        { t = 25, p = "armL", r = 87, e = "in_out" },
+        { t = 0, p = "body", r = 0 },
+        { t = 4, p = "body", r = -3, e = "out" },
+        { t = 9, p = "body", r = 5, e = "in" },
+        { t = 25, p = "body", r = 0, e = "in_out" },
+    })
+    -- 挥砍：前臂抬起 70° 再落下，躯干前倾（骷髅 / 猪灵共用）
+    RegAnim("monster_swing", 25, false, {
+        { t = 0, p = "armR", r = 0 },
+        { t = 4, p = "armR", r = -65, e = "out" },
+        { t = 10, p = "armR", r = 55, e = "in" },
+        { t = 18, p = "armR", r = 20, e = "in_out" },
+        { t = 25, p = "armR", r = 0, e = "in_out" },
+        { t = 0, p = "body", r = 0 },
+        { t = 4, p = "body", r = -4, e = "out" },
+        { t = 10, p = "body", r = 6, e = "in" },
+        { t = 25, p = "body", r = 0, e = "in_out" },
+    })
+    -- 拉弓：双臂前平举（armL / armR 都抬起来），头跟着抬一点
+    RegAnim("monster_shoot", 25, false, {
+        { t = 0, p = "armR", r = 0 },
+        { t = 6, p = "armR", r = 78, e = "out" },
+        { t = 12, p = "armR", r = 82, e = "in_out" },
+        { t = 18, p = "armR", r = 40, e = "in" },
+        { t = 25, p = "armR", r = 0, e = "in_out" },
+        { t = 0, p = "armL", r = 0 },
+        { t = 6, p = "armL", r = 70, e = "out" },
+        { t = 12, p = "armL", r = 74, e = "in_out" },
+        { t = 18, p = "armL", r = 30, e = "in" },
+        { t = 25, p = "armL", r = 0, e = "in_out" },
+        { t = 0, p = "body", r = 0 },
+        { t = 6, p = "body", r = -2, e = "out" },
+        { t = 18, p = "body", r = 3, e = "in" },
+        { t = 25, p = "body", r = 0, e = "in_out" },
+    })
+    -- 引信膨胀：苦力怕站住后躯干上下抖 + 头往下压（配合白闪读作「要炸了」）
+    RegAnim("monster_swell", 10, true, {
+        { t = 0, p = "body", y = 0 },
+        { t = 3, p = "body", y = 0.012, e = "in_out" },
+        { t = 6, p = "body", y = -0.004, e = "in_out" },
+        { t = 10, p = "body", y = 0, e = "in_out" },
+        { t = 0, p = "head", r = 0 },
+        { t = 5, p = "head", r = -3, e = "in_out" },
+        { t = 10, p = "head", r = 0, e = "in_out" },
+    })
+    -- 死亡：**向前扑倒、脸朝下趴在地上**，与玩家的 Anim.die 完全同一套关键帧
+    -- （config/anim.lua 的 Anim.die，T=28）。怪物人形骨骼的 len / pivot / swing
+    -- 与玩家逐项相同（见 BuildHumanoid 的注释），所以同一串数字落出来就是
+    -- 一模一样的动作：僵住 -> 后仰一下 -> 向前栽 -> 砸地 -> 轻微回弹 -> 趴平。
+    -- 躯干转到位后 y 还要下沉 0.55：body 的 pivot 在胯（0.675），不沉下去
+    -- 整具身体会横在胯高悬空，沉 0.55 之后躯干 / 头正好贴住地面。
+    -- 选择"向前扑"而不是"向后倒"：向后倒头会钻进地面以下，而且玩家从正面
+    -- 打过来时受力方向也对不上；向前扑末帧趴平最稳，还和玩家同一套观感。
+    RegAnim("monster_die_humanoid", 28, false, {
+--  躯干：受击一僵（轻微后仰）-> 失去支撑向前扑 -> 砸地 -> 轻微回弹 -> 趴平
+        { t = 0, p = "body", r = 0, x = 0, y = 0 },
+        { t = 3, p = "body", r = -7, x = 0.02, y = 0, e = "out" },
+        { t = 7, p = "body", r = 20, x = -0.01, y = -0.07, e = "in" },
+        { t = 13, p = "body", r = 64, x = -0.04, y = -0.38, e = "in" },
+        { t = 17, p = "body", r = 88, x = -0.05, y = -0.55, e = "out" },
+        { t = 20, p = "body", r = 83, x = -0.05, y = -0.525, e = "in_out" },
+        { t = 28, p = "body", r = 86, x = -0.05, y = -0.55 },
+--  头：先被甩得往后一顿（鞭梢效应），再跟着躯干前扑，最后脸贴地
+        { t = 0, p = "head", r = 0 },
+        { t = 3, p = "head", r = -12, e = "out" },
+        { t = 9, p = "head", r = 12, e = "in" },
+        { t = 17, p = "head", r = 86, e = "out" },
+        { t = 20, p = "head", r = 82, e = "in_out" },
+        { t = 28, p = "head", r = 91 },
+--  前臂（armR）：被打得向后一甩，随后随身体前扑，最后摊在头前
+        { t = 0, p = "armR", r = 0 },
+        { t = 4, p = "armR", r = -28, e = "out" },
+        { t = 10, p = "armR", r = 25, e = "in" },
+        { t = 17, p = "armR", r = 76, e = "out" },
+        { t = 22, p = "armR", r = 90, e = "in_out" },
+        { t = 28, p = "armR", r = 90 },
+--  后臂（armL）：比前臂慢半拍，落点也略微错开，避免两只手完全重合
+        { t = 0, p = "armL", r = 0 },
+        { t = 6, p = "armL", r = -20, e = "out" },
+        { t = 13, p = "armL", r = 18, e = "in" },
+        { t = 20, p = "armL", r = 70, e = "out" },
+        { t = 24, p = "armL", r = 84, e = "in_out" },
+        { t = 28, p = "armL", r = 78 },
+--  腿：扑倒时先向后踢一下，随后拖在身后趴平（raw 负值 = 转向后方）
+        { t = 0, p = "legL", r = 0 },
+        { t = 5, p = "legL", r = 16, e = "out" },
+        { t = 11, p = "legL", r = -38, e = "in" },
+        { t = 17, p = "legL", r = -74, e = "out" },
+        { t = 21, p = "legL", r = -86, e = "in_out" },
+        { t = 28, p = "legL", r = -90 },
+        { t = 0, p = "legR", r = 0 },
+        { t = 7, p = "legR", r = 10, e = "out" },
+        { t = 13, p = "legR", r = -30, e = "in" },
+        { t = 19, p = "legR", r = -68, e = "out" },
+        { t = 23, p = "legR", r = -84, e = "in_out" },
+        { t = 28, p = "legR", r = -88 },
+--  手里的武器（目前只有骷髅的弓）：跟着一起扑倒放平，末帧沿地面指向前方。
+--  hold 是独立部件、不吃 poseAs（只有猪灵的金剑吃 poseAs=armR），
+--  不给它自己一段关键帧，弓就会竖在尸体旁边像插在地上。
+        { t = 0, p = "hold", r = 0 },
+        { t = 10, p = "hold", r = -18, e = "out" },
+        { t = 17, p = "hold", r = -62, e = "in" },
+        { t = 23, p = "hold", r = -86, e = "in_out" },
+        { t = 28, p = "hold", r = -90 },
+    })
+    -- 僵尸倒地：同样是向前扑倒，但手臂要从常态前举位（87/92）接上，
+    -- 不然第一帧会从 92° 瞬间蹦到 0°（玩家是垂臂，可以直接从 0 起）。
+    -- 扑的过程中手臂被惯性再甩高一点（96/104），砸地后摊在头两侧。
+    RegAnim("monster_die_zombie", 28, false, {
+        { t = 0, p = "body", r = 0, x = 0, y = 0 },
+        { t = 3, p = "body", r = -7, x = 0.02, y = 0, e = "out" },
+        { t = 7, p = "body", r = 20, x = -0.01, y = -0.07, e = "in" },
+        { t = 13, p = "body", r = 64, x = -0.04, y = -0.38, e = "in" },
+        { t = 17, p = "body", r = 88, x = -0.05, y = -0.55, e = "out" },
+        { t = 20, p = "body", r = 83, x = -0.05, y = -0.525, e = "in_out" },
+        { t = 28, p = "body", r = 86, x = -0.05, y = -0.55 },
+        { t = 0, p = "head", r = 0 },
+        { t = 3, p = "head", r = -12, e = "out" },
+        { t = 9, p = "head", r = 12, e = "in" },
+        { t = 17, p = "head", r = 86, e = "out" },
+        { t = 20, p = "head", r = 82, e = "in_out" },
+        { t = 28, p = "head", r = 91 },
+--  手臂：前举 87/92 -> 栽倒瞬间甩到 96/104（最高的那一帧）-> 摊平 84/92
+        { t = 0, p = "armL", r = 87 },
+        { t = 4, p = "armL", r = 96, e = "out" },
+        { t = 11, p = "armL", r = 80, e = "in" },
+        { t = 18, p = "armL", r = 86, e = "out" },
+        { t = 28, p = "armL", r = 84 },
+        { t = 0, p = "armR", r = 92 },
+        { t = 4, p = "armR", r = 104, e = "out" },
+        { t = 11, p = "armR", r = 86, e = "in" },
+        { t = 18, p = "armR", r = 94, e = "out" },
+        { t = 28, p = "armR", r = 92 },
+        { t = 0, p = "legL", r = 0 },
+        { t = 5, p = "legL", r = 16, e = "out" },
+        { t = 11, p = "legL", r = -38, e = "in" },
+        { t = 17, p = "legL", r = -74, e = "out" },
+        { t = 21, p = "legL", r = -86, e = "in_out" },
+        { t = 28, p = "legL", r = -90 },
+        { t = 0, p = "legR", r = 0 },
+        { t = 7, p = "legR", r = 10, e = "out" },
+        { t = 13, p = "legR", r = -30, e = "in" },
+        { t = 19, p = "legR", r = -68, e = "out" },
+        { t = 23, p = "legR", r = -84, e = "in_out" },
+        { t = 28, p = "legR", r = -88 },
+    })
+    -- 死亡：苦力怕 / 蜘蛛（没有手臂，四条 / 八条腿折平贴地）
+    local function DieLegs(name, T, legs, drop)
+        local keys = {
+            { t = 0, p = "body", y = 0 },
+            { t = 4, p = "body", y = 0.012, e = "out" },
+            { t = 14, p = "body", y = drop, e = "in" },
+            { t = 30, p = "body", y = drop },
+        }
+        for i = 1, #legs do
+            local leg, dir = legs[i][1], legs[i][2]
+            keys[#keys + 1] = { t = 0, p = leg, r = 0 }
+            keys[#keys + 1] = { t = 14, p = leg, r = 86 * dir, e = "out" }
+            keys[#keys + 1] = { t = 30, p = leg, r = 90 * dir }
+        end
+        RegAnim(name, T, false, keys)
+    end
+    DieLegs("monster_die_creeper", 30, {
+        { "legFL", 1 }, { "legBL", -1 }, { "legFR", 1 }, { "legBR", -1 },
+    }, -0.19)
+    DieLegs("monster_die_spider", 30, {
+        { "leg1L", 1 }, { "leg2L", -1 }, { "leg3L", 1 }, { "leg4L", -1 },
+        { "leg1R", 1 }, { "leg2R", -1 }, { "leg3R", 1 }, { "leg4R", -1 },
+    }, -0.25)
+    -- 苦力怕爆炸：不播倒地，直接整只消失（见 mobs.Draw 的 poof 分支），
+    -- 但 die 动画名仍然要存在 —— 缺少会回落成 "die"，注册表里没有会静默不播。
+    RegAnim("monster_die_poof", 12, false, {
+        { t = 0, p = "body", y = 0 },
+        { t = 12, p = "body", y = -0.05, e = "in" },
+    })
+end
+
+-- 实体注册：把 config 里的数值翻译成 MCFMob.Register 认识的字段。
+-- ★ 自定义字段（ranged / fuse / climb）不从这里过 —— 行为函数按 rec.def 回查 config。
+-- 每种怪的行为名：写在代码里而不是 config —— 这两个行为与"近战/远程"定位绑死，
+-- 忘了填 config 就会静默回落到 hostile（骷髅 attackDamage=0 → 站着不动）。
+local BEHAVIOR_OF = {
+    skeleton = "monster_archer",
+    creeper = "monster_creeper",
+}
+local function RegisterMob(key, c)
+    if type(MCFMob) ~= "table" or type(MCFMob.Register) ~= "function" then return nil end
+    local walkAnim = "monster_walk"
+    if key == "creeper" then walkAnim = "monster_walk4"
+    elseif key == "spider" then walkAnim = "monster_walk8" end
+    local dieAnim = "monster_die_humanoid"
+    if key == "creeper" then dieAnim = "monster_die_creeper"
+    elseif key == "spider" then dieAnim = "monster_die_spider"
+    elseif key == "zombie" then dieAnim = "monster_die_zombie" end
+    -- 僵尸的手臂常态前举，走路 / 挥击都得用自己那套，不能跟骷髅猪灵共用
+    local idleAnim = "monster_idle"
+    local attackAnim = (key == "creeper") and "monster_swell"
+        or (key == "skeleton") and "monster_shoot" or "monster_swing"
+    if key == "zombie" then
+        idleAnim, walkAnim, attackAnim = "monster_idle_zombie", "monster_walk_zombie",
+            "monster_swing_zombie"
+    end
+    local armorChance = Num(c.armorChance, 0)
+    return MCFMob.Register("monster_" .. key, {
+        name = c.name or key,
+        skin = "monster_" .. key,
+        hp = Num(c.hp, 20),
+        team = nil,
+        hostile = true,
+        behavior = c.behavior or BEHAVIOR_OF[key] or "hostile",
+        wander = false,
+        speed = Num(c.speed, 0.5),
+        -- 骷髅的伤害走箭矢（damage 字段只在 FireArrow 里用），近战必须是 0，
+        -- 否则 hostile 行为会让它贴脸开始砍。
+        attackDamage = (key == "skeleton" or key == "creeper") and 0 or Num(c.damage, 0),
+        aggroRange = Num(c.aggroRange, 16),
+        attackRange = Num(c.attackRange, 1.15),
+        attackCooldown = Num(c.attackCooldown, 25),
+        -- 追击半径 = 索敌半径 + 2 格：追到视野边缘就停，不会跨半个地图追杀
+        roamRange = Num(c.aggroRange, 16) + 2,
+        stepDownCells = 3,
+        loot = c.loot,   -- 掉落表：由 mobs.Update 的掉落轮统一结算（确定性）
+        climb = c.climb == true,
+        anims = {
+            idle = idleAnim,
+            walk = walkAnim,
+            attack = attackAnim,
+            die = dieAnim,
+        },
+    }) ~= nil
+end
+
+local built = false
+-- 皮肤 + 动画 + 实体注册。皮肤注册表由人物模块在更晚的装载阶段建好，
+-- 所以只能幂等重试（由物理帧调用），装载期不硬依赖。
+function MON.Ensure()
+    if type(MCFMob) ~= "table" or type(MCFMob.RegisterSkin) ~= "function" then return false end
+    if type(MCFActors) ~= "table" or type(MCFActors.Skin) ~= "table"
+        or type(MCFActors.Anim) ~= "table" then
+        return false
+    end
+    if built and MCFActors.Skin.Get("monster_zombie") ~= nil then return true end
+    built = true
+    BuildAnims()
+    if type(MCFMob.RegisterBehavior) == "function" then
+        MCFMob.RegisterBehavior("monster_archer", MON.ArcherBehavior)
+        MCFMob.RegisterBehavior("monster_creeper", MON.CreeperBehavior)
+    end
+    local n = 0
+    for i = 1, #MCFMonsterKinds do
+        local key = MCFMonsterKinds[i]
+        local c = Cfg(key)
+        if c ~= nil then
+            local skinDef = nil
+            if key == "creeper" then
+                skinDef = BuildCreeper(key, c)
+            elseif key == "spider" then
+                skinDef = BuildSpider(key, c)
+            else
+                skinDef = BuildHumanoid(key, c)
+            end
+            if MCFMob.RegisterSkin("monster_" .. key, skinDef) == nil then
+                LogLine("skin register failed key=" .. key)
+            else
+                n = n + 1
+            end
+            RegisterMob(key, c)
+        end
+    end
+    LogLine("registered monsters=" .. tostring(n))
+    return true
+end
+
+-- = 生成 =====================================================================
+
+-- 确定性抽护甲：种子来自落点与帧号（各端算出来一样），不用 math.random。
+-- 返回 nil = 这只不穿；否则返回 { head/chest/legs/feet = 材质名 }。
+function MON.RollArmor(key, seed)
+    if type(MCFMonsterArmored) ~= "table" or MCFMonsterArmored[key] ~= true then return nil end
+    local c = Cfg(key)
+    local chance = Num(c and c.armorChance, 0)
+    if chance <= 0 then return nil end
+    local s = math.floor(math.abs(Num(seed, 0)))
+    if (s * 37 + 11) % 100 >= chance then return nil end
+    local mats = MCFMonsterArmorMats
+    if type(mats) ~= "table" or #mats < 1 then return nil end
+    local mat = mats[1 + (s % #mats)]
+    local set = { chest = mat }              -- 至少一件胸甲，否则看不出来穿了
+    if s % 2 == 0 then set.head = mat end
+    if s % 3 == 0 then set.legs = mat end
+    if s % 5 == 0 then set.feet = mat end
+    return set
+end
+
+-- 生成一只怪：kind 认 "zombie" / "monster_zombie" 等，x / y 是世界坐标（脚底中心）。
+-- opts 原样转给 MCFMob.Spawn，另外补 tag="monster" 与护甲。
+function MON.SpawnAt(kind, x, y, opts)
+    if type(MCFMob) ~= "table" or type(MCFMob.Spawn) ~= "function" then return nil end
+    local name = tostring(kind or "")
+    local key = string.gsub(name, "^monster_", "")
+    if Cfg(key) == nil then return nil end
+    MON.Ensure()
+    local call = {}
+    if type(opts) == "table" then
+        for k, v in pairs(opts) do call[k] = v end
+    end
+    if call.tag == nil then call.tag = "monster" end
+    if call.dim == nil then call.dim = 0 end
+    if call.armor == nil then
+        local f = tonumber(data ~= nil and data.mcfFrame) or 0
+        call.armor = MON.RollArmor(key, math.floor(x) + math.floor(y) * 31 + f * 7)
+    end
+    local ok, rec = MCF_Invoke(MCFMob.Spawn, "monster_" .. key, x, y, call)
+    if not ok or type(rec) ~= "table" then return nil end
+    return rec
+end
+
+-- 存活的怪物数量（含各维度）
+function MON.Count()
+    local list = (type(data) == "table" and type(data.mcfMobs) == "table")
+        and data.mcfMobs.list or nil
+    if type(list) ~= "table" then return 0 end
+    local n = 0
+    for _, rec in pairs(list) do
+        if type(rec) == "table" and rec.tag == "monster" and rec.alive == true then
+            n = n + 1
+        end
+    end
+    return n
+end
+
+-- 某一格的地表（世界 y）：复用世界层现成的地表查询（行号从顶部数，
+-- 手写扫描很容易扫反，扫反了怪会被埋进地里）。
+local function SurfaceYAtWorld(x)
+    local rows, top = 0, 0
+    if type(Grid) == "table" and type(Grid.Grid) == "table" then
+        rows = math.floor(tonumber(Grid.Grid.rows) or 0)
+        top = (tonumber(Grid.Grid.originY) or 0) + 1
+    end
+    local span = rows + 2
+    if type(mcf_api_SurfaceAtWorld) == "function" then
+        local ok, y = MCF_Invoke(mcf_api_SurfaceAtWorld, x, top, span)
+        if ok and tonumber(y) ~= nil then return tonumber(y) end
+    end
+    if type(mcf_api_GroundSurfaceAtWorld) == "function" then
+        local ok, y = MCF_Invoke(mcf_api_GroundSurfaceAtWorld, x, top, span, 3)
+        if ok and tonumber(y) ~= nil then return tonumber(y) end
+    end
+    return nil
+end
+
+-- Y 键：X 取鼠标所在列，Y 取这一列的地表；只发落点，收端不重算地形
+function MON.ManualSpawnFromMouse()
+    if type(Grid) ~= "table" or type(Grid.Grid) ~= "table" then return false end
+    local gg = Grid.Grid
+    if type(gg.MouseWorld) ~= "function" or type(gg.CellFromWorld) ~= "function" then
+        return false
+    end
+    local dim = 0
+    if type(Blocks) == "table" and tonumber(Blocks.viewDim) ~= nil then
+        dim = math.floor(tonumber(Blocks.viewDim))
+    end
+    local wx, wy = gg.MouseWorld()
+    if wx == nil then return false end
+    local col, row = gg.CellFromWorld(wx, wy or 0)
+    if col == nil then return false end
+    if type(gg.InRange) == "function" and gg.InRange(col, tonumber(row) or 0) ~= true
+        and type(gg.ClampCol) == "function" then
+        col = gg.ClampCol(col)
+    end
+    local unit = CellSize()
+    local originX = tonumber(gg.originX) or 0
+    local x = originX + (col + 0.5) * unit
+    local topY = nil
+    if dim ~= 0 and type(Blocks) == "table" and type(Blocks.WithViewDim) == "function" then
+        local ok, out = pcall(Blocks.WithViewDim, dim, function() return SurfaceYAtWorld(x) end)
+        if ok then topY = out end
+    else
+        topY = SurfaceYAtWorld(x)
+    end
+    if topY == nil then
+        LogLine("manual spawn refused: no solid block in column " .. tostring(col))
+        return false
+    end
+    local packet = tostring(dim) .. "|" .. tostring(math.floor(x))
+        .. "|" .. tostring(math.floor(topY))
+    if type(Grid.Api) ~= "table" or type(Grid.Api.SendEventLater) ~= "function" then
+        LogLine("manual spawn refused: sync layer missing")
+        return false
+    end
+    if Grid.Api.SendEventLater("MCF_SpawnMonster", packet, MCF_Target("_mcf")) ~= true then
+        LogLine("manual spawn refused: event queue full")
+        return false
+    end
+    return true
+end
+
+-- 共同事件入口（根 script.lua 的 MCF_SpawnMonster 转进来）：params = "dim|x|y"
+function MON.OnSpawnEvent(packet)
+    if type(data) ~= "table" then return false end
+    local ds, xs, ys = tostring(packet or ""):match("^(%d+)|(%-?%d+)|(%-?%d+)$")
+    if ds == nil or xs == nil or ys == nil then return false end
+    local dim = math.floor(tonumber(ds) or 0)
+    local x = math.floor(tonumber(xs) or 0)
+    local y = math.floor(tonumber(ys) or 0)
+    local box = data.mcfMonsters
+    if type(box) ~= "table" then
+        box = { nextFrame = 0 }
+        data.mcfMonsters = box
+    end
+    local f = math.floor(tonumber(data.mcfFrame) or 0)
+    if box.manualFrame ~= nil
+        and (f - math.floor(tonumber(box.manualFrame) or 0)) < MON.MANUAL_GAP then
+        return false
+    end
+    if MON.Count() >= MON.MANUAL_CAP then
+        LogLine("manual spawn refused: cap " .. tostring(MON.MANUAL_CAP))
+        return false
+    end
+    box.manualFrame = f
+    local kind = MCFMonsterKinds[RandInt(1, #MCFMonsterKinds)] or "zombie"
+    local dir = (RandInt(1, 2) == 1) and 1 or -1
+    local rec = MON.SpawnAt(kind, x, y, { facing = dir, dim = dim })
+    if rec == nil then return false end
+    rec.dir = dir
+    LogLine("manual spawn " .. tostring(kind) .. " id=" .. tostring(rec.id)
+        .. " dim=" .. tostring(dim)
+        .. " x=" .. string.format("%.0f", x) .. " y=" .. string.format("%.0f", y))
+    return true
+end
+
+-- = 行为 =====================================================================
+
+-- 骷髅：站定拉弓。太近就后退，够远就停下射箭（箭矢走 ranged 模块）。
+-- 目标坐标来自 env.nearest()（共享玩家记录），各端读同一份 → 各端同帧生成同一支箭。
+function MON.FireArrow(rec, def, c, px, py, frame, unit)
+    local x = rec.x
+    local y = rec.y + 1.25 * unit     -- 出手高度：胸口
+    local up = UpSign()
+    local targetY = py + 0.6 * unit   -- 瞄玩家躯干，不是脚底
+    local dx = px - x
+    local dyUp = (targetY - y) * up   -- 换成「上为正」的竖直差
+    local speed = Num(c.arrowSpeed, 22) * unit
+    local g = 10 * unit               -- 与 config/ranged.lua 的箭矢重力一致
+    local vx, vyUp
+    if math.abs(dx) < unit * 0.1 then
+        -- 几乎叠在一起：直接往天上射，免得除零炸掉
+        vx, vyUp = 0, speed
+    else
+        local d = math.abs(dx)
+-- 低伸弹道解：tanθ = (v² − √(v⁴ − g(g·d² + 2·dy·v²))) / (g·d)
+-- 判别式 < 0 = 射程不够，退回 45° 抛射（看得见它在射，只是可能打空）。
+        local v2 = speed * speed
+        local disc = v2 * v2 - g * (g * d * d + 2 * dyUp * v2)
+        local tanA
+        if disc < 0 then
+            tanA = 1.0
+        else
+            tanA = (v2 - math.sqrt(disc)) / (g * d)
+        end
+        local cosA = 1 / math.sqrt(1 + tanA * tanA)
+        local dir = (dx >= 0) and 1 or -1
+        vx = dir * speed * cosA
+        vyUp = speed * tanA * cosA
+    end
+    local R = (type(MCFModules) == "table") and MCFModules.ranged or nil
+    local PJ = (type(R) == "table") and R.Projectile or nil
+    if type(PJ) ~= "table" or type(PJ.CreateProjectile) ~= "function" then
+        return false    -- ranged 模块没就绪：这一箭就当拉空（不会误伤自己）
+    end
+    local ok, arrow = MCF_Invoke(PJ.CreateProjectile, "arrow", x, y, vx, up * vyUp,
+        -1, 99, frame, "bow", rec.dim)
+    if not ok or type(arrow) ~= "table" then return false end
+-- ★ mobShot 标记：① 04_collision 看到它就不再撞怪（否则箭刚出生就命中自己）；
+--   ② 06_damage 只在房主端结算伤害（owner<0 的箭在旧逻辑里"谁算都行"，
+--   多人局会各端各发一次事件 = 一箭扣 N 次血）。
+    arrow.mobShot = true
+    arrow.damage = Num(c.damage, 3)
+    return true
+end
+
+function MON.ArcherBehavior(rec, def, env)
+    if rec.alive ~= true then return end
+    local c = Cfg("skeleton") or {}
+    local unit = tonumber(env.unit) or CellSize()
+    local f = tonumber(env.frame) or 0
+    local pid, px, py = env.nearest()
+    rec.target = pid
+    if pid == nil or px == nil then
+        rec.anim = def.anims.idle
+        return
+    end
+    local dx = px - rec.x
+    local dist = math.abs(dx)
+    if dist > unit * 0.05 then rec.facing = (dx > 0) and 1 or -1 end
+    local aggro = Num(c.aggroRange, 20) * unit
+    if dist > aggro then
+        rec.anim = def.anims.idle
+        return
+    end
+    -- 拉弓后 12 帧内保持射箭姿势（否则会闪一帧就回待机）
+    if rec.arrowFrame ~= nil and (f - rec.arrowFrame) < 12 then
+        rec.anim = def.anims.attack
+        return
+    end
+    -- 贴太近先退开（原版骷髅就是这个行为：边退边射）
+    local keep = Num(c.keepDist, 3.6) * unit
+    if dist < keep then
+        local step = (tonumber(def.speed) or 0.4) * unit / 25
+        local back = (dx >= 0) and -1 or 1
+        rec.wantX = rec.x + back * step
+        rec.anim = def.anims.walk
+        return
+    end
+    rec.anim = def.anims.idle
+    if rec.cd <= 0 then
+        rec.cd = math.max(1, math.floor(Num(c.attackCooldown, 48)))
+        rec.arrowFrame = f
+        rec.anim = def.anims.attack
+        MON.FireArrow(rec, def, c, px, py, f, unit)
+    end
+end
+
+-- 苦力怕自爆：爆心抬到身体中段，然后立刻判死（不掉落）。
+-- E.Explode 各端都会调：表现（特效 / 音效）各端本地播，
+-- 破坏方块与玩家伤害只在房主端结算（IsAuthorityFor(nil) = 客户端 0）。
+function MON.Detonate(rec, def, c, unit)
+    local lift = Num(c.centerLift, 0.5)
+    local x, y = rec.x, rec.y + lift * unit
+    local E = (type(Grid) == "table") and Grid.Explosion or nil
+    if type(E) == "table" and type(E.Explode) == "function" then
+        MCF_Invoke(E.Explode, { x = x, y = y, kind = "creeper" })
+    end
+    rec.hp = 0
+    rec.alive = false
+    rec.poof = true        -- 表现层：直接消失，不播倒地
+    rec.lootDone = true    -- 自爆不掉落（原版口径）
+    rec.fuseStart = nil
+    rec.fuseAt = nil
+    LogLine("creeper detonated id=" .. tostring(rec.id)
+        .. " x=" .. string.format("%.0f", x) .. " y=" .. string.format("%.0f", y))
+end
+
+--  苦力怕：贴到玩家身边点火，站住闪白，引信走完自爆。
+--  ★ 距离只用「水平差」判：这是 2D 侧视图，竖直差只代表台阶高低。
+--    旧写法用 sqrt(dx²+dy²)，玩家站在两格高的墙/台上就被算成"很远"——
+--    表现正是"苦力怕不追、也不炸"，只在平地上才偶尔炸一次。
+--    竖直方向改用单独的高度带（fuseReachUp）：同一层就点火；玩家在高处够不着时，
+--    先走到正下方，被墙卡住 CREEPER_BLOCK_FRAMES 帧就连墙一起炸。
+local CREEPER_BLOCK_FRAMES = 30   -- 贴住墙还够不着玩家时，多久放弃等待直接点火（物理帧）
+function MON.CreeperBehavior(rec, def, env)
+    --  已经炸掉的（alive=false）不再点火：正常路径由 UpdateOne 的存活过滤挡住，
+    --  这里再兜一层，免得任何越界调用把引信重新点着
+    if rec.alive ~= true then return end
+    local c = Cfg("creeper") or {}
+    local unit = tonumber(env.unit) or CellSize()
+    local f = tonumber(env.frame) or 0
+    -- 引信已点：站住、膨胀、到点就炸。玩家跑开也不取消（原版同样不取消）。
+    if rec.fuseStart ~= nil then
+        rec.wantX = rec.x
+        rec.anim = def.anims.attack
+        if rec.fuseAt ~= nil and f >= rec.fuseAt then
+            MON.Detonate(rec, def, c, unit)
+        end
+        return
+    end
+    local pid, px, py = env.nearest()
+    rec.target = pid
+    if pid == nil or px == nil then
+        rec.anim = def.anims.idle
+        return
+    end
+    local dx = px - rec.x
+    --  竖直差换成格数：只看"隔了几格高"，不参与水平距离
+    local dyCells = math.abs((py - rec.y) / unit)
+    local dist = math.abs(dx)
+    if dist > unit * 0.05 then rec.facing = (dx > 0) and 1 or -1 end
+    local trigger = Num(c.fuseRange, 2.0) * unit
+    local reachUp = Num(c.fuseReachUp, 2.5)      -- 高度带（格）：同一层就点火
+    if dist <= trigger and dyCells <= reachUp then
+        -- 点火：记下共同帧（各端同一帧点火、同一帧爆）
+        rec.fuseStart = f
+        rec.fuseAt = f + math.max(1, math.floor(Num(c.fuseFrames, 30)))
+        rec.wantX = rec.x
+        rec.anim = def.anims.attack
+        LogLine("creeper fuse id=" .. tostring(rec.id) .. " at=" .. tostring(rec.fuseAt)
+            .. " dy=" .. string.format("%.1f", dyCells))
+        return
+    end
+    -- 没进引信距离就追
+    local aggro = Num(c.aggroRange, 20) * unit
+    if dist > aggro then
+        rec.anim = def.anims.idle
+        return
+    end
+    local step = (tonumber(def.speed) or 0.6) * unit / 25
+    --  已经贴到水平距离以内、只是高度够不着（玩家在墙上）：继续挤过去，
+    --  挤满 CREEPER_BLOCK_FRAMES 帧还上不去就直接点火 —— 否则它会永远站在墙根干等，
+    --  表现就是"苦力怕追过来了但永远不炸"。
+    if dist <= trigger then
+        if (tonumber(rec.stuck) or 0) >= CREEPER_BLOCK_FRAMES then
+            rec.fuseStart = f
+            rec.fuseAt = f + math.max(1, math.floor(Num(c.fuseFrames, 30)))
+            rec.wantX = rec.x
+            rec.anim = def.anims.attack
+            LogLine("creeper fuse (blocked) id=" .. tostring(rec.id)
+                .. " dy=" .. string.format("%.1f", dyCells))
+            return
+        end
+        rec.wantX = rec.x + ((dx >= 0) and 1 or -1) * math.max(0.5, step)
+        rec.anim = def.anims.walk
+        return
+    end
+    if step > dist - trigger then step = math.max(0, dist - trigger) end
+    if step > 0 then
+        rec.wantX = rec.x + ((dx > 0) and step or -step)
+        rec.anim = def.anims.walk
+    else
+        rec.anim = def.anims.idle
+    end
+end
+
+-- = 自然生成 =================================================================
+
+function RandInt(lo, hi)
+    if type(MCFRandPool) == "table" and type(MCFRandPool.TakeInt) == "function" then
+        local ok, got = pcall(MCFRandPool.TakeInt, lo, hi)
+        if ok and tonumber(got) ~= nil then return math.floor(tonumber(got)) end
+    end
+    return math.floor((lo + hi) * 0.5)
+end
+
+-- 地形探针一律在主世界跑：客户端可能正看着别的维度
+local function WithDim0(fn)
+    if type(Blocks) ~= "table" or type(Blocks.SetViewDim) ~= "function" then return fn() end
+    if Blocks.viewDim == 0 then return fn() end
+    if type(Blocks.WithViewDim) ~= "function" then return nil end
+    local ok, out = pcall(Blocks.WithViewDim, 0, fn)
+    if not ok then return nil end
+    return out
+end
+
+-- 落点表：怪物只在"岩石朝上的那一面"刷 —— 石头 / 深板岩（用户口径，草皮归动物）。
+-- 挖填方块后按 TTL 重扫，不是每帧算。
+local pointCache = { frame = -1e12, list = {}, warned = false }
+
+--  允许刷怪的地面方块名（config/monsters.lua 的 MCFMonsterGroundBlocks）。
+--  按"名字"匹配而不是按材质：材质 stone 连基岩、圆石都算进来了，
+--  按名字才能精确到"石头 / 深板岩"这三种（深板岩有两张：整块与顶面）。
+local function GroundWanted()
+    local want = rawget(_G, "MCFMonsterGroundBlocks")
+    if type(want) ~= "table" then
+        return { stone = true, deepslate = true, deepslate_top = true }
+    end
+    return want
+end
+
+--  这一格方块的字符串名（"stone" / "deepslate" …）；空格子返回 nil
+local function BlockNameAt(col, row)
+    if type(Blocks) ~= "table" or type(Blocks.At) ~= "function" then return nil end
+    if type(Blocks.NameAt) == "function" then
+        local ok, name = pcall(Blocks.NameAt, col, row)
+        if ok and type(name) == "string" and name ~= "" then return name end
+    end
+    local id = Blocks.At(col, row)
+    local def = (type(Blocks.byId) == "table") and Blocks.byId[id] or nil
+    return (type(def) == "table") and def.name or nil
+end
+
+--  这一格是不是液体（水 / 岩浆）：液体上不刷，站上去会直接沉底
+local function IsLiquidCell(col, row)
+    local id = Blocks.At(col, row)
+    local def = (type(Blocks.byId) == "table") and Blocks.byId[id] or nil
+    --  只认 liquid == true：很多方块带 liquid = false 字段，
+    --  写成 ~= nil 会把它们全判成液体，水面上反而刷满怪
+    return type(def) == "table" and def.liquid == true
+end
+
+--  站立净空：人形 1.9 格高，上方两格都必须没有碰撞体、也不能是液体，
+--  否则怪会刷在一格高的夹缝里，卡住后原地抽动。
+local MONSTER_HEADROOM = 2
+
+local function HasHeadroom(col, row)
+    for k = 1, MONSTER_HEADROOM do
+        local r = row - k            --  行号从顶部往下数：上面一格 = row - 1
+        --  r < 0 = 出了地图顶端，那里是天空，算净空
+        if r >= 0 then
+            if Blocks.IsSolid(col, r) then return false end
+            if IsLiquidCell(col, r) then return false end
+        end
+    end
+    return true
+end
+
+local function ScanPoints()
+    if type(Blocks) ~= "table" or type(Blocks.IsSolid) ~= "function"
+        or type(Blocks.At) ~= "function" or type(Blocks.SolidTopY) ~= "function" then
+        return {}
+    end
+    local gg = Grid.Grid
+    local cols = tonumber(gg.columns) or 0
+    local rows = tonumber(gg.rows) or 0
+    local unit = CellSize()
+    local up = UpSign()
+    local originX = tonumber(gg.originX) or 0
+    local want = GroundWanted()
+    local list = {}
+    for col = 0, cols - 1 do
+        --  每列最多两个点：从顶往下的第一、第二处岩石面（浅的先算，
+        --  这样"挖开的坑 / 洞口"优先于深处的封闭洞穴，且列表不会被地底塞满）。
+        local found, lastRow = 0, -100
+        for row = 0, rows - 1 do
+            if found >= 2 then break end
+            if Blocks.IsSolid(col, row) then
+                local name = BlockNameAt(col, row)
+                if name ~= nil and want[name] == true and (row - lastRow) >= 3
+                    and HasHeadroom(col, row) then
+                    local y = Blocks.SolidTopY(row, Blocks.SolidHeight(col, row), up)
+                    if y ~= nil then
+                        list[#list + 1] = { x = originX + (col + 0.5) * unit, y = y }
+                        found = found + 1
+                        lastRow = row
+                    end
+                end
+            end
+        end
+    end
+    return list
+end
+
+--  兜底扫描：任意实心地表（旧口径）。只在这张图完全没有裸露岩石时使用 ——
+--  纯草皮地图上按新规则会一只怪都不刷，玩家只会以为模组坏了。
+local function ScanAnySurface()
+    if type(Blocks) ~= "table" or type(Blocks.IsSolid) ~= "function"
+        or type(Blocks.At) ~= "function" or type(Blocks.SolidTopY) ~= "function" then
+        return {}
+    end
+    local gg = Grid.Grid
+    local cols = tonumber(gg.columns) or 0
+    local rows = tonumber(gg.rows) or 0
+    local unit = CellSize()
+    local up = UpSign()
+    local originX = tonumber(gg.originX) or 0
+    local list = {}
+    for col = 0, cols - 1 do
+        local top = nil
+        for row = 0, rows - 1 do
+            if Blocks.IsSolid(col, row) then
+                top = row
+                break
+            end
+        end
+        if top ~= nil then
+            local liquid = IsLiquidCell(col, top)
+            if not liquid then
+                local y = Blocks.SolidTopY(top, Blocks.SolidHeight(col, top), up)
+                if y ~= nil then
+                    list[#list + 1] = { x = originX + (col + 0.5) * unit, y = y }
+                end
+            end
+        end
+    end
+    return list
+end
+
+local function SpawnPoints(frame)
+    local f = math.floor(Num(frame, 0))
+    if f - pointCache.frame >= MON.SCAN_TTL then
+        pointCache.frame = f
+        local ok, list = pcall(function() return WithDim0(ScanPoints) end)
+        list = (ok and type(list) == "table") and list or {}
+        if #list == 0 then
+            local okAny, any = pcall(function() return WithDim0(ScanAnySurface) end)
+            list = (okAny and type(any) == "table") and any or {}
+            if not pointCache.warned then
+                pointCache.warned = true
+                LogLine("no stone/deepslate ground; fallback to any surface n="
+                    .. tostring(#list))
+            end
+        end
+        pointCache.list = list
+    end
+    return pointCache.list
+end
+
+--  调试 / 离线测试入口：直接取这张图的刷怪落点表（不走 TTL 缓存）
+function MON.ScanPoints()
+    local ok, list = pcall(function() return WithDim0(ScanPoints) end)
+    return (ok and type(list) == "table") and list or {}
+end
+
+--  含兜底的落点表（带 TTL 缓存）：测试用，验证"没有裸露岩石时退回任意地表"
+function MON.SpawnPointsAt(frame)
+    return SpawnPoints(frame)
+end
+
+-- 同一次刷怪别把两只怪叠在一格里
+local function FarFromMonsters(x, unit)
+    local list = (type(data) == "table" and type(data.mcfMobs) == "table")
+        and data.mcfMobs.list or nil
+    if type(list) ~= "table" then return true end
+    local minGap = MON.MIN_GAP * unit
+    for _, rec in pairs(list) do
+        if type(rec) == "table" and rec.alive == true then
+            local rx = tonumber(rec.x)
+            if rx ~= nil and math.abs(rx - x) < minGap then return false end
+        end
+    end
+    return true
+end
+
+-- 也不许贴着玩家刷：否则一转身就有一只苦力怕贴脸炸
+local function FarFromPlayers(x, unit)
+    local byId = (type(data) == "table" and type(data.mcfPlayers) == "table")
+        and data.mcfPlayers.byId or nil
+    if type(byId) ~= "table" then return true end
+    local gap = MON.MIN_PLAYER_GAP * unit
+    for _, p in pairs(byId) do
+        if type(p) == "table" and p.online == true and p.dead ~= true
+            and (tonumber(p.worldIndex) or 0) == 0 then
+            local px = tonumber(p.x)
+            if px ~= nil and math.abs(px - x) < gap then return false end
+        end
+    end
+    return true
+end
+
+-- 只有房主抽签与生成：data 由引擎同步给各端，避免多端各生一只
+local function IsHost()
+    if type(GetLocalClientIndex) ~= "function" then return true end
+    local ok, value = MCF_Invoke(GetLocalClientIndex)
+    if not ok or tonumber(value) == nil then return true end
+    return math.floor(tonumber(value)) == 0
+end
+
+local function SpawnOnSurface(frame)
+    local cells = SpawnPoints(frame)
+    local n = #cells
+    if n == 0 then return nil end
+    local unit = CellSize()
+    for _ = 1, 10 do
+        local cell = cells[RandInt(1, n)]
+        if cell ~= nil and FarFromMonsters(cell.x, unit) and FarFromPlayers(cell.x, unit) then
+            local kind = MCFMonsterKinds[RandInt(1, #MCFMonsterKinds)] or "zombie"
+            local dir = (RandInt(1, 2) == 1) and 1 or -1
+            local rec = MON.SpawnAt(kind, cell.x, cell.y, { facing = dir })
+            if rec ~= nil then
+                rec.dir = dir
+                LogLine("spawn " .. tostring(kind) .. " id=" .. tostring(rec.id)
+                    .. " x=" .. string.format("%.0f", cell.x)
+                    .. " y=" .. string.format("%.0f", cell.y))
+                return rec
+            end
+        end
+    end
+    return nil
+end
+
+-- 物理帧：全图任意地表补生成，数量到上限就停。
+-- 只跑生存 / 饥饿游戏（起床战争不刷怪，免得把商店村民拆了）。
+function MON.Update(frame)
+    if not MON.Ensure() then return end
+    if type(data) ~= "table" then return end
+    local box = data.mcfMonsters
+    if type(box) ~= "table" then
+        box = { nextFrame = 0 }
+        data.mcfMonsters = box
+    end
+    local f = math.floor(Num(frame, 0))
+    local host = IsHost()
+    if host and f % 100 == 0 then MON.Sweep(f) end
+    if f < Num(box.nextFrame, 0) then return end
+    if not host then return end
+    if type(Grid) ~= "table" or type(Grid.Grid) ~= "table" or Grid.Grid.ready ~= true then return end
+    box.nextFrame = f + MON.GAP_FRAMES
+    local modeId = (Grid.Mode ~= nil and type(Grid.Mode.Current) == "function")
+        and Grid.Mode.Current() or "survival"
+    if modeId == "bedwars" then return end
+    local alive = MON.Count()
+    if alive >= MON.CAP then return end
+    local want = 1
+    if box.seeded ~= true then
+        box.seeded = true
+        want = MON.INITIAL
+    end
+    if want > MON.CAP - alive then want = MON.CAP - alive end
+    for _ = 1, want do
+        if SpawnOnSurface(f) == nil then break end
+    end
+end
+
+-- 死亡记录回收：表现层播完倒地后删掉，避免共享表里越积越多
+function MON.Sweep(frame)
+    local list = (type(data) == "table" and type(data.mcfMobs) == "table")
+        and data.mcfMobs.list or nil
+    if type(list) ~= "table" then return end
+    local f = math.floor(Num(frame, 0))
+    local drop = nil
+    for id, rec in pairs(list) do
+        if type(rec) == "table" and rec.tag == "monster" and rec.alive ~= true then
+            if rec.diedFrame == nil then
+                rec.diedFrame = f
+            elseif f - rec.diedFrame > 200 then
+                drop = drop or {}
+                drop[#drop + 1] = id
+            end
+        end
+    end
+    if drop == nil then return end
+    for i = 1, #drop do
+        if type(MCFMob) == "table" and type(MCFMob.Despawn) == "function" then
+            MCF_Invoke(MCFMob.Despawn, drop[i])
+        end
+    end
+end
+
+LogLine("module loaded kinds=" .. tostring(#MCFMonsterKinds) .. " cap=" .. tostring(MON.CAP))

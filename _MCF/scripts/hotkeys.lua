@@ -71,6 +71,7 @@ HK.SECTIONS = {
             { id = "hud", action = "hud", text = "世界读数面板（调试信息，默认 Ctrl+F）", kind = "always" },
             { id = "mine", action = "mine", text = "挖掘方块（按住）", kind = "always" },
             { id = "chain_mine", action = "chain_mine", text = "连锁破坏（按住 F 白框预览，挖碎目标后连锁）", kind = "always" },
+            { id = "spawn_animal", action = "spawn_animal", text = "生成动物（鼠标 X 位置，随机一种）", kind = "always" },
             { id = "place", action = "place", text = "放置方块 / 打开工作站", kind = "always" },
             { id = "select", action = "select", text = "选区模式", kind = "always" },
             { id = "terrain", action = "terrain", text = "地形调试绘制", kind = "debug" },
