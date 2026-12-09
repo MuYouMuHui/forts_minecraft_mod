@@ -687,7 +687,8 @@ local function ExplosionKbScale(kind)
         return 1.0
     end
     local params = MCFExplosion.config[kind == "fire_charge" and "FireCharge"
-        or kind == "wind_charge" and "WindCharge" or "TNT"]
+        or kind == "wind_charge" and "WindCharge"
+        or kind == "creeper" and "Creeper" or "TNT"]
     if type(params) ~= "table" then return 1.0 end
     local n = tonumber(params.KnockbackScale)
     if n == nil or n ~= n or n < 0 then return 1.0 end
@@ -735,6 +736,10 @@ function __MCF_SCOPE.V.OnHit(params, frame, hitAttacker)  -- hitAttacker（可�
     elseif source == "explosion_wind" then
         source = "explosion"
         kbScaleKind = "wind_charge"
+    elseif source == "explosion_creeper" then
+-- 苦力怕自爆：同一个爆炸管线，只换击退倍率（用户反馈"冲击力太强"）
+        source = "explosion"
+        kbScaleKind = "creeper"
     end
 -- 击退附魔：来源归一成 melee，等级留给下面的玩家击退段放大
     local kbEnchantLv = 0

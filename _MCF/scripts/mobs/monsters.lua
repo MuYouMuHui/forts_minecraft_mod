@@ -169,6 +169,24 @@ local function BuildHumanoid(key, c)
         -- 弓例外（config 里 holdFollowArm = false）：弓身要一直竖着才像弓，
         -- 跟着手臂平举 78° 会变成横着躺在前面的木棍。
         if c.holdFollowArm ~= false then parts.hold.poseAs = "armR" end
+        -- ★ 分级手持贴图（拉弓三段）：config 的 holdStages = {"名1","名2","名3"}，
+        --   对应 effects/tool_<名>.lua（+ _flip）。表现层按 rec.drawProgress 换图，
+        --   见 mobs.Draw 的 ApplyHoldStage —— 这里只把三条路径算好挂在部件上。
+        if type(c.holdStages) == "table" and #c.holdStages > 0 then
+            local stageFx, stageMirror = {}, {}
+            for i = 1, #c.holdStages do
+                local nm = tostring(c.holdStages[i] or "")
+                if nm ~= "" then
+                    stageFx[i] = MOD_PATH .. "/effects/tool_" .. nm .. ".lua"
+                    stageMirror[i] = MOD_PATH .. "/effects/tool_" .. nm .. "_flip.lua"
+                end
+            end
+            parts.hold.stageEffects = stageFx
+            parts.hold.stageMirror = stageMirror
+            -- 收弓态（drawProgress = 0）用的原贴图：表现层每次换完都要能换回来
+            parts.hold.baseEffect = holdFx
+            parts.hold.baseMirror = holdFlipFx
+        end
         order[#order + 1] = "hold"
         drawOrder[#drawOrder + 1] = "hold"
     end
@@ -184,13 +202,15 @@ local function BuildHumanoid(key, c)
     }
 end
 
--- 苦力怕：躯干 / 头按玩家尺寸，腿只有 6 像素（短腿），四条。
--- 近侧两条 z 更小（更靠前），远侧两条收进一点，四腿才分得清。
+-- 苦力怕：躯干取背面的 8 像素横向压到 7 像素，头保持 8 像素 ——
+-- 侧视正视图上「头比躯干宽 1 像素」，躯干又不至于细成一根柱子。
+-- 腿只有 6 像素（短腿），四条。两对腿都落在 ±2.5 像素 —— 腿 4 像素宽，
+-- 这样两条腿中间正好留 1 像素空档；远侧再往里收就会把空档填掉、糊成一块。
 local function BuildCreeper(key, c)
     local parts = {}
     parts.body = Part(key, "body", Z.body, {
         parent = nil, pivot = { x = 0, y = 0.375 }, up = true, swing = -1,
-        len = 0.75, w = 0.25,
+        len = 0.75, w = 0.4375,
     })
     local function Leg(tex, lateral, z)
         return Part(key, tex, z, {
@@ -199,11 +219,11 @@ local function BuildCreeper(key, c)
             up = false, swing = 1, len = 0.375, w = 0.25,
         })
     end
-    -- 近侧：前腿 / 后腿；远侧：同样的贴图，横向收进、层深靠后
-    parts.legFL = Leg("legF", 0.075, -0.36)
-    parts.legBL = Leg("legB", -0.075, -0.36)
-    parts.legFR = Leg("legF", 0.055, -0.30)
-    parts.legBR = Leg("legB", -0.095, -0.30)
+    -- 近侧：前腿 / 后腿；远侧：同样的贴图，层深靠后（横向与近侧对齐）
+    parts.legFL = Leg("legF", 0.15625, -0.36)
+    parts.legBL = Leg("legB", -0.15625, -0.36)
+    parts.legFR = Leg("legF", 0.15625, -0.30)
+    parts.legBR = Leg("legB", -0.15625, -0.30)
     parts.head = Part(key, "head", Z.head, {
         parent = "body", attach = { ref = "top", along = 0, lateral = 0 },
         up = true, swing = -1, len = 0.5, w = 0.5,
@@ -282,7 +302,7 @@ end
 
 local function BuildAnims()
     -- 待机：躯干轻微起伏 + 头小幅度摆（与动物同一个呼吸节奏，1.8 秒一轮）
-    RegAnim("monster_idle", 110, true, {
+    local idleFrames = {
         { t = 0, p = "body", y = 0 },
         { t = 28, p = "body", y = 0.007, e = "in_out" },
         { t = 60, p = "body", y = 0.011, e = "in_out" },
@@ -292,9 +312,10 @@ local function BuildAnims()
         { t = 40, p = "head", r = 1.4, e = "in_out" },
         { t = 78, p = "head", r = -1.0, e = "in_out" },
         { t = 110, p = "head", r = 0, e = "in_out" },
-    })
+    }
+    RegAnim("monster_idle", 110, true, idleFrames)
     -- 人形走路：腿前后摆 28°，手臂反相摆 22°（左手与左腿同相，看起来才不僵）
-    RegAnim("monster_walk", 26, true, {
+    local walkFrames = {
         { t = 0, p = "legL", r = 0 },
         { t = 6.5, p = "legL", r = 28, e = "in_out" },
         { t = 13, p = "legL", r = 0, e = "in_out" },
@@ -320,7 +341,19 @@ local function BuildAnims()
         { t = 13, p = "body", y = 0, e = "in_out" },
         { t = 19.5, p = "body", y = -0.008, e = "in_out" },
         { t = 26, p = "body", y = 0, e = "in_out" },
-    })
+    }
+    RegAnim("monster_walk", 26, true, walkFrames)
+    -- 骷髅专用的静 / 动：弓斜垂在手心前下方（-40°，弓梢朝下），
+    -- 共用 monster_idle / walk 会连猪灵的金剑一起转，所以单独抄一份。
+    local function HoldDown(base, total)
+        local out = {}
+        for i = 1, #base do out[i] = base[i] end
+        out[#out + 1] = { t = 0, p = "hold", y = -0.10, r = -40 }
+        out[#out + 1] = { t = total, p = "hold", y = -0.10, r = -40, e = "in_out" }
+        return out
+    end
+    RegAnim("monster_idle_skel", 110, true, HoldDown(idleFrames, 110))
+    RegAnim("monster_walk_skel", 26, true, HoldDown(walkFrames, 26))
     -- 苦力怕走路：四条短腿前后摆，远侧两条与近侧反相（对角步）
     RegAnim("monster_walk4", 24, true, {
         { t = 0, p = "legFL", r = 0 },
@@ -463,6 +496,40 @@ local function BuildAnims()
         { t = 6, p = "body", r = -2, e = "out" },
         { t = 18, p = "body", r = 3, e = "in" },
         { t = 25, p = "body", r = 0, e = "in_out" },
+    })
+    -- ★ 拉弓（持弓保持段）：monster_shoot 是"挥一下"的曲线（12 帧到顶、18 帧就往下放），
+    --   拉弓要 12 个物理帧 ≈ 0.5 秒，用它会变成"抬起来又放下、箭还没出"——用户反馈的现象。
+    --   这里单独做一段：0~6 帧抬到满弓，然后**一直保持**到末帧（30 帧 = 0.5 秒），
+    --   到点放箭后切 monster_bowrelease 收臂。loop = false 播完停在末帧，正好当"保持"用。
+    RegAnim("monster_bowdraw", 30, false, {
+        { t = 0, p = "armR", r = 0 },
+        { t = 6, p = "armR", r = 82, e = "out" },
+        { t = 30, p = "armR", r = 84, e = "in_out" },
+        { t = 0, p = "armL", r = 0 },
+        { t = 6, p = "armL", r = 74, e = "out" },
+        { t = 30, p = "armL", r = 76, e = "in_out" },
+--  弓身：竖直握持，满弓时略微前倾（不是横躺），配合分级贴图读作"拉开"
+        { t = 0, p = "hold", r = -40, y = -0.10 },
+        { t = 6, p = "hold", r = -6, y = 0, e = "out" },
+        { t = 30, p = "hold", r = -7 },
+        { t = 0, p = "body", r = 0 },
+        { t = 6, p = "body", r = -2, e = "out" },
+        { t = 30, p = "body", r = -2 },
+    })
+    -- 松弦：从满弓位（82/74）收臂到 0，12 帧。不能直接接 monster_shoot ——
+    -- 它从 0 起，会把已经拉满的手臂瞬间弹回原位（看起来像"抖了一下"）。
+    RegAnim("monster_bowrelease", 12, false, {
+        { t = 0, p = "armR", r = 84 },
+        { t = 4, p = "armR", r = 46, e = "in" },
+        { t = 12, p = "armR", r = 0, e = "in_out" },
+        { t = 0, p = "armL", r = 76 },
+        { t = 4, p = "armL", r = 40, e = "in" },
+        { t = 12, p = "armL", r = 0, e = "in_out" },
+        { t = 0, p = "hold", r = -7 },
+        { t = 12, p = "hold", r = -40, y = -0.10, e = "in_out" },
+        { t = 0, p = "body", r = -2 },
+        { t = 4, p = "body", r = 2, e = "in" },
+        { t = 12, p = "body", r = 0, e = "in_out" },
     })
     -- 引信膨胀：苦力怕站住后躯干上下抖 + 头往下压（配合白闪读作「要炸了」）
     RegAnim("monster_swell", 10, true, {
@@ -631,6 +698,18 @@ local function RegisterMob(key, c)
         idleAnim, walkAnim, attackAnim = "monster_idle_zombie", "monster_walk_zombie",
             "monster_swing_zombie"
     end
+    -- 骷髅的待机 / 走路用自己那套：弓垂在手心下方（见 BuildAnims 的 HoldDown）
+    if key == "skeleton" then
+        idleAnim, walkAnim = "monster_idle_skel", "monster_walk_skel"
+    end
+    -- 骷髅的"拉弓 / 松弦"是两段独立动画（见 BuildAnims）：
+    --   bowdraw    = 抬手到满弓并**保持**，拉弓期间一直播它；
+    --   bowrelease = 放箭后的 12 帧收臂。
+    -- attack 仍保留 monster_shoot，给别的路径兜底。
+    local bowDrawAnim, bowReleaseAnim = nil, nil
+    if key == "skeleton" then
+        bowDrawAnim, bowReleaseAnim = "monster_bowdraw", "monster_bowrelease"
+    end
     local armorChance = Num(c.armorChance, 0)
     return MCFMob.Register("monster_" .. key, {
         name = c.name or key,
@@ -657,6 +736,8 @@ local function RegisterMob(key, c)
             walk = walkAnim,
             attack = attackAnim,
             die = dieAnim,
+            bowdraw = bowDrawAnim,
+            bowrelease = bowReleaseAnim,
         },
     }) ~= nil
 end
@@ -862,14 +943,179 @@ end
 
 -- = 行为 =====================================================================
 
+-- 视线：从 (x0,y0) 到 (x1,y1) 之间有没有实心方块挡着。
+-- ★ 旧实现只看水平距离（mobs.NearestPlayerOf 不带视线），玩家躲在山洞另一侧，
+--   骷髅照样原地开弓 —— 用户反馈"看不见也会一直瞄射"。
+-- 采样步长 0.22 格：比玩家身体半宽（0.16 格）细，一格厚的墙不会被漏掉；
+-- 出手点自身 0.6 格内不判（骷髅常贴墙根站，胸口可能正好压在墙的边沿上）。
+function MON.HasLineOfSight(x0, y0, x1, y1, dim)
+    if type(Blocks) ~= "table" or type(Blocks.IsSolid) ~= "function" then return true end
+    if type(Grid) ~= "table" or type(Grid.Grid) ~= "table" then return true end
+    local cell = CellSize()
+    local dx, dy = (x1 - x0), (y1 - y0)
+    local len = math.sqrt(dx * dx + dy * dy)
+    if len < 1e-6 then return true end
+    local steps = math.max(1, math.ceil(len / (cell * 0.22)))
+    local function Scan()
+        for i = 1, steps do
+            local t = i / steps
+            if len * t > cell * 0.6 then
+                local col, row = nil, nil
+                if type(Grid.Grid.CellFromWorldClamped) == "function" then
+                    col, row = Grid.Grid.CellFromWorldClamped(x0 + dx * t, y0 + dy * t)
+                elseif type(Grid.Grid.CellFromWorld) == "function" then
+                    col, row = Grid.Grid.CellFromWorld(x0 + dx * t, y0 + dy * t)
+                end
+                if col ~= nil and Blocks.IsSolid(col, row) == true then return false end
+            end
+        end
+        return true
+    end
+    local d = math.floor(tonumber(dim) or 0)
+    if type(Blocks.WithViewDim) == "function" then
+        local ok, got = MCF_Invoke(Blocks.WithViewDim, d, Scan)
+        if ok and got ~= nil then return got ~= false end
+    end
+    return Scan() ~= false
+end
+
+-- 寻路（2026-12-08 用户需求）：在格子网格上做 BFS，返回
+--   steps  = 从骷髅脚下到玩家脚下最少要走几格（走不通 / 超过 maxSteps 返回 nil）
+--   nextX  = 第一步落点的世界 x（骷髅只会横向走，竖直靠物理引擎的台阶跳跃 / 下落）
+-- 口径（行号从地图顶端往下数，+1 = 往下）：
+--   · 身体占两格（height 1.9）：站立格 (c,r) 与头顶那格 (c,r-1) 都空；
+--   · 允许平移、上 1 格（跳台阶）、下最多 3 格（与 def.stepDownCells 一致）；
+--   · 4 邻接 = 曼哈顿步数，和玩家"走多少格"的直觉一致。
+-- 只在每 repathFrames 帧调一次（见 ArcherBehavior），单次最多扫 13 格见方，开销可控。
+function MON.PathSteps(x0, y0, x1, y1, dim, maxSteps)
+    if type(Blocks) ~= "table" or type(Blocks.IsSolid) ~= "function" then return nil end
+    if type(Grid) ~= "table" or type(Grid.Grid) ~= "table" then return nil end
+    local cellFn = Grid.Grid.CellFromWorldClamped or Grid.Grid.CellFromWorld
+    if type(cellFn) ~= "function" then return nil end
+    maxSteps = math.max(1, math.floor(tonumber(maxSteps) or 13))
+    local originX = tonumber(Grid.Grid.originX) or 0
+    local function Walk()
+        local c0, r0 = cellFn(x0, y0)
+        local c1, r1 = cellFn(x1, y1)
+        if c0 == nil or r0 == nil or c1 == nil or r1 == nil then return nil end
+        c0, r0, c1, r1 = math.floor(c0), math.floor(r0), math.floor(c1), math.floor(r1)
+--  脚底正好压在方块顶面时 floor 会落进地面那一格：往上挪一格才是落脚格
+        local function StandCell(c, r)
+            local guard = 0
+            while Blocks.IsSolid(c, r) == true and guard < 3 do
+                r, guard = r - 1, guard + 1
+            end
+            return c, r
+        end
+        c0, r0 = StandCell(c0, r0)
+        c1, r1 = StandCell(c1, r1)
+        local freeCache = {}
+        local function Free(c, r)
+            local k = c .. ":" .. r
+            local v = freeCache[k]
+            if v == nil then
+-- 身体占两格：脚下那格与头顶那格（r-1）都得空（IsSolid 是 C 侧调用，同一格只查一次）
+                v = (Blocks.IsSolid(c, r) ~= true and Blocks.IsSolid(c, r - 1) ~= true)
+                freeCache[k] = v
+            end
+            return v
+        end
+        if not Free(c1, r1) then
+-- 玩家头顶被压住（蹲在单格洞里）：往上找一个能站两格的空腔
+            local found = nil
+            for d = 1, 3 do
+                if Free(c1, r1 - d) then found = r1 - d; break end
+            end
+            if found == nil then return nil end
+            r1 = found
+        end
+        local key0 = c0 .. ":" .. r0
+        if c0 == c1 and r0 == r1 then return 0, nil end
+        local queue, depth, first, head = { key0 }, { [key0] = 0 }, { [key0] = nil }, 1
+        local seen = { [key0] = true }
+        local cellOf = { [key0] = { c0, r0 } }
+        while head <= #queue do
+            local key = queue[head]; head = head + 1
+            local cc, rr = cellOf[key][1], cellOf[key][2]
+            local d = depth[key]
+            if d >= maxSteps then
+                seen[key] = true
+            else
+                for _, mv in ipairs({ { 1, 0 }, { -1, 0 }, { 1, 1 }, { -1, 1 },
+                                      { 1, -1 }, { -1, -1 }, { 1, -2 }, { -1, -2 },
+                                      { 1, -3 }, { -1, -3 } }) do
+                    local nc, nr = cc + mv[1], rr + mv[2]
+                    local nk = nc .. ":" .. nr
+                    if not seen[nk] and Free(nc, nr) then
+                        seen[nk] = true
+                        depth[nk] = d + 1
+                        first[nk] = (d == 0) and nc or first[key]
+                        cellOf[nk] = { nc, nr }
+                        if nc == c1 and nr == r1 then
+                            --  格子中心是「地图原点 + 列号」，少了原点这张图会往右跑几十格
+                            return d + 1, originX + (first[nk] + 0.5) * CellSize()
+                        end
+                        queue[#queue + 1] = nk
+                    end
+                end
+            end
+        end
+        return nil
+    end
+    local d = math.floor(tonumber(dim) or 0)
+    if type(Blocks.WithViewDim) == "function" then
+        local ok, steps, nx = MCF_Invoke(Blocks.WithViewDim, d, Walk)
+        if ok then return steps, nx end
+    end
+    return Walk()
+end
+
+-- 这一点是不是埋在实心方块里（出手点预检用）
+local function SolidAtPoint(x, y)
+    if type(Blocks) ~= "table" or type(Blocks.IsSolid) ~= "function" then return false end
+    if type(Grid) ~= "table" or type(Grid.Grid) ~= "table" then return false end
+    local col, row = nil, nil
+    if type(Grid.Grid.CellFromWorldClamped) == "function" then
+        col, row = Grid.Grid.CellFromWorldClamped(x, y)
+    elseif type(Grid.Grid.CellFromWorld) == "function" then
+        col, row = Grid.Grid.CellFromWorld(x, y)
+    end
+    if col == nil then return false end
+    return Blocks.IsSolid(col, row) == true
+end
+
 -- 骷髅：站定拉弓。太近就后退，够远就停下射箭（箭矢走 ranged 模块）。
 -- 目标坐标来自 env.nearest()（共享玩家记录），各端读同一份 → 各端同帧生成同一支箭。
+-- ★ 出手点 / 瞄点口径（2026-12-08 用户反馈"箭没有力度、悬在半空、贴到人不掉血"）：
+--   旧瞄点是 py + 0.6 格（膝盖），从胸口 1.25 格射出去要一路往下压，
+--   到 2~3 格处就已经贴着地面飞 —— 洞里任何一级台阶 / 半格方块都会把箭拦下来，
+--   表现就是"箭刚离弦就挂在半空、永远打不到人"。
+--   现在瞄胸口 1.0 格（原版骷髅也是瞄躯干），并且出手点埋在方块里时先往上抬，
+--   抬不出去就不放这一箭（宁可少射一发，也不生成一支一出生就"插住"的箭）。
 function MON.FireArrow(rec, def, c, px, py, frame, unit)
-    local x = rec.x
-    local y = rec.y + 1.25 * unit     -- 出手高度：胸口
+    local dx = px - rec.x
+    local dir = (dx >= 0) and 1 or -1
+-- 出手点在身前 0.55 格（手 / 弓的位置）：贴着胸口生成会像"从身体里飞出来"
+    local x = rec.x + dir * Num(c.muzzleForward, 0.55) * unit
     local up = UpSign()
-    local targetY = py + 0.6 * unit   -- 瞄玩家躯干，不是脚底
-    local dx = px - x
+    --  纵向：up = -1 的地图上「往上」是 y 变小，胸口高度必须乘 up 才是屏幕上方
+    local baseY = rec.y + up * Num(c.muzzleUp, 1.25) * unit   -- 出手高度：胸口
+    local y = baseY
+-- 出手点预检：埋进方块里就先往上抬（一次 0.25 格，最多抬 1 格）；
+-- 抬不出去说明整只手都在墙里，这一箭不放，免得生成一支立刻"插住"的箭。
+    if SolidAtPoint(x, y) then
+        local lifted = false
+        for i = 1, 4 do
+            local cand = baseY + up * i * 0.25 * unit
+            if not SolidAtPoint(x, cand) then
+                y = cand
+                lifted = true
+                break
+            end
+        end
+        if not lifted then return false end
+    end
+    local targetY = py + up * Num(c.aimUp, 1.0) * unit   -- 瞄玩家胸口（同样按 up 换算）
     local dyUp = (targetY - y) * up   -- 换成「上为正」的竖直差
     local speed = Num(c.arrowSpeed, 22) * unit
     local g = 10 * unit               -- 与 config/ranged.lua 的箭矢重力一致
@@ -890,7 +1136,6 @@ function MON.FireArrow(rec, def, c, px, py, frame, unit)
             tanA = (v2 - math.sqrt(disc)) / (g * d)
         end
         local cosA = 1 / math.sqrt(1 + tanA * tanA)
-        local dir = (dx >= 0) and 1 or -1
         vx = dir * speed * cosA
         vyUp = speed * tanA * cosA
     end
@@ -910,6 +1155,25 @@ function MON.FireArrow(rec, def, c, px, py, frame, unit)
     return true
 end
 
+-- 把寻路落点（下一格的格中心）换算成"这一帧能走的落点"。
+-- 直接把格中心写进 wantX，物理会把整只怪一次性平移过去 —— 表现就是骷髅瞬移。
+-- 这里按 speed（格/秒）限速，并记住这一步的朝向：走到格中心后继续用同一朝向，
+-- 下次重算路径（repathFrames）再改向，中间不会来回抖。
+function MON.WalkStep(rec, nx, speed, unit, fallback)
+    local step = math.max(0, tonumber(speed) or 0) * unit / 25
+    if step <= 0 then return nil end
+    if type(nx) == "number" then
+        local dx = nx - rec.x
+        if math.abs(dx) > step * 0.5 then
+            rec.pathDir = (dx > 0) and 1 or -1
+        end
+    end
+--  落点就在脚下（正好站在格中心）时沿用上一步朝向；再没有就朝玩家（fallback）
+    local d = tonumber(rec.pathDir) or tonumber(fallback) or 0
+    if d == 0 then return nil end
+    return rec.x + d * step
+end
+
 function MON.ArcherBehavior(rec, def, env)
     if rec.alive ~= true then return end
     local c = Cfg("skeleton") or {}
@@ -918,6 +1182,7 @@ function MON.ArcherBehavior(rec, def, env)
     local pid, px, py = env.nearest()
     rec.target = pid
     if pid == nil or px == nil then
+        rec.drawStart, rec.drawProgress = nil, 0
         rec.anim = def.anims.idle
         return
     end
@@ -926,29 +1191,97 @@ function MON.ArcherBehavior(rec, def, env)
     if dist > unit * 0.05 then rec.facing = (dx > 0) and 1 or -1 end
     local aggro = Num(c.aggroRange, 20) * unit
     if dist > aggro then
+        rec.drawStart, rec.drawProgress = nil, 0
+        rec.pathSteps, rec.pathNextX, rec.pathFrame = nil, nil, nil
         rec.anim = def.anims.idle
         return
     end
-    -- 拉弓后 12 帧内保持射箭姿势（否则会闪一帧就回待机）
-    if rec.arrowFrame ~= nil and (f - rec.arrowFrame) < 12 then
-        rec.anim = def.anims.attack
+-- ★ 寻路（2026-12-08 用户需求）：每 repathFrames 帧（默认 10）重算一次
+--   "从脚下走到玩家脚下最少几格"（MON.PathSteps 的 BFS）。
+--     ≤ sightPath（9 格）      → 视野内：停止移动、拉弓射箭
+--     ≤ chasePath（13 格）     → 看得见但太远：沿最短路径那一步靠近
+--     走不通 / 超过 13 格      → 待机（不再隔着山体空射）
+    local repath = math.max(1, math.floor(Num(c.repathFrames, 10)))
+    if rec.pathFrame == nil or f - rec.pathFrame >= repath or rec.pathFrame > f then
+        rec.pathFrame = f
+        local steps, nx = MON.PathSteps(rec.x, rec.y, px, py, rec.dim,
+            math.floor(Num(c.chasePath, 13)))
+        rec.pathSteps, rec.pathNextX = steps, nx
+    end
+    local steps = rec.pathSteps
+    local inSight = (steps ~= nil and steps <= math.floor(Num(c.sightPath, 9)))
+-- 直线遮挡检测（每 3 帧一次）：路径可达但中间隔着墙时箭会插在墙上，
+-- 所以"看得见"还要再叠一条直线通不通；不通就沿路径走过去找射界。
+    local dir = (dx >= 0) and 1 or -1
+    local up = UpSign()
+    local mux = rec.x + dir * Num(c.muzzleForward, 0.55) * unit
+    local muy = rec.y + up * Num(c.muzzleUp, 1.25) * unit
+    if rec.losFrame == nil or f - rec.losFrame >= 3 or rec.losFrame > f then
+        rec.losFrame = f
+        rec.los = MON.HasLineOfSight(mux, muy, px,
+            py + up * Num(c.aimUp, 1.0) * unit, rec.dim) == true
+    end
+    local los = rec.los == true
+-- 正在拉弓：拉到 drawFrames 帧才放箭。进度写进 rec.drawProgress，
+-- 表现层按它把弓换成 pulling_0/1/2 三张分级贴图（config 的 holdStages）。
+-- ★ 拉弓期间动作固定用 bowdraw（抬手到满弓并保持），不能用 monster_shoot ——
+--   后者 12 帧到顶、18 帧就往下放，看起来就是"抬起来又放下、箭还没出去"。
+    if rec.drawStart ~= nil then
+        local n = f - rec.drawStart
+        if n < 0 then n = 0 end
+        local drawFrames = math.max(1, math.floor(Num(c.drawFrames, 12)))
+        rec.drawProgress = math.min(1, n / drawFrames)
+        rec.anim = def.anims.bowdraw or def.anims.attack
+        if n >= drawFrames then
+            rec.drawStart, rec.drawProgress = nil, 0
+            rec.arrowFrame = f
+            rec.cd = math.max(1, math.floor(Num(c.attackCooldown, 48)))
+            MON.FireArrow(rec, def, c, px, py, f, unit)
+        end
         return
     end
-    -- 贴太近先退开（原版骷髅就是这个行为：边退边射）
+    -- 放箭后 12 帧保持松弦动作（bowrelease 从满弓位收回，不会瞬间弹回）
+    if rec.arrowFrame ~= nil and (f - rec.arrowFrame) < 12 then
+        rec.anim = def.anims.bowrelease or def.anims.attack
+        return
+    end
+    -- 不在视野 / 视线被挡：收弓，沿最短路径走一步（走不通就朝玩家平推，最后再待机）
+    if not inSight or not los then
+        rec.drawStart, rec.drawProgress = nil, 0
+        local speed = tonumber(def.speed) or 0.42
+        local nx = rec.pathNextX
+        if type(nx) ~= "number" then
+-- 没有可行路径（墙把整列封死 / 网格不可用）：追击半径内退化成朝玩家平推，
+-- 走到有射界的位置自然会重新算路（不至于站在洞里发呆）。
+            if dist > math.floor(Num(c.chasePath, 13)) * unit then
+                rec.pathDir = nil
+                rec.anim = def.anims.idle
+                return
+            end
+            nx = rec.x + dir * unit
+        end
+        local wx = MON.WalkStep(rec, nx, speed, unit, dir)
+        if wx ~= nil then
+            rec.wantX = wx
+            rec.anim = def.anims.walk
+        else
+            rec.anim = def.anims.idle
+        end
+        return
+    end
+    -- 视野内且有射界：站定。贴太近先退开（但不打断射击），然后拉弓。
     local keep = Num(c.keepDist, 3.6) * unit
     if dist < keep then
         local step = (tonumber(def.speed) or 0.4) * unit / 25
-        local back = (dx >= 0) and -1 or 1
-        rec.wantX = rec.x + back * step
+        rec.wantX = rec.x - dir * step
         rec.anim = def.anims.walk
-        return
+    else
+        rec.anim = def.anims.idle
     end
-    rec.anim = def.anims.idle
     if rec.cd <= 0 then
-        rec.cd = math.max(1, math.floor(Num(c.attackCooldown, 48)))
-        rec.arrowFrame = f
-        rec.anim = def.anims.attack
-        MON.FireArrow(rec, def, c, px, py, f, unit)
+        rec.drawStart = f
+        rec.drawProgress = 0
+        rec.anim = def.anims.bowdraw or def.anims.attack
     end
 end
 
@@ -960,7 +1293,8 @@ function MON.Detonate(rec, def, c, unit)
     local x, y = rec.x, rec.y + lift * unit
     local E = (type(Grid) == "table") and Grid.Explosion or nil
     if type(E) == "table" and type(E.Explode) == "function" then
-        MCF_Invoke(E.Explode, { x = x, y = y, kind = "creeper" })
+        -- srcMob：爆心就是它自己，爆炸结算要把它排除掉（别让它被自己炸一次）
+        MCF_Invoke(E.Explode, { x = x, y = y, kind = "creeper", dim = rec.dim, srcMob = rec.id })
     end
     rec.hp = 0
     rec.alive = false
@@ -1006,8 +1340,8 @@ function MON.CreeperBehavior(rec, def, env)
     local dyCells = math.abs((py - rec.y) / unit)
     local dist = math.abs(dx)
     if dist > unit * 0.05 then rec.facing = (dx > 0) and 1 or -1 end
-    local trigger = Num(c.fuseRange, 2.0) * unit
-    local reachUp = Num(c.fuseReachUp, 2.5)      -- 高度带（格）：同一层就点火
+    local trigger = Num(c.fuseRange, 2.2) * unit
+    local reachUp = Num(c.fuseReachUp, 2.2)      -- 高度带（格）：同一层就点火
     if dist <= trigger and dyCells <= reachUp then
         -- 点火：记下共同帧（各端同一帧点火、同一帧爆）
         rec.fuseStart = f
@@ -1019,7 +1353,7 @@ function MON.CreeperBehavior(rec, def, env)
         return
     end
     -- 没进引信距离就追
-    local aggro = Num(c.aggroRange, 20) * unit
+    local aggro = Num(c.aggroRange, 12) * unit
     if dist > aggro then
         rec.anim = def.anims.idle
         return

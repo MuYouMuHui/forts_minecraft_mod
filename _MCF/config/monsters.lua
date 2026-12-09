@@ -10,16 +10,22 @@
 --   臂 0.675 / 头 0.45），所以玩家能穿的护甲遮罩它们穿上去严丝合缝。
 MCFMonsterConfig = {
     -- 僵尸：只会走过来挠人（复用 mobs 的 hostile 行为，零新增代码）。
-    -- damage = 3 是按玩家 20 点血、三下见底调的，与原版普通难度一致。
+    -- 数值口径（2026-12-08 用户反馈"攻击 TTK 太短 / 怪血太厚"）：
+    --   伤害 3→2、间隔 25→32 帧（1 秒 → 1.28 秒），玩家 20 点血从"挨 7 下约 7 秒"
+    --   拉长到"挨 10 下约 12.8 秒"，单只僵尸不再能瞬秒人；
+    --   血量 20→14 —— 玩家空手一下 1 点、铁剑 4 点，14 点 ≈ 4 剑，不再要砍二十下。
     zombie = {
         name = "Zombie",
         height = 1.9,          -- 碰撞体高度（格）：腿 0.675 + 躯干 0.775 + 头 0.45
-        hp = 20,
+        hp = 14,
         speed = 0.55,          -- 巡逻 / 追击速度（格/秒），比玩家慢一拍
-        damage = 3,
+        damage = 2,
         aggroRange = 16,       -- 索敌半径（格）
-        attackRange = 1.15,    -- 近战出手距离（格）
-        attackCooldown = 25,   -- 两次出手间隔（物理帧，25 帧 = 1 秒）
+        -- 出手距离（格，中心到中心）：前举的手 0.675 + 玩家半宽 0.125 ≈ 0.8。
+        -- 旧值 0.9 会隔着半个身位就开挠（用户反馈"攻击范围太大"），现在压到 0.65：
+        -- 手正好按在玩家身上，再近就被碰撞体挡住，视觉和判定一致。
+        attackRange = 0.65,
+        attackCooldown = 32,   -- 两次出手间隔（物理帧，32 帧 ≈ 1.28 秒）
         armorChance = 30,      -- 生成时穿护甲的概率（百分比，0 = 永远裸奔）
         loot = { { item = "rotten_flesh", min = 0, max = 2 } },
     },
@@ -29,19 +35,35 @@ MCFMonsterConfig = {
     skeleton = {
         name = "Skeleton",
         height = 1.9,
-        hp = 20,
+        hp = 14,
         speed = 0.42,
-        damage = 3,            -- 箭矢伤害（写进射弹记录，见 monsters.FireArrow）
+        damage = 3,            -- 箭矢伤害（写进射弹记录，见 monsters.FireArrow；实际结算约 2）
         aggroRange = 20,
         keepDist = 3.6,        -- 太近就后退的距离（格）
+-- 视野 / 追击（2026-12-08 用户需求）：每 repathFrames 帧用 BFS 算一次"走到玩家要几格"，
+--   路径 ≤ sightPath 就算"视野内"—— 停止移动、拉弓射箭；
+--   路径在 sightPath ~ chasePath 之间则沿最短路径靠近；走不通或更远就待机（不隔墙空射）。
+        sightPath = 9,         -- 视野半径（格，按寻路步数算）
+        chasePath = 13,        -- 追击上限（格）：超过它就不再追
+        repathFrames = 10,     -- 多久重算一次路径（物理帧）
         attackCooldown = 48,   -- 两箭间隔（物理帧）≈ 1.9 秒
         arrowSpeed = 22,       -- 出手速度（格/秒）
+        drawFrames = 12,       -- 拉弓耗时（物理帧）= 0.48 秒，拉满才松弦
+        -- 出手点（格，从脚底算）：胸口 1.25 格、身前 0.55 格
+        muzzleUp = 1.25,
+        muzzleForward = 0.55,
+        -- 瞄准高度（格）：瞄玩家胸口 1.0。旧值 0.6 是膝盖 —— 从 1.25 格一路往下压，
+        -- 箭到 2~3 格处就贴着地面飞，洞里一级台阶就把它拦下来（"箭悬在半空"的根因）。
+        aimUp = 1.0,
         armorChance = 25,
         -- 手持弓：effects/tool_mcf_bow.lua（由 build_weapon_sprites.py 转正的竖直弓）。
         -- 握点在弓身中段，所以 holdLen = 0：贴图中心正好压在手上。
         hold = "mcf_bow",
         holdLen = 0,
         holdFollowArm = false,  -- 弓身保持竖直，不跟手臂一起转
+        -- 拉弓分级贴图（对应 effects/tool_<名>.lua / _flip.lua）：
+        -- 拉弓进度 0~0.34 / 0.34~0.67 / 0.67~1 各用一张，收弓时回 tool_mcf_bow。
+        holdStages = { "mcf_bow_pulling_0", "mcf_bow_pulling_1", "mcf_bow_pulling_2" },
         loot = {
             { item = "bone", min = 0, max = 2 },
             { item = "arrow", min = 0, max = 2 },
@@ -52,11 +74,11 @@ MCFMonsterConfig = {
     creeper = {
         name = "Creeper",
         height = 1.625,        -- 躯干 0.75 + 头 0.5 + 短腿 0.375
-        hp = 20,
+        hp = 14,
         speed = 0.7,
-        aggroRange = 20,       -- 索敌半径（格）：宁可早发现玩家，别站在远处发呆
-        fuseRange = 2.0,       -- 进入这个距离（格，只算水平差）就点火
-        fuseReachUp = 2.5,     -- 高度带（格）：竖直差在此之内才算"够得着"，可以点火
+        aggroRange = 12,       -- 索敌半径（格）：只对走近的玩家有反应，不再隔着半个场地就贴上来
+        fuseRange = 2.2,       -- 进入这个距离（格，只算水平差）就点火
+        fuseReachUp = 2.2,     -- 高度带（格）：竖直差在此之内才算"够得着"，可以点火
         fuseFrames = 30,       -- 引信时长（物理帧）= 1.2 秒
         centerLift = 0.5,      -- 爆心抬高（格）：从脚底挪到身体中段，贴身才炸得准
         loot = { { item = "gunpowder", min = 0, max = 2 } },
@@ -65,12 +87,12 @@ MCFMonsterConfig = {
     spider = {
         name = "Spider",
         height = 1.2,
-        hp = 16,
+        hp = 10,
         speed = 0.8,           -- 蜘蛛比玩家快，逃跑要付出代价
         damage = 2,
         aggroRange = 16,
         attackRange = 1.1,
-        attackCooldown = 20,
+        attackCooldown = 26,
         climb = true,          -- 允许爬方块（mobs.StepPhysicsIn 的爬墙分支）
         climbSpeed = 1.2,      -- 爬墙速度（格/秒）：比走路慢，看得出在"爬"
         loot = {
@@ -78,16 +100,17 @@ MCFMonsterConfig = {
             { item = "spider_eye", min = 0, max = 1 },
         },
     },
-    -- 猪灵：拿金剑砍人，走得比僵尸快、伤害也高（下界怪的口径）。
+    -- 猪灵：拿金剑砍人，走得比僵尸快（下界怪的口径）。
+    -- 伤害 5→3、间隔 22→28 帧：5 点伤害 4 下就砍死人，是"瞬秒"的主犯之一。
     piglin = {
         name = "Piglin",
         height = 1.9,
-        hp = 20,
+        hp = 16,
         speed = 0.6,
-        damage = 5,
+        damage = 3,
         aggroRange = 16,
         attackRange = 1.2,
-        attackCooldown = 22,
+        attackCooldown = 28,
         -- 手持金剑：effects/tool_mcf_sword.lua（转正的竖直剑，剑柄在下）。
         -- 剑柄要落在手心 → holdLen = 贴图整个高度（1.05 = 特效文件里的 length）
         hold = "mcf_sword",
@@ -111,6 +134,14 @@ MCFMonsterArmored = { zombie = true, skeleton = true }
 -- 护甲材质：与 effects/armor_<材质>_{body,leg,leggings,boots,helmetL,helmetR}.lua 对应。
 -- 顺序固定，抽签用 seq 取模，各端一致。本模组没做皮革套遮罩，所以不列。
 MCFMonsterArmorMats = { "chainmail", "iron", "gold", "copper", "diamond", "netherite" }
+-- 露天灼烧（用户需求）：亡灵头顶上方 height 格内没有方块 = 直接暴晒，会被点上火。
+-- 着火期间每秒掉 damagePerSecond 点血；躲到有遮蔽的地方后余焰还会烧 seconds 秒。
+MCFSkyBurn = {
+    ids = { zombie = true, skeleton = true },
+    height = 10,             -- 头顶往上数几格（格）
+    seconds = 3.0,           -- 走进遮蔽后余焰持续多久（秒）
+    damagePerSecond = 1,     -- 每秒伤害（整数，走怪物受击通道，不吃护甲减伤以外的加成）
+}
 
 -- >>> GENERATED PARTS (tools/build_monster_parts.py) >>>
 -- 由 AI_WORK/_MCF/tools/build_monster_parts.py 生成：每个部件的贴图像素高 / MC 像素高。
@@ -129,7 +160,7 @@ MCFMonsterParts = {
         leg = { pxW = 38, pxH = 228, mcW = 2.000, mcH = 12.000 },
     },
     creeper = {
-        body = { pxW = 76, pxH = 228, mcW = 4.000, mcH = 12.000 },
+        body = { pxW = 133, pxH = 228, mcW = 7.000, mcH = 12.000 },
         head = { pxW = 152, pxH = 152, mcW = 8.000, mcH = 8.000 },
         legB = { pxW = 76, pxH = 114, mcW = 4.000, mcH = 6.000 },
         legF = { pxW = 76, pxH = 114, mcW = 4.000, mcH = 6.000 },

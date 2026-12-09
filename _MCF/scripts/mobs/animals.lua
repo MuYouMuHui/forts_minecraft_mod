@@ -36,7 +36,7 @@ A.SCAN_TTL = 400
 -- 就会在躯干下缘露一道三角缝。恒等式：h = bottom + tuck（脚底才在 0）。
 local SPECS = {
     cow = {
-        name = "Cow", height = 21.5, speed = 0.5, roam = 10,
+        name = "Cow", height = 21.5, speed = 0.5, roam = 10, hp = 8,
         body = { cx = -1, bottom = 8.5, w = 18, h = 10 },
         head = { cx = 11, bottom = 12.5, w = 6, h = 9 },
         -- quad = 四条腿（前后各一对，远侧一对更靠后、更暗）
@@ -45,7 +45,7 @@ local SPECS = {
         loot = { { item = "beef", min = 1, max = 3 } },
     },
     pig = {
-        name = "Pig", height = 13, speed = 0.6, roam = 8,
+        name = "Pig", height = 13, speed = 0.6, roam = 8, hp = 6,
         body = { cx = 0, bottom = 3, w = 16, h = 8 },
         head = { cx = 10.5, bottom = 5, w = 9, h = 8 },
         leg = { cx = 5, backCx = -7, w = 4, h = 5, tuck = 2, quad = true },
@@ -53,7 +53,7 @@ local SPECS = {
         loot = { { item = "porkchop", min = 1, max = 3 } },
     },
     sheep = {
-        name = "Sheep", height = 18.75, speed = 0.6, roam = 8,
+        name = "Sheep", height = 18.75, speed = 0.6, roam = 8, hp = 7,
         body = { cx = 0, bottom = 7, w = 19.5, h = 9.5 },
         head = { cx = 10, bottom = 12.75, w = 8, h = 6 },
         -- 腿只画羊毛盖不住的那一段（上半截在羊毛躯干里面）
@@ -65,7 +65,7 @@ local SPECS = {
         },
     },
     chicken = {
-        name = "Chicken", height = 16, speed = 0.9, roam = 6,
+        name = "Chicken", height = 16, speed = 0.9, roam = 6, hp = 4,
         body = { cx = 0, bottom = 5, w = 8, h = 6 },
         head = { cx = 5.5, bottom = 9, w = 5, h = 7 },
         leg = { cx = 0.5, backCx = -0.5, w = 1, h = 5, quad = false },
@@ -293,7 +293,10 @@ local function RegisterMob(key, s)
     return MCFMob.Register("animal_" .. key, {
         name = s.name,
         skin = "animal_" .. key,
-        hp = 10,
+-- 血量按种类给（2026-12-08 用户反馈"动物血太厚"）：原来统一 10 点，
+-- 玩家空手一下 1 点要打十下。现在牛 8 / 羊 7 / 猪 6 / 鸡 4，
+-- 空手大约 4~8 下、铁剑 1~2 下，与原版"随手打两只带肉走"的手感一致。
+        hp = s.hp or 8,
         team = nil,
         hostile = false,
         behavior = "animal",

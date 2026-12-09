@@ -30,6 +30,9 @@ local DEFAULTS = {
     hideMasked = false,
 -- 只看得到自己操控的那个人（测试用，默认关）
     ownOnly = false,
+-- 怪物 / 动物的头顶血条（与玩家同一套样式）：默认开，范围按格算
+    mobBars = true,
+    mobBarRange = 24,
     beatEnabled = true,
 -- 颜色：0..255，第四个是透明度
     trackColour = { 0, 0, 0, 180 },
@@ -175,6 +178,9 @@ end
 -- 饥饿游戏里每个参战者各自一个阵营，所以必然是红色的敌军。
 local function ColourEntry(target, localTeam, selfPid)
     local colours = Bar.settings.colours or {}
+-- 怪物 / 动物：直接由收集阶段给定配色键（enemyTeam = 敌对红，allyTeam = 中立绿）
+    local key = type(target) == "table" and target.colourKey or nil
+    if type(key) == "string" and colours[key] ~= nil then return colours[key] end
     local teamId = tonumber(target and target.teamId) or 0
     local lt = tonumber(localTeam) or 0
     local targetPid = tonumber(target and target.playerId)
@@ -227,7 +233,9 @@ local function DrawBar(target, id, hp, hpMax, visible, localTeam, lift, selfPid)
     if maximum > 0 then fraction = current / maximum end
     if fraction < 0 then fraction = 0 elseif fraction > 1 then fraction = 1 end
     if s.hideFull == true and fraction >= 1 then visible = false end
-    local x, y, z = BarPoint(target, width, s.offsetY + (tonumber(lift) or 0), s.z)
+-- 怪物 / 动物可以带自己的抬升高度（target.liftY），否则用玩家那套 offsetY
+    local liftBase = tonumber(target and target.liftY) or s.offsetY
+    local x, y, z = BarPoint(target, width, liftBase + (tonumber(lift) or 0), s.z)
     local cache = Bar.cache[id]
     localTeam = tonumber(localTeam) or 0
     if cache == nil then
@@ -412,9 +420,61 @@ local function CollectTargets(selfPid, localTeam, ownOnly)
     end
     return out
 end
+--  ③ 怪物 / 动物：与玩家同一套血条（用户需求 2026-12-08）
+--  数据来自 MCFMob.ListAlive()（共享记录：id / def / hp / x / y），
+--  hp 上限取 def.hp（MCFMob.Health 统一算，护甲减伤不影响上限）。
+local function CollectMobs(out, cx, cy, range)
+    if type(MCFMob) ~= "table" or type(MCFMob.ListAlive) ~= "function" then return end
+    local ok, list = MCF_Invoke(MCFMob.ListAlive)
+    if not ok or type(list) ~= "table" then return end
+    local r2 = nil
+    if cx ~= nil and cy ~= nil and tonumber(range) ~= nil then
+        local r = tonumber(range) * 128
+        r2 = r * r
+    end
+    for i = 1, #list do
+        local rec = list[i]
+        if type(rec) == "table" and rec.id ~= nil then
+-- 远处的怪不建控件（每只 2 个 sprite 控件，全图怪都建会拖帧）
+            local keep = true
+            if r2 ~= nil then
+                local dx = (tonumber(rec.x) or 0) - cx
+                local dy = (tonumber(rec.y) or 0) - cy
+                keep = (dx * dx + dy * dy) <= r2
+            end
+            if keep then
+                out[#out + 1] = { key = "mob_" .. tostring(rec.id), mob = rec }
+            end
+        end
+    end
+end
 -- ghost 快照 → 统一字段（x/y/teamId/playerId）
 local function NormalizeTarget(t)
     if type(t) ~= "table" then return nil end
+-- 怪物 / 动物：hp / hpMax / 是否敌对 全由 MCFMob.Health 给，位置取共享记录
+    if t.mob ~= nil then
+        local rec = t.mob
+        local hp, hpMax, hostile = 0, 0, true
+        local liftY = 268
+        if type(MCFMob.Health) == "function" then
+            local ok, h, m, host = MCF_Invoke(MCFMob.Health, rec)
+            if ok then
+                hp = tonumber(h) or 0
+                hpMax = tonumber(m) or 0
+                if host ~= nil then hostile = host == true end
+            end
+        end
+        if type(MCFMob.BarLift) == "function" then
+            local okL, v = MCF_Invoke(MCFMob.BarLift, rec)
+            if okL and tonumber(v) ~= nil then liftY = tonumber(v) end
+        end
+        return {
+            key = t.key, mob = rec,
+            x = tonumber(rec.x) or 0, y = tonumber(rec.y) or 0,
+            teamId = 0, hp = hp, hpMax = hpMax, liftY = liftY,
+            colourKey = hostile and "enemyTeam" or "allyTeam",
+        }
+    end
     if t.remote ~= nil then
         local r = t.remote
         local pid = tonumber(r.playerId)
@@ -485,7 +545,10 @@ function Bar.OnFrame(timeDelta)
             return
         end
         local hp, hpMax = 0, 0
-        if t.actor ~= nil then
+        if t.mob ~= nil then
+-- 怪物 / 动物：hp 在 NormalizeTarget 里已经查好
+            hp, hpMax = tonumber(t.hp) or 0, tonumber(t.hpMax) or 0
+        elseif t.actor ~= nil then
             hp, hpMax = HealthOf(t.actor)
         elseif t.playerId ~= nil then
 -- Bar 上根本没有 Vitals 字段（血量表挂在 P = MCFPlayers 上），
@@ -509,6 +572,14 @@ function Bar.OnFrame(timeDelta)
         DrawBar(t, t.key, hp, hpMax, visible, localTeam, lift, selfPid)
     end
     local list = CollectTargets(selfPid, localTeam, s.ownOnly)
+-- 怪物 / 动物：和玩家同一套血条（same style —— 同宽度 / 同层深 / 同配色）
+    if s.mobBars ~= false then
+        local cx, cy = nil, nil
+        if controlled ~= nil then
+            cx, cy = tonumber(controlled.x), tonumber(controlled.y)
+        end
+        CollectMobs(list, cx, cy, s.mobBarRange)
+    end
     for i = 1, #list do
         local t = NormalizeTarget(list[i])
         if t ~= nil then Visit(t) end

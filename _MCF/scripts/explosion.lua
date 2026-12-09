@@ -1034,6 +1034,8 @@ function E.Explode(opts)
                                 hitSource = "explosion_fire"
                             elseif kind == "wind_charge" then
                                 hitSource = "explosion_wind"
+                            elseif kind == "creeper" then
+                                hitSource = "explosion_creeper"
                             end
                             if sender ~= nil then
                                 MCF_Invoke(sender, pid, dmg, hitSource, frame, kbText)
@@ -1050,6 +1052,68 @@ function E.Explode(opts)
             end
         else
             KBLog("  roster call failed okAll=" .. tostring(okAll))
+        end
+    end
+    -- 3.5) 生物伤害（怪物 / 动物）：苦力怕爆炸要能炸到"周围生物"，不只是玩家。
+    --   口径与玩家完全同一套：身体盒最近点 + 1−0.7×dist/radius 衰减；
+    --   差别只有三处 ——
+    --   ① 盒尺寸按怪的 def.height（读不到就按 1.5 格），半宽统一 0.25；
+    --   ② 结算走 MCFMob.RequestHit 的共同事件（各端扣同一次血、照样走掉落轮）；
+    --   ③ 只结算"爆心所在维度"的生物（别的维度的怪不该被这一炸波及）。
+    --   ★ 排除引爆者自己（opts.srcMob）：苦力怕站在爆心，不排除的话会被自己
+    --     炸死一次，多走一遍死亡流程。
+    local MB = MCFMob   -- 运行期懒取：mobs.lua 可能比本文件晚装载
+    if isAuthority and maxDamage > 0 and type(MB) == "table"
+        and type(MB.ListAlive) == "function" and type(MB.RequestHit) == "function" then
+        local okM, mobs = MCF_Invoke(MB.ListAlive)
+        if okM and type(mobs) == "table" then
+            local mobDim = math.floor(tonumber(opts.dim) or tonumber(Blocks.viewDim) or 0)
+            local srcMob = opts.srcMob
+            local upM = UpSign()
+            local hits = 0
+            for i = 1, #mobs do
+                local m = mobs[i]
+                if type(m) == "table" and m.alive == true and m.id ~= nil
+                    and m.id ~= srcMob
+                    and math.floor(tonumber(m.dim) or 0) == mobDim then
+                    local mx, my = tonumber(m.x), tonumber(m.y)
+                    if mx ~= nil and my ~= nil then
+                        local mdef = nil
+                        if type(MB.Def) == "function" then
+                            local okDef, d = MCF_Invoke(MB.Def, m.def)
+                            if okDef then mdef = d end
+                        end
+                        local mh = tonumber(mdef and mdef.height) or 1.5
+                        if mh < 0.4 then mh = 0.4 end
+                        local mdx = (mx - x) / cell
+                        local mdyUp = ((my - y) * upM) / cell
+                        local mHead = mdyUp + mh
+                        local mdyBox
+                        if mdyUp > 0 then
+                            mdyBox = mdyUp
+                        elseif mHead < 0 then
+                            mdyBox = -mHead
+                        else
+                            mdyBox = 0
+                        end
+                        local mdxBox = math.max(0, math.abs(mdx) - 0.25)
+                        local mdist = math.sqrt(mdxBox * mdxBox + mdyBox * mdyBox)
+                        if mdist <= radius then
+                            local dmg = math.floor(maxDamage * (1 - 0.7 * (mdist / radius)) + 0.5)
+                            if dmg < 1 then dmg = 1 end
+                            local dirSign = (mdx >= 0) and 1 or -1
+                            MCF_Invoke(MB.RequestHit, m.id, dmg, dirSign)
+                            hits = hits + 1
+                            KBLog(string.format(
+                                "  mob %s dx=%.2f dyUp=%.2f dist=%.2f HIT dmg=%d dir=%d",
+                                tostring(m.id), mdx, mdyUp, mdist, dmg, dirSign))
+                        end
+                    end
+                end
+            end
+            KBLog(string.format("  mob damage r=%.2f hits=%d dim=%d", radius, hits, mobDim))
+        else
+            KBLog("  mob list call failed okM=" .. tostring(okM))
         end
     end
     -- 4) 冲击波推动附近射弹（需求：爆炸对箭矢 / 火焰弹 / 其他点燃 TNT 造成冲击）：
