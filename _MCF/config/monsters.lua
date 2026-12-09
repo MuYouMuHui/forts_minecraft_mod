@@ -76,10 +76,18 @@ MCFMonsterConfig = {
         height = 1.625,        -- 躯干 0.75 + 头 0.5 + 短腿 0.375
         hp = 14,
         speed = 0.7,
-        aggroRange = 12,       -- 索敌半径（格）：只对走近的玩家有反应，不再隔着半个场地就贴上来
+        aggroRange = 6,        -- 索敌半径（格）：用户口径"还是太大，减半"，只对凑得很近的玩家有反应
         fuseRange = 2.2,       -- 进入这个距离（格，只算水平差）就点火
         fuseReachUp = 2.2,     -- 高度带（格）：竖直差在此之内才算"够得着"，可以点火
         fuseFrames = 30,       -- 引信时长（物理帧）= 1.2 秒
+-- 引爆途中玩家跑远就熄灭引信（用户需求）：水平距离超过 defuseRange 格、或玩家死亡 / 换维度
+-- （env.nearest() 返回空）就终止引爆，恢复追击；玩家再贴上来会重新点火。
+-- 取 6 = 索敌半径：超出索敌就说明"跑掉了"，不会出现刚熄灭又立刻点着的抖动。
+        defuseRange = 6,
+-- 引爆时的闪白节奏（用户需求："跟 TNT 一样，一会变白一个恢复，间隔 0.5 秒"）：
+-- 每隔 fuseFlashSeconds 秒白一下（0.08 秒就恢复），不是常亮。
+        fuseFlashSeconds = 0.5,
+        fuseFlashSecondsHold = 0.08,
         centerLift = 0.5,      -- 爆心抬高（格）：从脚底挪到身体中段，贴身才炸得准
         loot = { { item = "gunpowder", min = 0, max = 2 } },
     },
@@ -134,6 +142,17 @@ MCFMonsterArmored = { zombie = true, skeleton = true }
 -- 护甲材质：与 effects/armor_<材质>_{body,leg,leggings,boots,helmetL,helmetR}.lua 对应。
 -- 顺序固定，抽签用 seq 取模，各端一致。本模组没做皮革套遮罩，所以不列。
 MCFMonsterArmorMats = { "chainmail", "iron", "gold", "copper", "diamond", "netherite" }
+-- 护甲材质权重（用户需求：不能纯均匀抽，否则六分之一都是下界合金）。
+-- 每项 { 材质, 权重 }，按权重大小累加抽签；总和不必是 100，代码会自己算总和。
+-- 大致的实际概率：铜 26% / 锁链 24% / 铁 20% / 金 18% / 钻石 9% / 下界合金 3%
+MCFMonsterArmorWeights = {
+    { "copper", 26 },
+    { "chainmail", 24 },
+    { "iron", 20 },
+    { "gold", 18 },
+    { "diamond", 9 },
+    { "netherite", 3 },
+}
 -- 露天灼烧（用户需求）：亡灵头顶上方 height 格内没有方块 = 直接暴晒，会被点上火。
 -- 着火期间每秒掉 damagePerSecond 点血；躲到有遮蔽的地方后余焰还会烧 seconds 秒。
 MCFSkyBurn = {
@@ -141,6 +160,22 @@ MCFSkyBurn = {
     height = 10,             -- 头顶往上数几格（格）
     seconds = 3.0,           -- 走进遮蔽后余焰持续多久（秒）
     damagePerSecond = 1,     -- 每秒伤害（整数，走怪物受击通道，不吃护甲减伤以外的加成）
+}
+-- 生物掉落物 / 经验球的生成高度（用户需求）：从脚底沿"上"方向抬 lift 格。
+-- ★ 以前写的是 ry + 0.35*格，而本作 up = -1，等于把物品生成到地面方块里
+--   （表现：卡在方块内、慢慢往上/下蹭）。现在按 up 符号抬，并再和地表对齐一次
+--   （站在斜坡 / 台阶边死掉时，取地表之上更高的一侧）。
+MCFMobLootDrop = { lift = 0.65 }
+-- 生物着火叠加层（用户需求）：完全照玩家身上那一套画 —— 世界坐标控件 + 8 帧像素火焰
+-- （见 scripts/player/buffbar.lua 的 DrawFire），这样和玩家身上的火一模一样。
+-- width / height 单位 = 格（一格 = 生物自己的 unit）；lift 是"沿上方向再抬几格"。
+MCFMobFire = {
+    width = 0.90,            -- 和玩家 fireWidth 一致
+    height = 2.20,           -- 和玩家 fireHeight 一致（从脚底往上盖住整只）
+    lift = 0.0,              -- 和玩家 fireLift 一致
+    swapFrames = 8,          -- 每 8 个显示帧换一帧火焰（玩家 fireSwapFrames）
+    z = -190,                -- 和玩家 fireZ 同一层（方块 -210 更远，选框 -195）
+    additive = false,        -- 和玩家一样不加叠加混合（像素火不发光晕）
 }
 
 -- >>> GENERATED PARTS (tools/build_monster_parts.py) >>>

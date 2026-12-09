@@ -787,20 +787,61 @@ end
 
 -- 确定性抽护甲：种子来自落点与帧号（各端算出来一样），不用 math.random。
 -- 返回 nil = 这只不穿；否则返回 { head/chest/legs/feet = 材质名 }。
+-- ★ 材质按权重抽（MCFMonsterArmorWeights），不是均匀取模 —— 均匀取模时六分之一都是
+--   下界合金，一场下来满地下界合金僵尸。各部位也各用一路哈希，避免"穿胸甲就必戴头盔"。
+--   哈希：Lehmer 迭代（乘 48271 模 2^31-1）里每一轮再乘一次盐。
+--   为什么不直接把盐当加数？那样 h = A·seed + B(盐) 是仿射的，两路哈希只差一个
+--   固定偏移 —— 一边用"是否穿甲"卡掉 70% 的种子，另一边抽材质就跟着偏成一片铜
+--   （实测铜 48%、下界合金 0%）。乘盐让两路真正分开。
+--   所有中间量都 < 2^31·98 ≈ 2.1e11 < 2^53，双精度下完全精确，各端算出同一个值。
+local ARMOR_MOD = 2147483647
+local function RollHash(seed, salt)
+    local h = (math.floor(math.abs(Num(seed, 0))) % 1000003) + 7
+    local s = ((math.floor(tonumber(salt) or 1)) % 97) + 2
+    for _ = 1, 5 do
+        h = (h * 48271) % ARMOR_MOD
+        h = (h * s) % ARMOR_MOD
+    end
+    return math.floor(h / 4096) % 1000
+end
+local function PickArmorMat(roll)
+    local weights = MCFMonsterArmorWeights
+    if type(weights) == "table" and #weights > 0 then
+        local total = 0
+        for i = 1, #weights do
+            local w = math.max(0, math.floor(Num(type(weights[i]) == "table" and weights[i][2], 0)))
+            total = total + w
+        end
+        if total > 0 then
+            local hit = roll % total
+            local acc = 0
+            for i = 1, #weights do
+                local row = weights[i]
+                local name = type(row) == "table" and row[1] or nil
+                local w = math.max(0, math.floor(Num(type(row) == "table" and row[2], 0)))
+                if type(name) == "string" and w > 0 then
+                    acc = acc + w
+                    if hit < acc then return name end
+                end
+            end
+        end
+    end
+    local mats = MCFMonsterArmorMats
+    if type(mats) ~= "table" or #mats < 1 then return nil end
+    return mats[1 + (roll % #mats)]
+end
 function MON.RollArmor(key, seed)
     if type(MCFMonsterArmored) ~= "table" or MCFMonsterArmored[key] ~= true then return nil end
     local c = Cfg(key)
     local chance = Num(c and c.armorChance, 0)
     if chance <= 0 then return nil end
-    local s = math.floor(math.abs(Num(seed, 0)))
-    if (s * 37 + 11) % 100 >= chance then return nil end
-    local mats = MCFMonsterArmorMats
-    if type(mats) ~= "table" or #mats < 1 then return nil end
-    local mat = mats[1 + (s % #mats)]
+    if RollHash(seed, 1) % 100 >= chance then return nil end
+    local mat = PickArmorMat(RollHash(seed, 2))
+    if mat == nil then return nil end
     local set = { chest = mat }              -- 至少一件胸甲，否则看不出来穿了
-    if s % 2 == 0 then set.head = mat end
-    if s % 3 == 0 then set.legs = mat end
-    if s % 5 == 0 then set.feet = mat end
+    if RollHash(seed, 3) % 100 < 55 then set.head = mat end
+    if RollHash(seed, 4) % 100 < 45 then set.legs = mat end
+    if RollHash(seed, 5) % 100 < 30 then set.feet = mat end
     return set
 end
 
@@ -1313,6 +1354,15 @@ end
 --    竖直方向改用单独的高度带（fuseReachUp）：同一层就点火；玩家在高处够不着时，
 --    先走到正下方，被墙卡住 CREEPER_BLOCK_FRAMES 帧就连墙一起炸。
 local CREEPER_BLOCK_FRAMES = 30   -- 贴住墙还够不着玩家时，多久放弃等待直接点火（物理帧）
+--  引爆中途熄灭引信（用户需求"距离玩家过远就终止引爆"）：
+--  玩家跑了（超出索敌 / 死亡 / 换维度，env.nearest() 给空）或水平距离 > defuseRange 就取消。
+--  ★ 只在 fuseStart 还在时调用一次，取消后回到普通追击，玩家再贴上来会重新点火。
+local function CreeperDefuse(rec, f, reason)
+    rec.fuseStart = nil
+    rec.fuseAt = nil
+    rec.defusedFrame = f
+    LogLine("creeper defuse id=" .. tostring(rec.id) .. " reason=" .. tostring(reason))
+end
 function MON.CreeperBehavior(rec, def, env)
     --  已经炸掉的（alive=false）不再点火：正常路径由 UpdateOne 的存活过滤挡住，
     --  这里再兜一层，免得任何越界调用把引信重新点着
@@ -1320,8 +1370,22 @@ function MON.CreeperBehavior(rec, def, env)
     local c = Cfg("creeper") or {}
     local unit = tonumber(env.unit) or CellSize()
     local f = tonumber(env.frame) or 0
-    -- 引信已点：站住、膨胀、到点就炸。玩家跑开也不取消（原版同样不取消）。
+    -- 引信已点：站住、膨胀、到点就炸。
+    -- ★ 玩家跑远 / 死了 / 换维度就熄灭引信（用户需求）：原版同样会在玩家逃开时取消。
+    --   判"远"用水平差，竖直差在这里只代表台阶高低，不参与（同点火口径）。
     if rec.fuseStart ~= nil then
+        local pid2, px2 = env.nearest()
+        local defuse = Num(c.defuseRange, 6) * unit
+        if pid2 == nil or px2 == nil then
+            CreeperDefuse(rec, f, "no target")
+            rec.anim = def.anims.idle
+            return
+        end
+        if math.abs(px2 - rec.x) > defuse then
+            CreeperDefuse(rec, f, string.format("too far %.1f", math.abs(px2 - rec.x) / unit))
+            rec.anim = def.anims.idle
+            return
+        end
         rec.wantX = rec.x
         rec.anim = def.anims.attack
         if rec.fuseAt ~= nil and f >= rec.fuseAt then
@@ -1353,7 +1417,7 @@ function MON.CreeperBehavior(rec, def, env)
         return
     end
     -- 没进引信距离就追
-    local aggro = Num(c.aggroRange, 12) * unit
+    local aggro = Num(c.aggroRange, 6) * unit
     if dist > aggro then
         rec.anim = def.anims.idle
         return

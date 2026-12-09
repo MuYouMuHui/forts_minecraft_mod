@@ -1006,10 +1006,27 @@ local function LootHash(seq, i)
     local h = (s * 1103515245 + (i or 1) * 12345) % 2147483648
     return math.floor(h / 65536) % 100000
 end
+--  掉落物的生成点：从脚底沿"上"方向抬 lift 格，再和脚下地表对齐取更高的一侧。
+--  ★ 以前是 ry + 0.35*格，可本作 up = -1（世界 +y 朝下），那一抬其实扎进地面方块里，
+--    物品被方块压住，物理每帧只从缝里挪一点 —— 看起来就是"卡在方块里慢慢降"。
+local function DropSpawnY(rx, ry, u, up)
+    local cfg = (type(MCFMobLootDrop) == "table") and MCFMobLootDrop or nil
+    local lift = tonumber(cfg and cfg.lift) or 0.65
+    local y = ry + up * lift * u
+    if type(mcf_api_SurfaceAtWorld) == "function" then
+        local ok, surface = MCF_Invoke(mcf_api_SurfaceAtWorld, rx, ry, 3)
+--  地表顶面再往上留出物品半个厚度（掉落物 32 像素高，即 0.125 格）
+        if ok and tonumber(surface) ~= nil then
+            local above = tonumber(surface) + up * 0.15 * u
+            if (above - y) * up > 0 then y = above end
+        end
+    end
+    return y
+end
 --  击杀经验球：点数按 config/experience.lua 的 KillXP 区间 + LootHash 确定性取，
 --  各端对同一只得出同一个值；key 用实体 id 去重，同一只不会掉第二颗。
 --  经验球本身是共同 data（Grid.ExperienceOrbs），所以这里不需要发包。
-local function SpawnKillXP(rec, rx, ry, u)
+local function SpawnKillXP(rec, rx, ry, u, up)
     if type(Grid) ~= "table" or type(Grid.ExpConfig) ~= "table" then return false end
     local orbs = Grid.ExperienceOrbs
     if type(orbs) ~= "table" or type(orbs.Spawn) ~= "function" then return false end
@@ -1024,12 +1041,13 @@ local function SpawnKillXP(rec, rx, ry, u)
     if hi > lo then amount = lo + (LootHash(tonumber(rec.seq) or 0, 97) % (hi - lo + 1)) end
     if amount <= 0 then return false end
     local key = "killxp:" .. tostring(rec.id)
-    return MCF_Invoke(orbs.Spawn, amount, rx, ry + 0.35 * u, M.DimOf(rec), key) == true
+    return MCF_Invoke(orbs.Spawn, amount, rx, DropSpawnY(rx, ry, u, up), M.DimOf(rec), key) == true
 end
 function M.LootStep(frame, unit)
     local box = Shared(false)
     if box == nil then return end
     local u = tonumber(unit) or CellSize()
+    local up = UpSign()
     local items = (type(MCFItems) == "table") and MCFItems.Spawn or nil
     local ids = M.Sorted()
     local spawned = 0
@@ -1043,6 +1061,7 @@ function M.LootStep(frame, unit)
             local loot = (def ~= nil) and def.loot or nil
             local rx, ry = tonumber(rec.x), tonumber(rec.y)
             if rx ~= nil and ry ~= nil then
+                local dropY = DropSpawnY(rx, ry, u, up)
                 if type(items) == "function" and type(loot) == "table" then
                     local seq = tonumber(rec.seq) or 0
                     for k = 1, #loot do
@@ -1057,14 +1076,14 @@ function M.LootStep(frame, unit)
                                 local ox = LOOT_KEY_OFFSET[1 + ((k - 1) % #LOOT_KEY_OFFSET)] * u
                                 local key = "loot:" .. tostring(rec.id) .. ":" .. tostring(k)
                                 local ok = MCF_Invoke(items, item, count,
-                                    rx + ox, ry + 0.35 * u, key, 0, 0, 6, 0.85, M.DimOf(rec))
+                                    rx + ox, dropY, key, 0, 0, 6, 0.85, M.DimOf(rec))
                                 if ok then spawned = spawned + 1 end
                             end
                         end
                     end
                 end
 --  经验球与掉落物分开判：没有物品模块 / 没有掉落表时照样给经验
-                if SpawnKillXP(rec, rx, ry, u) then spawned = spawned + 1 end
+                if SpawnKillXP(rec, rx, ry, u, up) then spawned = spawned + 1 end
             end
         end
     end
@@ -1131,6 +1150,137 @@ local function SpawnHurtHearts(view, rec, amount)
 end
 
 M.SpawnHurtHeartsForTest = SpawnHurtHearts
+
+--  着火叠加层：和玩家身上那团火**完全同一套画法**（用户需求"复用玩家的"）
+--  ★ 以前这里走的是 effects/ 特效实体（SpawnEffectEx + effects/mobfx_fire.lua），
+--    引擎按特效自己的尺寸 / 混合规则渲染，看着就是比玩家身上那块暗一档、边缘也不对。
+--    玩家的火其实是 scripts/player/buffbar.lua 的 DrawFire：世界坐标控件 +
+--    db/actors_sprites.lua 的 MCF_FX_FIRE_0..7 八帧像素火焰，每 8 个显示帧换一帧。
+--    这里照抄同一套：同一批贴图、同样 0.90 x 2.20 格、同一个 z(-190)、同样的换帧节奏，
+--    只是每只怪各占一块控件（名字按记录 id 走），熄灭 / 消失时删掉那块控件。
+local FIRE_SPRITES = {
+    "MCF_FX_FIRE_0", "MCF_FX_FIRE_1", "MCF_FX_FIRE_2", "MCF_FX_FIRE_3",
+    "MCF_FX_FIRE_4", "MCF_FX_FIRE_5", "MCF_FX_FIRE_6", "MCF_FX_FIRE_7",
+}
+local FIRE_ANCHOR_TL = ANCHOR_TOP_LEFT or 0
+--  控件坐标系是全局状态（0 = 屏幕 / 1 = 世界），进出都要还原
+local function WorldFrame(fn)
+    if type(fn) ~= "function" or type(SetControlFrame) ~= "function" then return nil end
+    local previous = nil
+    if type(GetControlFrame) == "function" then
+        local ok, value = MCF_Invoke(GetControlFrame)
+        if ok and value ~= nil then previous = value end
+    end
+    MCF_Invoke(SetControlFrame, (FRAME_WORLD ~= nil) and FRAME_WORLD or 1)
+    local results = { MCF_Invoke(fn) }
+    if previous ~= nil then MCF_Invoke(SetControlFrame, previous) end
+    if not results[1] then return nil end
+--  引擎这一侧是 Lua 5.x：Lua 5.2+ 没有全局 unpack，只有 table.unpack
+    local unpackFn = (type(table) == "table" and type(table.unpack) == "function")
+        and table.unpack or unpack
+    if unpackFn == nil then return results[2] end
+    return unpackFn(results, 2)
+end
+--  尺寸 / 抬升 / 换帧间隔 / 层级：全部和玩家 buffbar 的 fire* 同口径（config/monsters.lua）
+local function FireCfg()
+    local c = (type(MCFMobFire) == "table") and MCFMobFire or {}
+    local function n(v, d, lo, hi)
+        local x = tonumber(v)
+        if x == nil or x ~= x then x = d end
+        if lo ~= nil and x < lo then x = lo end
+        if hi ~= nil and x > hi then x = hi end
+        return x
+    end
+    return n(c.width, 0.90, 0.1, 8), n(c.height, 2.20, 0.1, 16),
+        n(c.lift, 0, -8, 8), math.floor(n(c.swapFrames, 8, 1, 120)),
+        n(c.z, -190, -100000, 100000), (c.additive == true)
+end
+--  当前该用第几帧火：和玩家一样"每 swapFrames 个显示帧换一张"（M.fireFxFrame 在 Draw 里 +1）
+local function FireSprite()
+    local _, _, _, swap = FireCfg()
+    local count = #FIRE_SPRITES
+    local i = math.floor((tonumber(M.fireFxFrame) or 0) / swap) % count
+    return FIRE_SPRITES[i + 1]
+end
+local function FireControlName(view)
+    local key = tostring((type(view) == "table" and view.uid) or "view")
+    key = key:gsub("[^%w]", "_")
+    return "MCFM_BURN_" .. key
+end
+local function CtlExists(parent, name)
+    if type(ControlExists) ~= "function" then return false end
+    local ok, exists = MCF_Invoke(ControlExists, parent, name)
+    return ok and exists == true
+end
+local function KillMobFire(view)
+    if type(view) ~= "table" then return false end
+    local name = view.fireName
+    view.fireName, view.fireOn, view.fireSprite = nil, false, nil
+    view.fireW, view.fireH, view.fireX, view.fireY, view.fireZ = nil, nil, nil, nil, nil
+    if name == nil then return false end
+    if type(DeleteControl) ~= "function" then return false end
+    WorldFrame(function() MCF_Invoke(DeleteControl, "", name) end)
+    return true
+end
+--  on = 这一显示帧是否在烧；返回是否仍挂着火
+local function BurnOverlay(view, on, unit, up, frameDt)
+    if on ~= true then
+        if type(view) == "table" and view.fireName ~= nil then KillMobFire(view) end
+        return false
+    end
+    local actor = (type(view) == "table") and view.actor or nil
+    if type(actor) ~= "table" then return false end
+    if type(AddSpriteControl) ~= "function" then return false end
+    local x, y = tonumber(actor.x), tonumber(actor.y)
+    if x == nil or y == nil then return false end
+    if up ~= 1 and up ~= -1 then up = -1 end
+    local u = tonumber(unit)
+    if u == nil or u <= 0 then u = CellSize() end
+    local fw, fh, lift, _, fz, additive = FireCfg()
+    local w, h = u * fw, u * fh
+    local px = x - w * 0.5
+    local base = y + up * lift * u
+--  和玩家一致（位置一律按"左上角"算）：
+--    up = -1：火从脚底往上长 -> 左上角 y = 脚底 - 高度
+--    up = +1：生物倒挂，火从脚底往世界 +y 长 -> 左上角 y = 脚底
+    local py = (up == 1) and base or (base - h)
+    local sprite = FireSprite()
+    if view.fireName == nil then view.fireName = FireControlName(view) end
+    local name = view.fireName
+--  尺寸 / 位置 / 贴图变化才写引擎：每帧都 Delete+Add 会闪
+    local rebuild = (view.fireOn ~= true) or view.fireW ~= w or view.fireH ~= h
+    WorldFrame(function()
+        if rebuild then
+--  同名残留先删（只在真的存在时删，免得平白多一次引擎调用）
+            if type(DeleteControl) == "function" and CtlExists("", name) then
+                MCF_Invoke(DeleteControl, "", name)
+            end
+            MCF_Invoke(AddSpriteControl, "", name, sprite, FIRE_ANCHOR_TL,
+                { x = w, y = h, z = 0 }, { x = px, y = py, z = fz }, true)
+            if additive and type(SetSpriteAdditive) == "function" then
+                MCF_Invoke(SetSpriteAdditive, "", name, true)
+            end
+            view.fireW, view.fireH, view.fireSprite = w, h, sprite
+            view.fireX, view.fireY, view.fireZ = px, py, fz
+        else
+            if view.fireX ~= px or view.fireY ~= py or view.fireZ ~= fz then
+                if type(SetControlRelativePos) == "function" then
+                    local pos = (type(Vec3) == "function") and Vec3(px, py, fz) or { x = px, y = py, z = fz }
+                    MCF_Invoke(SetControlRelativePos, "", name, pos)
+                end
+                view.fireX, view.fireY, view.fireZ = px, py, fz
+            end
+            if view.fireSprite ~= sprite and type(SetControlSpriteByParent) == "function" then
+                local ok, res = MCF_Invoke(SetControlSpriteByParent, "", name, sprite)
+                if ok and res ~= false then view.fireSprite = sprite end
+            end
+        end
+    end)
+    view.fireOn = true
+    return true
+end
+M.BurnOverlayForTest = BurnOverlay
+
 
 --  本机表现层：建 / 更 / 拆特效
 local function NewView(rec)
@@ -1261,6 +1411,30 @@ end
 --  注意 dt 必须自己按 GetRealTime 求：本函数挂在 OnDraw 上，而引擎并没有
 --  把 timeDelta 传进 OnDraw（文档里只有 OnUpdate）。这里若信形参，dt 恒为 0，
 --  Tick 永远推不动时钟 —— 表现就是"村民腿不摆、只有手臂在动"。
+--  苦力怕引信闪白（用户需求："跟 TNT 一样，一会变白一会恢复，间隔 0.5 秒"）：
+--  每隔 fuseFlashSeconds 秒白一下（白 fuseFlashSecondsHold 秒就恢复），不是常亮也不是 3 帧脉冲。
+--  复用受击那条通道（苦力怕的 hurtEffect 本来就是白闪贴图），渲染层一行都不用改。
+--  返回：本显示帧要闪白就返回"白多久（秒）"，不闪返回 nil。抽成函数便于离线用例直接用帧号验节奏。
+local function FuseFlashHold(rec, ff)
+    if type(rec) ~= "table" then return nil end
+    local fuseAt = tonumber(rec.fuseAt)
+    if fuseAt == nil or ff >= fuseAt then return nil end
+    local cc = nil
+    if type(MCFMonsterConfig) == "table" then cc = MCFMonsterConfig.creeper end
+    local flashSec, holdSec = 0.5, 0.08
+    if type(cc) == "table" then
+        local v = tonumber(cc.fuseFlashSeconds)
+        if v ~= nil and v > 0.05 then flashSec = v end
+        local h = tonumber(cc.fuseFlashSecondsHold)
+        if h ~= nil and h > 0 then holdSec = h end
+    end
+--  ff 是物理帧（25Hz）：0.5 秒 ≈ 13 帧，只在每段的第一帧闪一次
+    local every = math.max(1, math.floor(flashSec * 25 + 0.5))
+    local fuseStart = math.floor(tonumber(rec.fuseStart) or ff)
+    if (ff - fuseStart) % every ~= 0 then return nil end
+    return holdSec
+end
+M.FuseFlashForTest = FuseFlashHold
 function M.Draw(nowSec, dt)
     local box = Shared(false)
     if box == nil then
@@ -1288,6 +1462,8 @@ function M.Draw(nowSec, dt)
     if frameDt < 0 then frameDt = 0 end
     if frameDt > 0.1 then frameDt = 0.1 end
     if frameDt <= 0 then frameDt = tonumber(dt) or 0 end
+--  火焰动画时钟：整帧 +1，单位 = 显示帧（和玩家 buffbar 的 BB.frame 同口径）
+    M.fireFxFrame = (tonumber(M.fireFxFrame) or 0) + 1
     local live = {}
     local myDim = M.ViewDim()
     local ids = M.Sorted()
@@ -1308,6 +1484,7 @@ function M.Draw(nowSec, dt)
                 --  自爆（苦力怕）：整只炸没了，不播倒地，当帧就收掉
                 if rec.poof == true then
                     if view ~= nil then
+                        KillMobFire(view)
                         MCF_Invoke(view.actor.Destroy, view.actor)
                         M.views[ids[i]] = nil
                         live[ids[i]] = nil
@@ -1324,6 +1501,7 @@ function M.Draw(nowSec, dt)
                     MCF_Invoke(view.actor.ApplyPose, view.actor, now, frameDt)
                     if view.diedAt == nil then view.diedAt = now end
                     if now - (view.diedAt or now) > 2.5 then
+                        KillMobFire(view)
                         MCF_Invoke(view.actor.Destroy, view.actor)
                         M.views[ids[i]] = nil
                         live[ids[i]] = nil
@@ -1335,6 +1513,8 @@ function M.Draw(nowSec, dt)
                     M.views[ids[i]] = view
                 end
                 if view ~= nil then
+--  火焰控件按记录 id 命名（FireControlName），别让几只怪共用同一块
+                    view.uid = ids[i]
                     local actor = view.actor
                     local prevX = actor.x
                     actor.x, actor.y = rec.x, rec.y
@@ -1372,25 +1552,17 @@ function M.Draw(nowSec, dt)
 --  受伤"心"粒子：与玩家受伤同一套（fx_hurt），掉几点血冒几颗
                         SpawnHurtHearts(view, rec, rec.hurtAmount)
                     end
---  露天灼烧：火苗脉冲（复用受击泛红通道，3 帧亮 / 3 帧灭）
+--  露天灼烧：真·着火叠加层（和玩家身上那份火焰同贴图），跟着身体走
                     local ff = math.floor(tonumber(data.mcfFrame) or 0)
                     local burnSt = nil
                     if M.burn ~= nil then burnSt = M.burn[ids[i]] end
-                    if burnSt ~= nil and ff < (tonumber(burnSt.untilF) or 0)
-                        and (math.floor(ff / 6) % 2) == 0
-                        and type(actor.FlashHurt) == "function" then
-                        MCF_Invoke(actor.FlashHurt, actor, now, 0.14)
-                    end
---  苦力怕引信闪白：从点火到爆炸之间，3 帧亮 / 3 帧灭地脉冲。
---  复用受击那条通道（苦力怕的 hurtEffect 本来就是白闪贴图），
---  渲染层一行都不用改；0.12 秒 ≈ 3 帧，正好在下一轮点亮前灭掉。
-                    local fuseAt = tonumber(rec.fuseAt)
-                    if fuseAt ~= nil then
-                        local fuseStart = math.floor(tonumber(rec.fuseStart) or ff)
-                        if ff < fuseAt and (math.floor((ff - fuseStart) / 3) % 2) == 0
-                            and type(actor.FlashHurt) == "function" then
-                            MCF_Invoke(actor.FlashHurt, actor, now, 0.12)
-                        end
+                    local burnOn = (burnSt ~= nil and ff < (tonumber(burnSt.untilF) or 0))
+                    BurnOverlay(view, burnOn, tonumber(actor.unit) or CellSize(), UpSign(), frameDt)
+--  苦力怕引信闪白（用户需求："跟 TNT 一样，一会变白一会恢复，间隔 0.5 秒"）：
+--  节奏由 FuseFlashHold 算（抽出去是为了离线用例能直接拿帧号验）。
+                    local flashHold = FuseFlashHold(rec, ff)
+                    if flashHold ~= nil and type(actor.FlashHurt) == "function" then
+                        MCF_Invoke(actor.FlashHurt, actor, now, flashHold)
                     end
                     MCF_Invoke(actor.ApplyPose, actor, now, frameDt)
                 end
@@ -1400,6 +1572,7 @@ function M.Draw(nowSec, dt)
     --  共享记录没了的：直接销毁
     for id, view in pairs(M.views) do
         if live[id] ~= true then
+            KillMobFire(view)
             MCF_Invoke(view.actor.Destroy, view.actor)
             M.views[id] = nil
         end
@@ -1409,6 +1582,7 @@ end
 function M.ClearViews(keepShared)
     for id, view in pairs(M.views) do
         if type(view) == "table" and view.actor ~= nil then
+            KillMobFire(view)
             MCF_Invoke(view.actor.Destroy, view.actor)
         end
         M.views[id] = nil
