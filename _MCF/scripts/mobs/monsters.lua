@@ -28,7 +28,10 @@ MON.CAP = 8
 MON.INITIAL = 3
 MON.GAP_FRAMES = 400
 MON.MIN_GAP = 6
-MON.MIN_PLAYER_GAP = 10
+--  ★ 用户口径（2026-12-09）：玩家周围 6 格 **X 和 Y 双向** 都不许刷怪 ——
+--    以前只比 |dx|（10 格），玩家在矿洞里时脚下/头顶同一列的洞段照样能刷，
+--    现在改成矩形带：|dx| < 6 格 且 |dy| < 6 格 就排除。
+MON.MIN_PLAYER_GAP = 6
 MON.SCAN_TTL = 400
 MON.MANUAL_CAP = 24 -- 手动生成（Y 键）上限，自然生成只到 CAP
 MON.MANUAL_GAP = 4  -- 两次手动生成的最小间隔（共同帧）
@@ -95,6 +98,14 @@ end
 -- 一个部件（皮肤层）的完整描述：贴图 / 镜像 / 受击变体三件套一起给，
 -- 少给一件时 rig 会自己回落到原图（见 03_animation.lua 的 hurtNow 分支）。
 local function Part(key, part, z, extra)
+--  ★ 防御：part 为空时先记一行日志再回落到 body。
+--    以前这里直接报错，而它是在 MON.Update → Ensure / SpawnAt 里被调到的，
+--    一个 nil 部件就会把整帧刷怪链掐断（表现：一只怪都不刷，日志里只有一条
+--    "attempt to concatenate local 'part'"）。回落后至少其它部件还能显示。
+    if type(part) ~= "string" or part == "" then
+        LogLine("part name missing: key=" .. tostring(key) .. " z=" .. tostring(z))
+        part = "body"
+    end
     local p = {
         z = z,
         effect = EffectOf(key, part, false),
@@ -260,28 +271,28 @@ local function BuildSpider(key, c)
     -- ★ 每条腿再给不同的 along（沿躯干向上偏移）：八条腿如果都在髋部同一条线上，
     --   侧视会糊成一根横条；错开高度之后才看得出是四条腿一组的蜘蛛腿。
     --   最低的一条腿 along=0，贴图下缘正好落在 y=0（地面）上，不会沉进地里。
-    local legs = {
-        { name = "leg1L", tex = "legF", lat = 0.30, al = 0.24, z = -0.52 },
-        { name = "leg2L", tex = "legB", lat = 0.10, al = 0.17, z = -0.52 },
-        { name = "leg3L", tex = "legB", lat = -0.10, al = 0.10, z = -0.52 },
-        { name = "leg4L", tex = "legF", lat = -0.30, al = 0.04, z = -0.52 },
-        { name = "leg1R", tex = "legF", lat = 0.22, al = 0.20, z = -0.34 },
-        { name = "leg2R", tex = "legB", lat = 0.02, al = 0.13, z = -0.34 },
-        { name = "leg3R", tex = "legB", lat = -0.18, al = 0.06, z = -0.34 },
-        { name = "leg4R", tex = "legF", lat = -0.38, al = 0.00, z = -0.34 },
-    }
+    -- ★ 这里故意写成一条条显式调用，不再用"表套表"的 legs 数组：
+    --   实测引擎里那个数组取出来的元素是空表（name/tex/z 全是 nil），
+    --   导致 Part 收到 nil 部件 + parts[nil] 抛错、蜘蛛整只注册失败。
     local order, drawOrder = { "body", "head" }, { "leg1R", "leg2R", "leg3R", "leg4R" }
-    for i = 1, #legs do
-        local L = legs[i]
-        parts[L.name] = Part(key, L.tex, L.z, {
+    local function AddLeg(nm, tex, lat, al, z)
+        parts[nm] = Part(key, tex, z, {
             parent = "body",
-            attach = { ref = "pivot", along = L.al, lateral = L.lat },
+            attach = { ref = "pivot", along = al, lateral = lat },
             -- up=true：贴图是横条，绕根转 = 腿上下摆；swing=1 让「正角度」= 朝前摆
             up = true, swing = 1, len = 0.125, w = 1.5,
         })
-        order[#order + 1] = L.name
-        drawOrder[#drawOrder + 1] = L.name
+        order[#order + 1] = nm
+        drawOrder[#drawOrder + 1] = nm
     end
+    AddLeg("leg1L", "legF", 0.30, 0.24, -0.52)
+    AddLeg("leg2L", "legB", 0.10, 0.17, -0.52)
+    AddLeg("leg3L", "legB", -0.10, 0.10, -0.52)
+    AddLeg("leg4L", "legF", -0.30, 0.04, -0.52)
+    AddLeg("leg1R", "legF", 0.22, 0.20, -0.34)
+    AddLeg("leg2R", "legB", 0.02, 0.13, -0.34)
+    AddLeg("leg3R", "legB", -0.18, 0.06, -0.34)
+    AddLeg("leg4R", "legF", -0.38, 0.00, -0.34)
     return {
         id = "monster_" .. key,
         name = c.name or key,
@@ -752,7 +763,8 @@ function MON.Ensure()
         return false
     end
     if built and MCFActors.Skin.Get("monster_zombie") ~= nil then return true end
-    built = true
+--  ★ built 只在整轮注册跑完之后才置 true：中途抛错时下一帧还会重试，
+--    不会像以前那样"半成品也当成功"，导致剩下的怪永远补不上。
     BuildAnims()
     if type(MCFMob.RegisterBehavior) == "function" then
         MCFMob.RegisterBehavior("monster_archer", MON.ArcherBehavior)
@@ -764,21 +776,37 @@ function MON.Ensure()
         local c = Cfg(key)
         if c ~= nil then
             local skinDef = nil
-            if key == "creeper" then
-                skinDef = BuildCreeper(key, c)
-            elseif key == "spider" then
-                skinDef = BuildSpider(key, c)
-            else
-                skinDef = BuildHumanoid(key, c)
+            local okBuild, err = pcall(function()
+                if key == "creeper" then
+                    skinDef = BuildCreeper(key, c)
+                elseif key == "spider" then
+                    skinDef = BuildSpider(key, c)
+                else
+                    skinDef = BuildHumanoid(key, c)
+                end
+            end)
+--  ★ 单个种类建骨架失败不能连累后面的种类：以前这里是裸调用，
+--    一个 kind 抛错就会让 Ensure 整体中断、built 已经置 true，
+--    剩下的怪（包括僵尸）永远注册不上 —— 表现就是"一只怪都不刷"。
+            if not okBuild then
+                LogLine("skin build failed key=" .. tostring(key) .. " err=" .. tostring(err))
+                skinDef = nil
             end
-            if MCFMob.RegisterSkin("monster_" .. key, skinDef) == nil then
-                LogLine("skin register failed key=" .. key)
-            else
-                n = n + 1
+            if skinDef ~= nil then
+                if MCFMob.RegisterSkin("monster_" .. key, skinDef) == nil then
+                    LogLine("skin register failed key=" .. key)
+                else
+                    n = n + 1
+                end
+--  实体注册也包一层：某些装载阶段 MCFMob.Register 会拒收，裸调用会把整轮打断。
+                local okReg, errReg = pcall(RegisterMob, key, c)
+                if not okReg then
+                    LogLine("mob register failed key=" .. tostring(key) .. " err=" .. tostring(errReg))
+                end
             end
-            RegisterMob(key, c)
         end
     end
+    built = true
     LogLine("registered monsters=" .. tostring(n))
     return true
 end
@@ -1477,7 +1505,12 @@ local pointCache = { frame = -1e12, list = {}, warned = false }
 --  按"名字"匹配而不是按材质：材质 stone 连基岩、圆石都算进来了，
 --  按名字才能精确到"石头 / 深板岩"这三种（深板岩有两张：整块与顶面）。
 local function GroundWanted()
-    local want = rawget(_G, "MCFMonsterGroundBlocks")
+--  ★ 不要用 rawget(_G, ...)：引擎的 Lua 沙箱里没有 rawget，
+--    实测报 "attempt to call global 'rawget' (a nil value)"，
+--    这一行曾经让整个 ScanPoints 抛错、被 pcall 吞成空表 ——
+--    于是"岩石面"永远是空的，旧版才一路退到"任意地表"（刷到树冠 / 木桥上）。
+--    直接按全局名取，每次调用都重新取一次（装载顺序不确定）。
+    local want = MCFMonsterGroundBlocks
     if type(want) ~= "table" then
         return { stone = true, deepslate = true, deepslate_top = true }
     end
@@ -1521,6 +1554,41 @@ local function HasHeadroom(col, row)
     return true
 end
 
+--  允许刷怪的地面（用户口径 2026-12-09）：
+--  ① 岩石 / 矿物 —— 按 registry 的 category 判（rock / metal / ore），
+--     所以"石头 / 深板岩 / deepslate_top / 各种 _ore 矿"全都算，不用再把名字一个个列白名单
+--     （以前只列了 stone/deepslate/deepslate_top，挖到矿脉、深板岩顶面那一格就整列都不刷）；
+--  ② 配置 MCFMonsterGroundBlocks 里额外点名的名字（给别的模组的自定义岩石留口子）。
+--  树叶 / 原木 / 木板 / 草 / 泥土 / 圆石墙 一律不算：用户反馈"反而刷在树上和木板上了"。
+local function MineralSurface(id, name)
+    local def = nil
+    if type(Blocks) == "table" and type(Blocks.byId) == "table" then def = Blocks.byId[id] end
+    local cat = (type(def) == "table") and def.category or nil
+    if cat == "ore" or cat == "rock" or cat == "metal" then
+        return true, "category:" .. tostring(cat)
+    end
+    if type(name) == "string" then
+        if name:match("_ore$") ~= nil then return true, "name:_ore" end
+        if name == "stone" or name:match("^deepslate") ~= nil then return true, "name:" .. name end
+        if GroundWanted()[name] == true then return true, "config:" .. name end
+    end
+    return false
+end
+MON.MineralSurfaceForTest = MineralSurface
+
+--  扫描 + 诊断日志（用户要求："log 重点输出是什么原因不能生成在石头上的"）
+--  每次重扫（TTL 400 帧）打三组日志：
+--    spawn scan: cols=.. mineralFaces=.. points=.. reject:spacing=.. headroom=.. liquid=.. capped=..
+--    spawn scan top: grass=.. dirt=.. leaves=.. planks=.. stone=..   ← 每列"最上面那块实心"的直方图
+--    spawn reject col=.. row=.. name=.. why=headroom|spacing|liquid
+--  读法：top 里 stone 少 / grass·dirt·leaves·planks 多 = 石头被这些东西盖住了（净空/白名单都不是问题）；
+--        reject=headroom 多 = 岩石面正上方有方块或水，站不进 1.9 格高的怪；
+--        reject=spacing 多 = 距上一个可刷面不到 3 行（层太薄）。
+local SCAN_SAMPLE_LOG = 10
+--  上一次扫描到底有没有看到实心块（= 世界有没有铺好）。
+--  开局第 1 帧就扫过一次，那时地形还没铺（一个实心块都没有），
+--  如果把这个空结果缓存 400 帧，整局头十几秒都不会刷怪。
+local scanSawSolid = false
 local function ScanPoints()
     if type(Blocks) ~= "table" or type(Blocks.IsSolid) ~= "function"
         or type(Blocks.At) ~= "function" or type(Blocks.SolidTopY) ~= "function" then
@@ -1532,63 +1600,86 @@ local function ScanPoints()
     local unit = CellSize()
     local up = UpSign()
     local originX = tonumber(gg.originX) or 0
-    local want = GroundWanted()
     local list = {}
+    local stat = { faces = 0, spacing = 0, headroom = 0, liquid = 0, capped = 0,
+        topCount = 0, tops = {}, samples = {} }
+    local function Reject(key, col, row, name, detail)
+        stat[key] = (stat[key] or 0) + 1
+        if #stat.samples < SCAN_SAMPLE_LOG then
+            stat.samples[#stat.samples + 1] = string.format("col=%d row=%d name=%s why=%s",
+                col, row, tostring(name), tostring(detail))
+        end
+    end
+    --  净空不够时到底是哪一格挡着（日志里直接写出来，省得再去数格子）
+    local function HeadroomBlocker(col, row)
+        for k = 1, MONSTER_HEADROOM do
+            local r = row - k
+            if r >= 0 then
+                if Blocks.IsSolid(col, r) then
+                    return string.format("row-%d:%s", k, tostring(BlockNameAt(col, r)))
+                end
+                if IsLiquidCell(col, r) then return string.format("row-%d:liquid", k) end
+            end
+        end
+        return "?"
+    end
     for col = 0, cols - 1 do
-        --  每列最多两个点：从顶往下的第一、第二处岩石面（浅的先算，
-        --  这样"挖开的坑 / 洞口"优先于深处的封闭洞穴，且列表不会被地底塞满）。
+        --  每列最多两个点：从顶往下的第一、第二处可刷面（浅的先算，
+        --  这样"挖开的坑 / 洞口 / 矿脉"优先于深处的封闭洞穴，且列表不会被地底塞满）。
         local found, lastRow = 0, -100
+        local topSeen = false
         for row = 0, rows - 1 do
-            if found >= 2 then break end
             if Blocks.IsSolid(col, row) then
+                local id = Blocks.At(col, row)
                 local name = BlockNameAt(col, row)
-                if name ~= nil and want[name] == true and (row - lastRow) >= 3
-                    and HasHeadroom(col, row) then
-                    local y = Blocks.SolidTopY(row, Blocks.SolidHeight(col, row), up)
-                    if y ~= nil then
-                        list[#list + 1] = { x = originX + (col + 0.5) * unit, y = y }
-                        found = found + 1
-                        lastRow = row
+                if not topSeen then
+                    topSeen = true
+                    local key = tostring(name)
+                    stat.tops[key] = (stat.tops[key] or 0) + 1
+                    stat.topCount = stat.topCount + 1
+                end
+                if MineralSurface(id, name) then
+                    stat.faces = stat.faces + 1
+                    if found >= 2 then
+                        stat.capped = stat.capped + 1
+                    elseif (row - lastRow) < 3 then
+                        Reject("spacing", col, row, name,
+                            string.format("spacing(%d 行 < 3，上一处 row=%d)", row - lastRow, lastRow))
+                    elseif not HasHeadroom(col, row) then
+                        Reject("headroom", col, row, name, "headroom(" .. HeadroomBlocker(col, row) .. ")")
+                    elseif IsLiquidCell(col, row) then
+                        Reject("liquid", col, row, name, "liquid")
+                    else
+                        local y = Blocks.SolidTopY(row, Blocks.SolidHeight(col, row), up)
+                        if y ~= nil then
+                            list[#list + 1] = { x = originX + (col + 0.5) * unit, y = y }
+                            found = found + 1
+                            lastRow = row
+                        else
+                            Reject("noTopY", col, row, name, "noTopY")
+                        end
                     end
                 end
             end
         end
     end
-    return list
-end
-
---  兜底扫描：任意实心地表（旧口径）。只在这张图完全没有裸露岩石时使用 ——
---  纯草皮地图上按新规则会一只怪都不刷，玩家只会以为模组坏了。
-local function ScanAnySurface()
-    if type(Blocks) ~= "table" or type(Blocks.IsSolid) ~= "function"
-        or type(Blocks.At) ~= "function" or type(Blocks.SolidTopY) ~= "function" then
-        return {}
+    --  汇总日志：为什么刷不出来
+    local topParts = {}
+    for name, n in pairs(stat.tops) do topParts[#topParts + 1] = { name = name, n = n } end
+    table.sort(topParts, function(a, b)
+        if a.n ~= b.n then return a.n > b.n end
+        return tostring(a.name) < tostring(b.name)
+    end)
+    local topStr = {}
+    for i = 1, math.min(#topParts, 12) do
+        topStr[#topStr + 1] = tostring(topParts[i].name) .. "=" .. tostring(topParts[i].n)
     end
-    local gg = Grid.Grid
-    local cols = tonumber(gg.columns) or 0
-    local rows = tonumber(gg.rows) or 0
-    local unit = CellSize()
-    local up = UpSign()
-    local originX = tonumber(gg.originX) or 0
-    local list = {}
-    for col = 0, cols - 1 do
-        local top = nil
-        for row = 0, rows - 1 do
-            if Blocks.IsSolid(col, row) then
-                top = row
-                break
-            end
-        end
-        if top ~= nil then
-            local liquid = IsLiquidCell(col, top)
-            if not liquid then
-                local y = Blocks.SolidTopY(top, Blocks.SolidHeight(col, top), up)
-                if y ~= nil then
-                    list[#list + 1] = { x = originX + (col + 0.5) * unit, y = y }
-                end
-            end
-        end
-    end
+    LogLine(string.format(
+        "spawn scan: cols=%d mineralFaces=%d points=%d reject:spacing=%d headroom=%d liquid=%d capped=%d",
+        cols, stat.faces, #list, stat.spacing, stat.headroom, stat.liquid, stat.capped))
+    LogLine("spawn scan top: " .. ((#topStr > 0) and table.concat(topStr, " ") or "(none)"))
+    for i = 1, #stat.samples do LogLine("spawn reject " .. stat.samples[i]) end
+    scanSawSolid = (stat.topCount > 0)
     return list
 end
 
@@ -1597,17 +1688,29 @@ local function SpawnPoints(frame)
     if f - pointCache.frame >= MON.SCAN_TTL then
         pointCache.frame = f
         local ok, list = pcall(function() return WithDim0(ScanPoints) end)
-        list = (ok and type(list) == "table") and list or {}
-        if #list == 0 then
-            local okAny, any = pcall(function() return WithDim0(ScanAnySurface) end)
-            list = (okAny and type(any) == "table") and any or {}
-            if not pointCache.warned then
-                pointCache.warned = true
-                LogLine("no stone/deepslate ground; fallback to any surface n="
-                    .. tostring(#list))
-            end
+--  ★ 扫描本身抛错以前是**静默**的：pcall 吞掉错误、返回空表，日志里只剩
+--    一行 "no mineral surface"，看起来像"地图没有石头"。现在把真实原因写出来。
+        if not ok then
+            LogLine("spawn scan failed: " .. tostring(list))
+            list = {}
         end
-        pointCache.list = list
+        list = (type(list) == "table") and list or {}
+--  ★ 不再无条件兜底"任意地表"：自然刷怪只认岩石 / 矿物面
+--    （以前那层兜底会把怪刷到草皮、树冠、木桥上 —— 用户截图里就是这样）。
+--    列表为空时 ScanPoints 自己已经打过诊断日志，这里只补一行结论。
+        if #list == 0 and scanSawSolid and not pointCache.warned then
+            pointCache.warned = true
+            LogLine("spawn scan: no mineral surface available -> natural spawn paused")
+        end
+        if #list > 0 then pointCache.warned = false end
+--  世界还没铺好（一个实心块都没看到）时别缓存 400 帧：
+--  开局第 1 帧必然扫一次空地图，锁 400 帧的话整局头十几秒都不刷怪。
+        if #list == 0 and not scanSawSolid then
+            pointCache.frame = f - MON.SCAN_TTL + 25
+            pointCache.list = {}   -- 别把上一张图的落点当成本帧结果
+        else
+            pointCache.list = list
+        end
     end
     return pointCache.list
 end
@@ -1639,7 +1742,9 @@ local function FarFromMonsters(x, unit)
 end
 
 -- 也不许贴着玩家刷：否则一转身就有一只苦力怕贴脸炸
-local function FarFromPlayers(x, unit)
+--  ★ 用户口径：X / Y 各 6 格内都不刷（矩形带，不是只看水平）。
+--    只比水平时，玩家在矿洞里，正上方 / 正下方的洞段照样能刷出怪。
+local function FarFromPlayers(x, y, unit)
     local byId = (type(data) == "table" and type(data.mcfPlayers) == "table")
         and data.mcfPlayers.byId or nil
     if type(byId) ~= "table" then return true end
@@ -1647,12 +1752,18 @@ local function FarFromPlayers(x, unit)
     for _, p in pairs(byId) do
         if type(p) == "table" and p.online == true and p.dead ~= true
             and (tonumber(p.worldIndex) or 0) == 0 then
-            local px = tonumber(p.x)
-            if px ~= nil and math.abs(px - x) < gap then return false end
+            local px, py = tonumber(p.x), tonumber(p.y)
+            if px ~= nil and math.abs(px - x) < gap then
+                --  竖直没有数据时按"同一层"处理（宁可少刷，也别贴脸刷）
+                if py == nil or y == nil or math.abs(py - y) < gap then
+                    return false
+                end
+            end
         end
     end
     return true
 end
+MON.FarFromPlayersForTest = FarFromPlayers
 
 -- 只有房主抽签与生成：data 由引擎同步给各端，避免多端各生一只
 local function IsHost()
@@ -1667,9 +1778,16 @@ local function SpawnOnSurface(frame)
     local n = #cells
     if n == 0 then return nil end
     local unit = CellSize()
+    local why = "none"
     for _ = 1, 10 do
         local cell = cells[RandInt(1, n)]
-        if cell ~= nil and FarFromMonsters(cell.x, unit) and FarFromPlayers(cell.x, unit) then
+        if cell == nil then
+            why = "nil-cell"
+        elseif not FarFromMonsters(cell.x, unit) then
+            why = "near-monster"
+        elseif not FarFromPlayers(cell.x, cell.y, unit) then
+            why = "near-player"
+        else
             local kind = MCFMonsterKinds[RandInt(1, #MCFMonsterKinds)] or "zombie"
             local dir = (RandInt(1, 2) == 1) and 1 or -1
             local rec = MON.SpawnAt(kind, cell.x, cell.y, { facing = dir })
@@ -1680,8 +1798,11 @@ local function SpawnOnSurface(frame)
                     .. " y=" .. string.format("%.0f", cell.y))
                 return rec
             end
+            why = "spawn-at-failed(kind=" .. tostring(kind) .. ")"
         end
     end
+--  抽了 10 次都没落下：把原因写出来（落点表空 / 玩家 6 格内 / 贴着别的怪 / SpawnAt 失败）
+    LogLine("spawn pick failed n=" .. tostring(n) .. " reason=" .. tostring(why))
     return nil
 end
 

@@ -132,10 +132,12 @@ MCFMonsterConfig = {
 -- 自然生成的抽取顺序（固定数组，各端遍历顺序一致 —— pairs 的顺序不可靠，
 -- 用它抽签会让不同端刷出不同的怪）。
 MCFMonsterKinds = { "zombie", "skeleton", "creeper", "spider", "piglin" }
--- 自然生成的地面：只有这些方块朝上的那一面能刷怪（名字见 scripts/blocks/registry.lua）。
--- 用户口径：怪物从岩层里出来 —— 石头 / 深板岩；草皮、泥土是动物的地盘。
--- 想让怪物也能在草地地表刷，把 grass 之类的名字加进来即可（代码不用动）。
--- 地图上如果没有裸露的岩石（纯草皮地图）会自动退回"任意地表"，并在日志里提示一次。
+-- 自然生成的地面（用户口径 2026-12-09）：**所有岩石和矿物**都算 ——
+--   代码按 registry 的 category 判：rock / metal / ore（石头、深板岩、deepslate_top、各种 _ore 矿）。
+--   所以挖到矿脉、贴着深板岩顶面，那一格也能刷怪，不用再把名字一个个列进来。
+-- 这个表是"额外点名的名字"：给别的模组自定义的岩石（category 没标对时）留的口子。
+-- 树叶 / 原木 / 木板 / 草方块 / 泥土 / 圆石墙 一律不刷（用户反馈"怎么刷到树上和木板上了"）。
+-- 日志：每次重扫会打 "spawn scan: ..." / "spawn scan top: ..." / "spawn reject ..."（见 log.txt）。
 MCFMonsterGroundBlocks = { stone = true, deepslate = true, deepslate_top = true }
 -- 会穿护甲的种类：只限"人形 + 有对应遮罩"的两只，苦力怕 / 蜘蛛没有护甲层。
 MCFMonsterArmored = { zombie = true, skeleton = true }
@@ -214,4 +216,3 @@ MCFMonsterParts = {
     },
 }
 -- <<< GENERATED PARTS <<<
-
