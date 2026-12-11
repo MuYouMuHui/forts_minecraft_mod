@@ -99,7 +99,8 @@ do
         { "anvil", 1 },  -- 铁砧（方块本体由附魔拓展注册；没装拓展会被自动剔掉）
         { "enchanting_table", 1 },  -- 附魔台（同上，条件见 scripts/player/state/01_items.lua 的 BonusStartItems）
         { "lapis_lazuli", 64 },  -- 青金石一组（附魔台耗材）
--- 带词条的护具：ench 为 { 词条 id = 等级 }，耐久按物品定义取满值
+-- 带词条的护具：ench 为 { 词条 id = 等级 }，耐久按物品定义取满值；
+-- 未装附魔拓展时这组整条不发（见 scripts/player/state/01_items.lua 的 BonusStartItems）
         { item = "golden_helmet", count = 1, ench = { protection = 4 } },  -- 金头盔
         { item = "iron_chestplate", count = 1, ench = { protection = 4 } },  -- 铁胸甲
         { item = "netherite_leggings", count = 1, ench = { protection = 4 } },  -- 下界合金护腿

@@ -144,8 +144,9 @@ local function BuildHumanoid(key, c)
         parent = "body", attach = { ref = "top", along = 0, lateral = 0 },
         up = false, swing = 1, len = 0.675, w = 0.148,
     })
-    -- 前侧手臂：在躯干之前，砍人的那只
-    parts.armR = Part(key, "arm", Z.armR, {
+    -- 前侧手臂：在躯干之前，砍人的那只。
+    -- armR 用独立特效文件，文件内 z 固定 -0.60；armL 仍用 arm 那套。
+    parts.armR = Part(key, "armR", Z.armR, {
         parent = "body", attach = { ref = "top", along = 0, lateral = 0 },
         up = false, swing = 1, len = 0.675, w = 0.148,
     })
@@ -179,7 +180,12 @@ local function BuildHumanoid(key, c)
         -- poseAs = 跟宿主的最终角：刀 / 剑是"攥死在手里"的，手臂抬多少它转多少。
         -- 弓例外（config 里 holdFollowArm = false）：弓身要一直竖着才像弓，
         -- 跟着手臂平举 78° 会变成横着躺在前面的木棍。
-        if c.holdFollowArm ~= false then parts.hold.poseAs = "armR" end
+        -- poseAsBias = 绕手心再偏一个角度：猪灵要**斜着**持剑，不能顺着小臂
+        -- 成一条直线（那样读起来就是"手臂变长了"）。-45° 让剑尖翘向斜前上方。
+        if c.holdFollowArm ~= false then
+            parts.hold.poseAs = "armR"
+            parts.hold.poseAsBias = tonumber(c.holdTilt) or 0
+        end
         -- ★ 分级手持贴图（拉弓三段）：config 的 holdStages = {"名1","名2","名3"}，
         --   对应 effects/tool_<名>.lua（+ _flip）。表现层按 rec.drawProgress 换图，
         --   见 mobs.Draw 的 ApplyHoldStage —— 这里只把三条路径算好挂在部件上。
@@ -251,57 +257,105 @@ local function BuildCreeper(key, c)
     }
 end
 
--- 蜘蛛：躯干 12x8、头 8x8，八条腿做成「水平长条」。
--- ★ 为什么腿不是竖着的贴图：MC 的蜘蛛腿是沿 X 轴伸出去的 16x2x2，
---   侧视图里只剩 2x2 的截面（等于看不见）。所以改取腿的顶面 (16x2) 当
---   1.5 格长、0.125 格粗的横条，挂在髋部一圈 —— 侧视才读得出是蜘蛛。
+-- 蜘蛛（侧视三段）：尾 14x9、身体 10x8、头 8x8。
+-- ★ 腿全部挂在“身体”上，从身体底边 7px（0.4375 格）向下伸出；
+--   尾只做身体后面的轮廓，不参与腿的挂点。
+-- ★ 每条腿是一根直的长方体（无膝、无折线、无圆关节），只绕髋点左右摆。
 local function BuildSpider(key, c)
     local parts = {}
     parts.body = Part(key, "body", Z.body, {
-        parent = nil, pivot = { x = 0, y = 0 }, up = true, swing = -1,
-        len = 0.5, w = 0.75,
+        parent = nil, pivot = { x = 0, y = 13 * PX }, up = true, swing = -1,
+        len = 2 * PX, w = 0.75,
     })
-    parts.head = Part(key, "head", -0.54, {
+    -- 尾：接在身体后方 7px，中心再后 1px；抬高 1px，尾顶高过身体
+    parts.tail = Part(key, "tail", -0.30, {
         parent = "body",
-        --  along 抬高一点：MC 蜘蛛的头比躯干中线略高，抬起来侧视才不是"一整块"
-        attach = { ref = "pivot", along = 0.12, lateral = 0.6 },
-        up = true, swing = -1, len = 0.5, w = 0.5,
+        attach = { ref = "pivot", along = 2 * PX, lateral = -9 * PX },
+        up = true, swing = -1, len = 2 * PX, w = 1.0,
     })
-    -- 近侧四条（层深在躯干之前）、远侧四条（躯干之后）。
-    -- ★ 每条腿再给不同的 along（沿躯干向上偏移）：八条腿如果都在髋部同一条线上，
-    --   侧视会糊成一根横条；错开高度之后才看得出是四条腿一组的蜘蛛腿。
-    --   最低的一条腿 along=0，贴图下缘正好落在 y=0（地面）上，不会沉进地里。
-    -- ★ 这里故意写成一条条显式调用，不再用"表套表"的 legs 数组：
-    --   实测引擎里那个数组取出来的元素是空表（name/tex/z 全是 nil），
-    --   导致 Part 收到 nil 部件 + parts[nil] 抛错、蜘蛛整只注册失败。
-    local order, drawOrder = { "body", "head" }, { "leg1R", "leg2R", "leg3R", "leg4R" }
-    local function AddLeg(nm, tex, lat, al, z)
+    -- 头：身体前方 8px，头底比身体低 1px
+    parts.head = Part(key, "head", -0.56, {
+        parent = "body",
+        attach = { ref = "pivot", along = -1 * PX, lateral = 9 * PX },
+        up = true, swing = -1, len = 0, w = 0.5,
+    })
+    -- 前后遮罩：复制身体 / 尾，压在近侧腿之前、头之后（-0.55）。
+    -- 遮罩贴图和躯干同一张；近侧腿落在躯干轮廓里的腿根被它盖住。
+    parts.bodymask = Part(key, "bodymask", -0.55, {
+        parent = "body", attach = { ref = "pivot", along = 0, lateral = 0 },
+        up = true, swing = -1, len = 2 * PX, w = 0.75,
+    })
+    parts.tailmask = Part(key, "tailmask", -0.32, {
+        parent = "body",
+        attach = { ref = "pivot", along = 2 * PX, lateral = -9 * PX },
+        up = true, swing = -1, len = 2 * PX, w = 1.0,
+    })
+    local order = { "body", "tail", "head", "bodymask", "tailmask" }
+    local function AddLeg(nm, tex, lat, z)
         parts[nm] = Part(key, tex, z, {
             parent = "body",
-            attach = { ref = "pivot", along = al, lateral = lat },
-            -- up=true：贴图是横条，绕根转 = 腿上下摆；swing=1 让「正角度」= 朝前摆
-            up = true, swing = 1, len = 0.125, w = 1.5,
+            -- 髋点在身体底边内侧 1px；腿是单块长方形贴图，中心就是髋点
+            attach = { ref = "pivot", along = -3 * PX, lateral = lat },
+            up = false, swing = 1, len = 0, w = 16 * PX,
         })
         order[#order + 1] = nm
-        drawOrder[#drawOrder + 1] = nm
     end
-    AddLeg("leg1L", "legF", 0.30, 0.24, -0.52)
-    AddLeg("leg2L", "legB", 0.10, 0.17, -0.52)
-    AddLeg("leg3L", "legB", -0.10, 0.10, -0.52)
-    AddLeg("leg4L", "legF", -0.30, 0.04, -0.52)
-    AddLeg("leg1R", "legF", 0.22, 0.20, -0.34)
-    AddLeg("leg2R", "legB", 0.02, 0.13, -0.34)
-    AddLeg("leg3R", "legB", -0.18, 0.06, -0.34)
-    AddLeg("leg4R", "legF", -0.38, 0.00, -0.34)
+    AddLeg("leg1L", "leg1", -6 * PX, -0.54)
+    AddLeg("leg2L", "leg2", -4 * PX, -0.54)
+    AddLeg("leg3L", "leg3", -2 * PX, -0.50)
+    AddLeg("leg4L", "leg4", 0, -0.50)
+    AddLeg("leg1R", "leg5", 0, -0.36)
+    AddLeg("leg2R", "leg6", 2 * PX, -0.36)
+    AddLeg("leg3R", "leg7", 4 * PX, -0.32)
+    AddLeg("leg4R", "leg8", 6 * PX, -0.32)
     return {
         id = "monster_" .. key,
         name = c.name or key,
-        height = 0.7,    -- 可见高度 ≈ 躯干 0.5 + 抬起的头（0.12+0.5=0.62）
+        height = 1.0,
         canvasPx = 128,
         panelHidden = true,
         parts = parts,
         order = order,
-        drawOrder = drawOrder,
+    }
+end
+
+-- 蜘蛛 Boss：旧版折线腿形态，贴图 / 特效 / 动画都独立保存，不再改动。
+local function BuildSpiderBoss(key, c)
+    local parts = {}
+    parts.body = Part(key, "body", Z.body, {
+        parent = nil, pivot = { x = 0, y = 10 * PX }, up = true, swing = -1,
+        len = 0.5, w = 0.75,
+    })
+    parts.head = Part(key, "head", -0.54, {
+        parent = "body",
+        attach = { ref = "pivot", along = 0, lateral = 0.56 },
+        up = true, swing = -1, len = 0.5, w = 0.5,
+    })
+    local order = { "body", "head" }
+    local function AddLeg(nm, tex, lat, z)
+        parts[nm] = Part(key, tex, z, {
+            parent = "body",
+            attach = { ref = "pivot", along = 0, lateral = lat },
+            up = false, swing = 1, len = PX, w = 20 * PX,
+        })
+        order[#order + 1] = nm
+    end
+    AddLeg("leg1L", "legF1", 0.50, -0.52)
+    AddLeg("leg2L", "legF2", 0.17, -0.52)
+    AddLeg("leg3L", "legB1", -0.17, -0.52)
+    AddLeg("leg4L", "legB2", -0.50, -0.52)
+    AddLeg("leg1R", "legF1_far", 0.37, -0.34)
+    AddLeg("leg2R", "legF2_far", 0.04, -0.34)
+    AddLeg("leg3R", "legB1_far", -0.30, -0.34)
+    AddLeg("leg4R", "legB2_far", -0.63, -0.34)
+    return {
+        id = "monster_" .. key,
+        name = c.name or key,
+        height = 1.0,
+        canvasPx = 128,
+        panelHidden = true,
+        parts = parts,
+        order = order,
     }
 end
 
@@ -309,6 +363,18 @@ end
 local function RegAnim(name, T, lp, keys)
     if type(MCFMob) ~= "table" or type(MCFMob.RegisterAnim) ~= "function" then return end
     MCFMob.RegisterAnim(name, { n = name, T = T, lp = lp == true, keys = keys })
+end
+
+-- 关键帧表深拷贝：Boss 动画必须和普通蜘蛛分开注册，以后单独调其中一套时互不影响
+local function CloneKeys(src)
+    local out = {}
+    for i = 1, #src do
+        local one = src[i]
+        local copy = {}
+        for k, v in pairs(one) do copy[k] = v end
+        out[i] = copy
+    end
+    return out
 end
 
 local function BuildAnims()
@@ -393,27 +459,53 @@ local function BuildAnims()
         { t = 18, p = "body", y = -0.006, e = "in_out" },
         { t = 24, p = "body", y = 0, e = "in_out" },
     })
-    -- 蜘蛛走路：八条腿两组交替小幅上下摆（横条绕根转 = 抬腿 / 落脚）
-    local spiderWalk = {
-        { t = 0, p = "body", y = 0 },
-        { t = 5, p = "body", y = 0.004, e = "in_out" },
-        { t = 10, p = "body", y = 0, e = "in_out" },
-        { t = 15, p = "body", y = 0.004, e = "in_out" },
-        { t = 20, p = "body", y = 0, e = "in_out" },
-    }
-    local spiderLegs = {
-        { "leg1L", 1 }, { "leg2L", -1 }, { "leg3L", 1 }, { "leg4L", -1 },
-        { "leg1R", -1 }, { "leg2R", 1 }, { "leg3R", -1 }, { "leg4R", 1 },
-    }
-    for i = 1, #spiderLegs do
-        local name, dir = spiderLegs[i][1], spiderLegs[i][2]
-        spiderWalk[#spiderWalk + 1] = { t = 0, p = name, r = 0 }
-        spiderWalk[#spiderWalk + 1] = { t = 5, p = name, r = 14 * dir, e = "in_out" }
-        spiderWalk[#spiderWalk + 1] = { t = 10, p = name, r = 0, e = "in_out" }
-        spiderWalk[#spiderWalk + 1] = { t = 15, p = name, r = -14 * dir, e = "in_out" }
-        spiderWalk[#spiderWalk + 1] = { t = 20, p = name, r = 0, e = "in_out" }
+    -- 蜘蛛走路：八条腿两组交替前后摆（折线腿绕髋转 = 抬脚 / 落脚）
+    -- amp 是单侧摆幅（度）：短腿贴地用 6°，旧版长折线腿用 14°。
+    local function SpiderWalk(amp, bases)
+        local keys = {
+            { t = 0, p = "body", y = 0 },
+            { t = 5, p = "body", y = 0, e = "in_out" },
+            { t = 10, p = "body", y = 0, e = "in_out" },
+            { t = 15, p = "body", y = 0, e = "in_out" },
+            { t = 20, p = "body", y = 0, e = "in_out" },
+        }
+        -- 前后腿反向摆（前腿朝前时后腿朝后），近远侧再错半拍 —— 蜘蛛是交替步态
+        local spiderLegPairs = {
+            { "leg1L", 1 }, { "leg2L", -1 }, { "leg3L", 1 }, { "leg4L", -1 },
+            { "leg1R", -1 }, { "leg2R", 1 }, { "leg3R", -1 }, { "leg4R", 1 },
+        }
+        for i = 1, #spiderLegPairs do
+            local name, dir = spiderLegPairs[i][1], spiderLegPairs[i][2]
+            local base = 0
+            if bases ~= nil and bases[name] ~= nil then base = bases[name] end
+            keys[#keys + 1] = { t = 0, p = name, r = base }
+            keys[#keys + 1] = { t = 5, p = name, r = base + amp * dir, e = "in_out" }
+            keys[#keys + 1] = { t = 10, p = name, r = base, e = "in_out" }
+            keys[#keys + 1] = { t = 15, p = name, r = base - amp * dir, e = "in_out" }
+            keys[#keys + 1] = { t = 20, p = name, r = base, e = "in_out" }
+        end
+        return keys
     end
-    RegAnim("monster_walk8", 20, true, spiderWalk)
+    local spiderLegBase = {
+        leg1L = -40, leg2L = -20, leg3L = 20, leg4L = 40,
+        leg1R = -40, leg2R = -20, leg3R = 20, leg4R = 40,
+    }
+    -- 待机也保持同样的扇形展开：八条腿是同一块长方形，只靠角度分开
+    local function SpiderIdle(bases)
+        local keys = {
+            { t = 0, p = "body", y = 0 },
+            { t = 110, p = "body", y = 0 },
+        }
+        for name, base in pairs(bases) do
+            keys[#keys + 1] = { t = 0, p = name, r = base }
+            keys[#keys + 1] = { t = 110, p = name, r = base }
+        end
+        return keys
+    end
+    RegAnim("monster_idle_spider", 110, true, SpiderIdle(spiderLegBase))
+    RegAnim("monster_walk8", 20, true, SpiderWalk(6, spiderLegBase))
+    -- Boss 用同一套步态，但单独注册一份，后续改普通蜘蛛不会带着 Boss 一起变
+    RegAnim("monster_walk8_boss", 20, true, SpiderWalk(14))
     -- ★ 僵尸专用三套 + 专用倒地：原版僵尸的手臂是常态前平举（≈90°）的，
     --   共用 monster_idle / walk / swing 会把骷髅和猪灵也一起举起来。
     --   手臂 swing=1（正角度朝 facing），所以 90° 正好水平前伸；
@@ -672,10 +764,30 @@ local function BuildAnims()
     DieLegs("monster_die_creeper", 30, {
         { "legFL", 1 }, { "legBL", -1 }, { "legFR", 1 }, { "legBR", -1 },
     }, -0.19)
-    DieLegs("monster_die_spider", 30, {
-        { "leg1L", 1 }, { "leg2L", -1 }, { "leg3L", 1 }, { "leg4L", -1 },
-        { "leg1R", 1 }, { "leg2R", -1 }, { "leg3R", 1 }, { "leg4R", -1 },
-    }, -0.25)
+    -- ★ 蜘蛛不能套 DieLegs：它那套 ±90° 是给"横条腿"写的（转 90° 正好摊平）。
+    --   现在的折线腿（髋在贴图正中）转 90° 会把整条拱起来的腿甩到身体上方，
+    --   死亡瞬间看起来像八条腿朝天竖起来。这里改成小幅外撇 + 身体下沉。
+    local spiderDie = {
+        { t = 0, p = "body", y = 0 },
+        { t = 4, p = "body", y = 0.012, e = "out" },
+        { t = 14, p = "body", y = -0.22, e = "in" },
+        { t = 30, p = "body", y = -0.22 },
+        { t = 0, p = "head", r = 0 },
+        { t = 14, p = "head", r = 12, e = "out" },
+        { t = 30, p = "head", r = 14 },
+    }
+    local spiderDieLegs = {
+        { "leg1L", 1 }, { "leg2L", -1 }, { "leg3L", -1 }, { "leg4L", 1 },
+        { "leg1R", -1 }, { "leg2R", 1 }, { "leg3R", 1 }, { "leg4R", -1 },
+    }
+    for i = 1, #spiderDieLegs do
+        local name, dir = spiderDieLegs[i][1], spiderDieLegs[i][2]
+        spiderDie[#spiderDie + 1] = { t = 0, p = name, r = 0 }
+        spiderDie[#spiderDie + 1] = { t = 14, p = name, r = 16 * dir, e = "out" }
+        spiderDie[#spiderDie + 1] = { t = 30, p = name, r = 20 * dir }
+    end
+    RegAnim("monster_die_spider", 30, false, spiderDie)
+    RegAnim("monster_die_spider_boss", 30, false, CloneKeys(spiderDie))
     -- 苦力怕爆炸：不播倒地，直接整只消失（见 mobs.Draw 的 poof 分支），
     -- 但 die 动画名仍然要存在 —— 缺少会回落成 "die"，注册表里没有会静默不播。
     RegAnim("monster_die_poof", 12, false, {
@@ -696,13 +808,16 @@ local function RegisterMob(key, c)
     if type(MCFMob) ~= "table" or type(MCFMob.Register) ~= "function" then return nil end
     local walkAnim = "monster_walk"
     if key == "creeper" then walkAnim = "monster_walk4"
-    elseif key == "spider" then walkAnim = "monster_walk8" end
+    elseif key == "spider" then walkAnim = "monster_walk8"
+    elseif key == "spider_boss" then walkAnim = "monster_walk8_boss" end
     local dieAnim = "monster_die_humanoid"
     if key == "creeper" then dieAnim = "monster_die_creeper"
     elseif key == "spider" then dieAnim = "monster_die_spider"
+    elseif key == "spider_boss" then dieAnim = "monster_die_spider_boss"
     elseif key == "zombie" then dieAnim = "monster_die_zombie" end
     -- 僵尸的手臂常态前举，走路 / 挥击都得用自己那套，不能跟骷髅猪灵共用
     local idleAnim = "monster_idle"
+    if key == "spider" then idleAnim = "monster_idle_spider" end
     local attackAnim = (key == "creeper") and "monster_swell"
         or (key == "skeleton") and "monster_shoot" or "monster_swing"
     if key == "zombie" then
@@ -781,6 +896,8 @@ function MON.Ensure()
                     skinDef = BuildCreeper(key, c)
                 elseif key == "spider" then
                     skinDef = BuildSpider(key, c)
+                elseif key == "spider_boss" then
+                    skinDef = BuildSpiderBoss(key, c)
                 else
                     skinDef = BuildHumanoid(key, c)
                 end
@@ -999,7 +1116,12 @@ function MON.OnSpawnEvent(packet)
         return false
     end
     box.manualFrame = f
-    local kind = MCFMonsterKinds[RandInt(1, #MCFMonsterKinds)] or "zombie"
+    -- 手动池：Boss 不参与 Y 键随机，只在文件里保留独立配置
+    local pool = MCFMonsterManualKinds -- 手动生成候选种类
+    if type(pool) ~= "table" or #pool == 0 then
+        pool = MCFMonsterKinds -- 配置缺失时回落完整列表
+    end
+    local kind = pool[RandInt(1, #pool)] or "zombie"
     local dir = (RandInt(1, 2) == 1) and 1 or -1
     local rec = MON.SpawnAt(kind, x, y, { facing = dir, dim = dim })
     if rec == nil then return false end
@@ -1773,10 +1895,28 @@ local function IsHost()
     return math.floor(tonumber(value)) == 0
 end
 
+-- 自然刷怪种类池：按 MCFMonsterNaturalSpawn 过滤，保持 MCFMonsterKinds 的固定顺序
+local naturalKinds = nil -- 过滤结果缓存，首次使用时构建
+local function NaturalKinds()
+    if type(naturalKinds) == "table" then return naturalKinds end
+    local out = {} -- 过滤后的种类列表
+    local flags = MCFMonsterNaturalSpawn -- 种类开关表
+    for i = 1, #MCFMonsterKinds do
+        local key = MCFMonsterKinds[i] -- 当前种类名
+        if type(flags) ~= "table" or flags[key] ~= false then
+            out[#out + 1] = key
+        end
+    end
+    naturalKinds = out
+    return out
+end
 local function SpawnOnSurface(frame)
     local cells = SpawnPoints(frame)
     local n = #cells
     if n == 0 then return nil end
+    local pool = NaturalKinds() -- 本次抽签用的种类池
+    local nKind = #pool -- 种类池长度
+    if nKind == 0 then return nil end
     local unit = CellSize()
     local why = "none"
     for _ = 1, 10 do
@@ -1788,7 +1928,7 @@ local function SpawnOnSurface(frame)
         elseif not FarFromPlayers(cell.x, cell.y, unit) then
             why = "near-player"
         else
-            local kind = MCFMonsterKinds[RandInt(1, #MCFMonsterKinds)] or "zombie"
+            local kind = pool[RandInt(1, nKind)] or "zombie"
             local dir = (RandInt(1, 2) == 1) and 1 or -1
             local rec = MON.SpawnAt(kind, cell.x, cell.y, { facing = dir })
             if rec ~= nil then
@@ -1865,3 +2005,21 @@ function MON.Sweep(frame)
 end
 
 LogLine("module loaded kinds=" .. tostring(#MCFMonsterKinds) .. " cap=" .. tostring(MON.CAP))
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

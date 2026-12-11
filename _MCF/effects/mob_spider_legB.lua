@@ -1,4 +1,0 @@
--- effects/mob_spider_legB.lua -- 蜘蛛 · legB：19 倍侧视部件，0.12 格高
-dofile(path .. "/sid.lua")
-dofile(MCF_SID.Join("effects/part_common.lua"))
-MCF_Effect("mcf-mob-spider-legB", "monsters/spider_legB.png", 0.1250, -0.52, 38)

@@ -108,6 +108,24 @@ MCFMonsterConfig = {
             { item = "spider_eye", min = 0, max = 1 },
         },
     },
+    -- 蜘蛛 Boss：旧版折线腿形态（贴图 / 特效 / 动画独立）。默认不参与自然刷新，
+    -- 只在手动生成时出现；数值先与普通蜘蛛一致，方便单独对比两套骨架。
+    spider_boss = {
+        name = "Spider Boss",
+        height = 1.2,
+        hp = 10,
+        speed = 0.8,
+        damage = 2,
+        aggroRange = 16,
+        attackRange = 1.1,
+        attackCooldown = 26,
+        climb = true,
+        climbSpeed = 1.2,
+        loot = {
+            { item = "string", min = 0, max = 2 },
+            { item = "spider_eye", min = 0, max = 1 },
+        },
+    },
     -- 猪灵：拿金剑砍人，走得比僵尸快（下界怪的口径）。
     -- 伤害 5→3、间隔 22→28 帧：5 点伤害 4 下就砍死人，是"瞬秒"的主犯之一。
     piglin = {
@@ -119,10 +137,12 @@ MCFMonsterConfig = {
         aggroRange = 16,
         attackRange = 1.2,
         attackCooldown = 28,
-        -- 手持金剑：effects/tool_mcf_sword.lua（转正的竖直剑，剑柄在下）。
+        -- 手持金剑：effects/tool_mcf_sword.lua（剑柄在下，剑身竖直）
         -- 剑柄要落在手心 → holdLen = 贴图整个高度（1.05 = 特效文件里的 length）
+        -- holdTilt = 绕手心再偏的角度：剑尖翘向斜前上方，不顺着小臂成一条直线
         hold = "mcf_sword",
         holdLen = 1.05,
+        holdTilt = -45,
         loot = {
             { item = "gold_ingot", min = 0, max = 1 },
             { item = "golden_sword", min = 0, max = 1 },  -- 手上那把剑有概率掉下来
@@ -131,7 +151,18 @@ MCFMonsterConfig = {
 }
 -- 自然生成的抽取顺序（固定数组，各端遍历顺序一致 —— pairs 的顺序不可靠，
 -- 用它抽签会让不同端刷出不同的怪）。
-MCFMonsterKinds = { "zombie", "skeleton", "creeper", "spider", "piglin" }
+MCFMonsterKinds = { "zombie", "skeleton", "creeper", "spider", "spider_boss", "piglin" }
+-- 手动生成（Y 键）的抽取池：Boss 只保留注册和配置，不进入随机池
+MCFMonsterManualKinds = { "zombie", "skeleton", "creeper", "spider", "piglin" }
+-- 自然刷新开关（按种类）：false = 不参与自然刷怪，手动生成（Y 键）不受影响
+MCFMonsterNaturalSpawn = {
+    zombie = true,
+    skeleton = true,
+    creeper = true,
+    spider = true,
+    spider_boss = false,
+    piglin = false,
+}
 -- 自然生成的地面（用户口径 2026-12-09）：**所有岩石和矿物**都算 ——
 --   代码按 registry 的 category 判：rock / metal / ore（石头、深板岩、deepslate_top、各种 _ore 矿）。
 --   所以挖到矿脉、贴着深板岩顶面，那一格也能刷怪，不用再把名字一个个列进来。
@@ -205,8 +236,27 @@ MCFMonsterParts = {
     spider = {
         body = { pxW = 228, pxH = 152, mcW = 12.000, mcH = 8.000 },
         head = { pxW = 152, pxH = 152, mcW = 8.000, mcH = 8.000 },
-        legB = { pxW = 456, pxH = 38, mcW = 24.000, mcH = 2.000 },
-        legF = { pxW = 456, pxH = 38, mcW = 24.000, mcH = 2.000 },
+        leg1 = { pxW = 304, pxH = 380, mcW = 16.000, mcH = 20.000 },
+        leg2 = { pxW = 304, pxH = 380, mcW = 16.000, mcH = 20.000 },
+        leg3 = { pxW = 304, pxH = 380, mcW = 16.000, mcH = 20.000 },
+        leg4 = { pxW = 304, pxH = 380, mcW = 16.000, mcH = 20.000 },
+        leg5 = { pxW = 304, pxH = 380, mcW = 16.000, mcH = 20.000 },
+        leg6 = { pxW = 304, pxH = 380, mcW = 16.000, mcH = 20.000 },
+        leg7 = { pxW = 304, pxH = 380, mcW = 16.000, mcH = 20.000 },
+        leg8 = { pxW = 304, pxH = 380, mcW = 16.000, mcH = 20.000 },
+        tail = { pxW = 304, pxH = 190, mcW = 16.000, mcH = 10.000 },
+    },
+    spider_boss = {
+        body = { pxW = 190, pxH = 152, mcW = 10.000, mcH = 8.000 },
+        head = { pxW = 152, pxH = 152, mcW = 8.000, mcH = 8.000 },
+        legB1 = { pxW = 380, pxH = 380, mcW = 20.000, mcH = 20.000 },
+        legB1_far = { pxW = 380, pxH = 380, mcW = 20.000, mcH = 20.000 },
+        legB2 = { pxW = 380, pxH = 380, mcW = 20.000, mcH = 20.000 },
+        legB2_far = { pxW = 380, pxH = 380, mcW = 20.000, mcH = 20.000 },
+        legF1 = { pxW = 380, pxH = 380, mcW = 20.000, mcH = 20.000 },
+        legF1_far = { pxW = 380, pxH = 380, mcW = 20.000, mcH = 20.000 },
+        legF2 = { pxW = 380, pxH = 380, mcW = 20.000, mcH = 20.000 },
+        legF2_far = { pxW = 380, pxH = 380, mcW = 20.000, mcH = 20.000 },
     },
     piglin = {
         arm = { pxW = 76, pxH = 228, mcW = 4.000, mcH = 12.000 },

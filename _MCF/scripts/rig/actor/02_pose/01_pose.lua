@@ -24,8 +24,9 @@ function __MCF_SCOPE.ActorMT:SolvePose(dt)  -- cx, cy 贴图中心（格，人�
             local as = def.poseAs
             local host = (as ~= nil) and pose[as] or nil
             if host ~= nil then
-                -- host.rot 已经是宿主乘过 swing 的最终角，这里不能再乘一次
-                rot = host.rot
+                -- host.rot 已经是宿主乘过 swing 的最终角，这里不能再乘一次；
+                -- poseAsBias 是绕自己挂点的额外偏角（手里的剑斜着拿 vs 顺着胳膊）
+                rot = host.rot + (tonumber(def.poseAsBias) or 0)
             else
                 if C ~= nil then
                     rot, ox, oy = __MCF_SCOPE.Anim.SamplePart(C, name, self.t)
