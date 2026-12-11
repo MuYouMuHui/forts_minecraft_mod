@@ -1392,7 +1392,7 @@ local function ApplyLocalHit(rec, view)
     if type(actor) ~= "table" then return end
     local vitals = MCFPlayers.Vitals
     if type(vitals) ~= "table" or type(vitals.HurtLocal) ~= "function" then return end
-    MCF_Invoke(vitals.HurtLocal, actor, def.attackDamage, "mob", tonumber(data.mcfFrame) or 0)
+    MCF_Invoke(vitals.HurtLocal, actor, def.attackDamage, "mob:" .. tostring(rec.def or "mob"), tonumber(data.mcfFrame) or 0)
 end
 --  村民死亡音效：按 mobId 记账，每只只播一次（Reset 清表）。
 --  记账不能挂在 view 上：view 会随维度切换 / 播完被销毁。

@@ -13,11 +13,11 @@ MCFMonsterConfig = {
     -- 数值口径（2026-12-08 用户反馈"攻击 TTK 太短 / 怪血太厚"）：
     --   伤害 3→2、间隔 25→32 帧（1 秒 → 1.28 秒），玩家 20 点血从"挨 7 下约 7 秒"
     --   拉长到"挨 10 下约 12.8 秒"，单只僵尸不再能瞬秒人；
-    --   血量 20→14 —— 玩家空手一下 1 点、铁剑 4 点，14 点 ≈ 4 剑，不再要砍二十下。
+    --   血量 8：开局木剑约 2 点伤害，4 刀；空手 8 下。
     zombie = {
         name = "Zombie",
         height = 1.9,          -- 碰撞体高度（格）：腿 0.675 + 躯干 0.775 + 头 0.45
-        hp = 14,
+        hp = 8,
         speed = 0.55,          -- 巡逻 / 追击速度（格/秒），比玩家慢一拍
         damage = 2,
         aggroRange = 16,       -- 索敌半径（格）
@@ -35,7 +35,7 @@ MCFMonsterConfig = {
     skeleton = {
         name = "Skeleton",
         height = 1.9,
-        hp = 14,
+        hp = 8,
         speed = 0.42,
         damage = 3,            -- 箭矢伤害（写进射弹记录，见 monsters.FireArrow；实际结算约 2）
         aggroRange = 20,
@@ -74,7 +74,7 @@ MCFMonsterConfig = {
     creeper = {
         name = "Creeper",
         height = 1.625,        -- 躯干 0.75 + 头 0.5 + 短腿 0.375
-        hp = 14,
+        hp = 7,
         speed = 0.7,
         aggroRange = 6,        -- 索敌半径（格）：用户口径"还是太大，减半"，只对凑得很近的玩家有反应
         fuseRange = 2.2,       -- 进入这个距离（格，只算水平差）就点火
@@ -95,7 +95,7 @@ MCFMonsterConfig = {
     spider = {
         name = "Spider",
         height = 1.2,
-        hp = 10,
+        hp = 6,
         speed = 0.8,           -- 蜘蛛比玩家快，逃跑要付出代价
         damage = 2,
         aggroRange = 16,
@@ -113,7 +113,7 @@ MCFMonsterConfig = {
     spider_boss = {
         name = "Spider Boss",
         height = 1.2,
-        hp = 10,
+        hp = 6,
         speed = 0.8,
         damage = 2,
         aggroRange = 16,
@@ -131,7 +131,7 @@ MCFMonsterConfig = {
     piglin = {
         name = "Piglin",
         height = 1.9,
-        hp = 16,
+        hp = 9,
         speed = 0.6,
         damage = 3,
         aggroRange = 16,
@@ -152,9 +152,9 @@ MCFMonsterConfig = {
 -- 自然生成的抽取顺序（固定数组，各端遍历顺序一致 —— pairs 的顺序不可靠，
 -- 用它抽签会让不同端刷出不同的怪）。
 MCFMonsterKinds = { "zombie", "skeleton", "creeper", "spider", "spider_boss", "piglin" }
--- 手动生成（Y 键）的抽取池：Boss 只保留注册和配置，不进入随机池
-MCFMonsterManualKinds = { "zombie", "skeleton", "creeper", "spider", "piglin" }
--- 自然刷新开关（按种类）：false = 不参与自然刷怪，手动生成（Y 键）不受影响
+-- 手动生成（Y 键）的抽取池：Boss 与猪灵不进入随机池
+MCFMonsterManualKinds = { "zombie", "skeleton", "creeper", "spider" }
+-- 自然刷新开关（按种类）：false = 不参与自然刷怪；猪灵同时不在 Y 键池，只保留注册
 MCFMonsterNaturalSpawn = {
     zombie = true,
     skeleton = true,
@@ -234,17 +234,17 @@ MCFMonsterParts = {
         legF = { pxW = 76, pxH = 114, mcW = 4.000, mcH = 6.000 },
     },
     spider = {
-        body = { pxW = 228, pxH = 152, mcW = 12.000, mcH = 8.000 },
-        head = { pxW = 152, pxH = 152, mcW = 8.000, mcH = 8.000 },
-        leg1 = { pxW = 304, pxH = 380, mcW = 16.000, mcH = 20.000 },
-        leg2 = { pxW = 304, pxH = 380, mcW = 16.000, mcH = 20.000 },
-        leg3 = { pxW = 304, pxH = 380, mcW = 16.000, mcH = 20.000 },
-        leg4 = { pxW = 304, pxH = 380, mcW = 16.000, mcH = 20.000 },
-        leg5 = { pxW = 304, pxH = 380, mcW = 16.000, mcH = 20.000 },
-        leg6 = { pxW = 304, pxH = 380, mcW = 16.000, mcH = 20.000 },
-        leg7 = { pxW = 304, pxH = 380, mcW = 16.000, mcH = 20.000 },
-        leg8 = { pxW = 304, pxH = 380, mcW = 16.000, mcH = 20.000 },
-        tail = { pxW = 304, pxH = 190, mcW = 16.000, mcH = 10.000 },
+        body = { pxW = 152, pxH = 114, mcW = 8.000, mcH = 6.000 },
+        head = { pxW = 209, pxH = 152, mcW = 11.000, mcH = 8.000 },
+        leg1 = { pxW = 304, pxH = 342, mcW = 16.000, mcH = 18.000 },
+        leg2 = { pxW = 304, pxH = 342, mcW = 16.000, mcH = 18.000 },
+        leg3 = { pxW = 304, pxH = 342, mcW = 16.000, mcH = 18.000 },
+        leg4 = { pxW = 304, pxH = 342, mcW = 16.000, mcH = 18.000 },
+        leg5 = { pxW = 304, pxH = 342, mcW = 16.000, mcH = 18.000 },
+        leg6 = { pxW = 304, pxH = 342, mcW = 16.000, mcH = 18.000 },
+        leg7 = { pxW = 304, pxH = 342, mcW = 16.000, mcH = 18.000 },
+        leg8 = { pxW = 304, pxH = 342, mcW = 16.000, mcH = 18.000 },
+        tail = { pxW = 228, pxH = 152, mcW = 12.000, mcH = 8.000 },
     },
     spider_boss = {
         body = { pxW = 190, pxH = 152, mcW = 10.000, mcH = 8.000 },
