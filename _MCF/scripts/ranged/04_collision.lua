@@ -250,10 +250,15 @@ function CO.HitPlayer(rec, x0, y0, x1, y1, frame)
     if best ~= nil and type(rec.hitPlayers) == "table" and rec.hitPlayers[best.pid] then
         return nil
     end
-    if best ~= nil and type(rec.hitPlayers) == "table" then
-        rec.hitPlayers[best.pid] = true
-    end
     return best
+end
+-- 记账「这一箭已经命中过这名玩家」：由物理层在真正消费这次命中时调用。
+-- 不能在 HitPlayer 里顺手写 —— 同一子步里动物更近时这名玩家并没有被命中，
+-- 提前记账会让他在后续子步里恒返回 nil，这一箭永远打不到他。
+function CO.MarkPlayerHit(rec, pid)
+    if rec == nil or pid == nil then return end
+    if type(rec.hitPlayers) ~= "table" then rec.hitPlayers = {} end
+    rec.hitPlayers[pid] = true
 end
 --  动物命中盒：脚底中心 + 体高 / 半宽（格）。
 --  动物比人物矮一头，盒子按最矮的鸡取再放宽一点，箭擦到边也算命中。
@@ -333,8 +338,11 @@ function CO.HitMob(rec, x0, y0, x1, y1)
     if best ~= nil and type(rec.hitMobs) == "table" and rec.hitMobs[best.mob] then
         return nil
     end
-    if best ~= nil and type(rec.hitMobs) == "table" then
-        rec.hitMobs[best.mob] = true
-    end
     return best
+end
+-- 记账「这一箭已经命中过这只生物」：同 MarkPlayerHit，由物理层在消费命中时调用。
+function CO.MarkMobHit(rec, mobId)
+    if rec == nil or mobId == nil then return end
+    if type(rec.hitMobs) ~= "table" then rec.hitMobs = {} end
+    rec.hitMobs[mobId] = true
 end

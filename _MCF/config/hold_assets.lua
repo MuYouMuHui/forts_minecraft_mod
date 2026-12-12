@@ -251,6 +251,8 @@ MCFActors.Settings.HoldAssets = {
     ["golden_spear"] = true,
     ["diamond_spear"] = true,
     ["netherite_spear"] = true,
+-- 三叉戟：手持贴图 effects/media/tool_trident.png + effects/tool_trident.lua
+    ["trident"] = true,
     ["blaze_rod"] = true,
     ["blaze_powder"] = true,
 -- 火药：手持贴图 effects/media/tool_gunpowder.png + effects/tool_gunpowder.lua

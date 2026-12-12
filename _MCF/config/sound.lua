@@ -405,10 +405,13 @@ C.CategoryTypes = {
     block = "generic",
 }
 -- 方块 material -> 类型（category 没给结果时用；深板岩优先于 rock）
+-- ★ wood 必须在这里登记：床这类 category = "functional" 的木制家具走不到
+--   category 的 planks / log 分支，只有 material 能把它归到木声组。
 C.MaterialTypes = {
     dirt = "dirt",
     stone = "stone",
     deepslate = "deepslate",
+    wood = "wood",
 }
 -- 全都没命中时的兜底类型
 C.DefaultType = "generic"

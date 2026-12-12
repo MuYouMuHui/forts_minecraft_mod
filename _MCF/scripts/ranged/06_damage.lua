@@ -171,15 +171,20 @@ function DM.IsAuthority(rec)
     if ownerClient < 0 then return true end  -- 无主箭（调试生成）：谁算都行
     return ownerClient == LocalClientIndex()
 end
+-- 穿透（piercing）层数：每命中一个目标（玩家 / 生物）消耗一层，
+-- 层数用尽后让物理层在本次命中后销毁这支箭。
+-- 只处理显式写了 pierceLeft 的弩箭，避免把忠诚三叉戟的 pierce 状态一起吃掉。
+-- ★ 必须玩家和生物共用这一处：以前只在 OnHitPlayer 里扣，穿透 I 的弩箭
+--   可以无限穿过一整排动物（层数永不归零）。
+function DM.ConsumePierce(rec)
+    if rec == nil or rec.pierceLeft == nil then return end
+    local left = math.floor(tonumber(rec.pierceLeft) or 0) - 1
+    rec.pierceLeft = left
+    if left <= 0 then rec.pierce = false end
+end
 function DM.OnHitPlayer(rec, hit, frame)
     if rec == nil or hit == nil then return end
--- 穿透（piercing）：每命中一名玩家消耗一层；层数用尽后让物理层在本次命中后销毁。
--- 只处理显式写了 pierceLeft 的弩箭，避免把忠诚三叉戟的 pierce 状态一起吃掉。
-    if rec.pierceLeft ~= nil then
-        local left = math.floor(tonumber(rec.pierceLeft) or 0) - 1
-        rec.pierceLeft = left
-        if left <= 0 then rec.pierce = false end
-    end
+    DM.ConsumePierce(rec)
 -- 零伤害射弹（末影珍珠等）：完全跳过伤害/击退/火花（命中钩子在 03_physics 已接手）
     if (tonumber(rec.damage) or 0) <= 0 then return end
     local charge = tonumber(rec.charge) or 0
@@ -263,6 +268,7 @@ end
 -- 各端读同一份 data 扣同一次血。动物没有护甲 / 抗性，不必分端权威判定。
 function DM.OnHitMob(rec, hit, frame)
     if rec == nil or type(hit) ~= "table" or hit.mob == nil then return end
+    DM.ConsumePierce(rec)
     if (tonumber(rec.damage) or 0) <= 0 then return end
     local charge = tonumber(rec.charge) or 0
     local dmg = select(1, DM.DamageFor(rec, charge))

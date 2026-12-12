@@ -110,6 +110,9 @@ local function RestSupport(rec)
 -- 每帧被勾取方贴到目标位置（scripts/fishing_rod.lua 的 BobberStep），
 -- 下方没方块是常态，解除 resting 反而会让鱼饵掉下去
     if rec.hookedPid ~= nil or rec.hookedProjId ~= nil then return end
+-- 插住的三叉戟也是"钉在方块里"：插在竖直墙上时下方本来就没方块，
+-- 走支撑复检会把它当成悬空放下去，所以整段跳过。
+    if rec.landed == true then return end
     local col, row = CellOf(rec.x, rec.y)
     if col == nil then return end
     local up = UpSign()
@@ -169,7 +172,19 @@ local function MoveAndCollide(rec, dt, frame)
                 if okM and type(gotM) == "table" then mobHit = gotM end
             end
             if mobHit ~= nil and (hit == nil or mobHit.t < hit.t) then
-                if type(__MCF_SCOPE.Damage) == "table"
+-- 记账只在这里做（真正消费了这次命中）：碰撞查询本身不写已命中表，
+-- 否则同一子步里被判给更近目标的另一方会被永久排除。
+                if type(__MCF_SCOPE.Collision) == "table"
+                    and type(__MCF_SCOPE.Collision.MarkMobHit) == "function" then
+                    __MCF_SCOPE.Collision.MarkMobHit(rec, mobHit.mob)
+                end
+                local mobHandled = false
+                local mobDef = DefOf(rec)
+                if mobDef ~= nil and type(mobDef.onHitMob) == "function" then
+                    local okMh, mh = MCF_Invoke(mobDef.onHitMob, rec, mobHit, frame)
+                    mobHandled = (okMh and mh == true)
+                end
+                if mobHandled ~= true and type(__MCF_SCOPE.Damage) == "table"
                     and type(__MCF_SCOPE.Damage.OnHitMob) == "function" then
                     MCF_Invoke(__MCF_SCOPE.Damage.OnHitMob, rec, mobHit, frame)
                 end
@@ -190,6 +205,10 @@ local function MoveAndCollide(rec, dt, frame)
                 if handled ~= true and type(__MCF_SCOPE.Damage) == "table"
                     and type(__MCF_SCOPE.Damage.OnHitPlayer) == "function" then
                     __MCF_SCOPE.Damage.OnHitPlayer(rec, hit, frame)
+                end
+                if type(__MCF_SCOPE.Collision) == "table"
+                    and type(__MCF_SCOPE.Collision.MarkPlayerHit) == "function" then
+                    __MCF_SCOPE.Collision.MarkPlayerHit(rec, hit.pid)
                 end
                 if rec.pierce ~= true then
                     PJ.Destroy(rec.id, 2)

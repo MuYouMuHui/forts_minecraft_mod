@@ -145,6 +145,11 @@ function DR.Frame(timeDelta)
         if type(def) == "table" and def.rotateToVelocity == false then
             return nil, nil
         end
+--  插住的三叉戟：速度已清零，按落地瞬间记下的方向摆（否则会突然转回水平）
+        if type(rec) == "table" and rec.landed == true
+            and tonumber(rec.landDirX) ~= nil then
+            return AimDir(tonumber(rec.landDirX) or 1, tonumber(rec.landDirY) or 0)
+        end
         return AimDir(vx, vy)
     end
     for i = 1, #ids do

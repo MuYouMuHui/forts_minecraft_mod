@@ -457,15 +457,34 @@ local function TridentCfg()
     local cfg = T.Cfg()
     return type(cfg.Trident) == "table" and cfg.Trident or {}
 end
--- 落地：在本机视图可见时生成一颗掉落物（只有发射端会调，key 里带射弹身份）
-local function TridentDrop(rec)
+-- 落地：把三叉戟**留在世界里**当实体（而不是立刻变成漂浮的掉落物）。
+-- 插住的这段时间射弹记录继续存在（resting），05_draw 照常画那张侧视贴图，
+-- 玩家走过去由 Pickup.Tick 走拾取把物品收进背包，然后 ClearLanded 收掉实体。
+-- 忠诚 > 0 不走这里：它直接进入回飞状态。
+local function TridentLand(rec, col, row)
     if rec == nil or type(rec.x) ~= "number" then return false end
-    if type(mcf_items_drop_from_player) ~= "function" then return false end
-    local key = "trident_" .. tostring(rec.owner) .. "_" .. tostring(rec.born) .. "_"
-        .. tostring(math.floor(rec.x))
-    return mcf_items_drop_from_player("trident", 1, rec.x, rec.y, key,
-        0, 0, 0.4, 0.94, math.floor(tonumber(rec.dim) or 0),
-        rec.itemDur, rec.ench) == true
+    -- 先记下落地瞬间的朝向：插住的这段表现要靠它，清零速度以后就没有了
+    local vx, vy = tonumber(rec.vx) or 0, tonumber(rec.vy) or 0
+    local len = math.sqrt(vx * vx + vy * vy)
+    if len > 1e-6 then
+        rec.landDirX, rec.landDirY = vx / len, vy / len
+    else
+        rec.landDirX, rec.landDirY = (tonumber(rec.landDirX) or 1), 0
+    end
+    rec.resting = true
+    rec.vx, rec.vy = 0, 0
+    rec.gravity = 0
+    rec.drag = 0
+    rec.landed = true
+    rec.landCol, rec.landRow = col, row
+    -- 插住期间不再吃"飞行寿命"：重新起算一个停留窗口，窗口走完才消失
+    local now = 0
+    if type(data) == "table" then now = math.floor(tonumber(data.mcfFrame) or 0) end
+    rec.born = now
+    rec.lifeFrames = math.floor(Num(TridentCfg().LandedLifeFrames, 25 * 60, 25, 25 * 600))
+    rec.pickupAtFrame = now
+        + math.floor(Num(TridentCfg().LandedPickupDelayFrames, 25 * 0.5, 0, 25 * 30))
+    return true
 end
 local function TridentHitTerrain(rec, col, row, frame)
     if rec == nil then return true end
@@ -476,8 +495,8 @@ local function TridentHitTerrain(rec, col, row, frame)
         rec.vx, rec.vy = 0, 0
         return "rest"
     end
-    if IsAuthorityFor(rec.owner) then TridentDrop(rec) end
-    return true
+    TridentLand(rec, col, row)
+    return "rest"
 end
 local function TridentHitPlayer(rec, hit, frame)
     if rec == nil then return true end
@@ -511,19 +530,107 @@ local function TridentHitPlayer(rec, hit, frame)
         rec.pierce = true
         rec.resting = true
         rec.vx, rec.vy = 0, 0
+    else
+-- 没忠诚：命中后停在这一刀的位置，钉在世界里等主人过去捡（原版口径）。
+-- 用 landed 标记接管（和撞地形落地同一套停留 / 拾取 / 到期逻辑），
+-- 而不是 pierce 穿过去 —— 原版三叉戟打中目标就停，不会连穿。
+        TridentLand(rec, nil, nil)
+        rec.pierce = true          -- 让物理层这一帧别销毁它
     end
     return false
 end
+-- 插住的三叉戟到点消失：只有发射端在权威侧把它"交还"给世界（变成一颗掉落物），
+-- 其它端什么都不做，随射弹销毁一起消失。
 local function TridentExpire(rec, frame)
     if rec == nil then return end
     -- 回收态（忠诚回飞 / 已交还）不落地：它已经回到主人背包，再掉一颗就是复制
     if rec.returning == true then return end
-    if IsAuthorityFor(rec.owner) then TridentDrop(rec) end
+    -- 插住窗口走完：还没有人捡，就交还给物品系统（而不是凭它凭空消失）
+    if rec.landed == true and rec.claimed ~= true then
+        if IsAuthorityFor(rec.owner) then
+            if type(mcf_items_drop_from_player) == "function" then
+                local key = "trident_" .. tostring(rec.owner) .. "_"
+                    .. tostring(rec.id)
+                MCF_Invoke(mcf_items_drop_from_player, "trident", 1, rec.x, rec.y,
+                    key, 0, 0, 0.4, 0.94, math.floor(tonumber(rec.dim) or 0),
+                    rec.itemDur, rec.ench)
+            end
+        end
+    end
+end
+-- 插住的三叉戟：找最近的、能捡的玩家（同维度、活着、在半径内）。
+-- 只在权威端调用：判定结果写进共享 rec.claimed，其它端跟着收实体。
+function T.TridentNearby(rec, frame)
+    if type(data) ~= "table" or type(data.mcfPlayers) ~= "table"
+        or type(data.mcfPlayers.byId) ~= "table" then return nil end
+    local cell = 128
+    if type(Grid) == "table" and type(Grid.Grid) == "table" then
+        cell = tonumber(Grid.Grid.cellSize) or 128
+    end
+    if not (cell > 0) then cell = 128 end
+    local radius = Num(TridentCfg().LandedPickupRadius, 1.6, 0.1, 20) * cell
+    local dim = math.floor(tonumber(rec.dim) or 0)
+    local rx, ry = tonumber(rec.x) or 0, tonumber(rec.y) or 0
+    local best, bestD = nil, radius
+    for key, p in pairs(data.mcfPlayers.byId) do
+        if type(p) == "table" and p.online ~= false then
+            local pid = tonumber(p.id or key)
+            local v = p.vitals
+            local dead = type(v) == "table" and v.dead == true
+            local pdim = math.floor(tonumber(p.worldIndex) or 0)
+            if pid ~= nil and pid > 0 and not dead and pdim == dim
+                and tonumber(p.x) ~= nil then
+                local dx = (tonumber(p.x) or 0) - rx
+                local dy = (tonumber(p.y) or 0) - ry
+                local d = math.sqrt(dx * dx + dy * dy)
+                if d <= bestD then best, bestD = pid, d end
+            end
+        end
+    end
+    return best
+end
+-- 把这只三叉戟交还给捡到的人（带耐久 / 附魔）。
+-- 复用忠诚回收那条通路：它已经把"耐久缺省 = 满耐久"和跨脚本参数不能留空
+-- 这两件事处理好了。
+local function TridentHandOver(rec, pid)
+    if type(MCF_CallScript) ~= "function" or type(MCF_Target) ~= "function" then
+        return false
+    end
+    local pack = ""
+    if type(MCF_ENCH) == "table" and type(MCF_ENCH.Pack) == "function" then
+        pack = MCF_ENCH.Pack(rec.ench) or ""
+    end
+    local payload = string.format("%d|%s|%s", math.floor(tonumber(pid) or 0),
+        tostring(math.floor(tonumber(rec.itemDur) or 0)), pack)
+    local ok, res = MCF_Invoke(MCF_CallScript, MCF_Target("_mcf_enchant"), -1,
+        "MCF_EnchantTridentReturn", { payload }, nil)
+    return ok and res == true
 end
 -- 忠诚回飞：每帧把速度改成"朝主人方向"，靠近后交还背包并销毁这只射弹。
 -- 位置与速度是共享射弹字段，各端按同一份物理帧算出同一结果（确定性）。
 local function TridentStep(rec, frame)
-    if rec == nil or rec.returning ~= true then return end
+    if rec == nil then return end
+    if rec.landed == true and rec.returning ~= true then
+        -- 插住的三叉戟：等过冷却后扫一遍附近的玩家，谁先走到就算谁的。
+        -- 交还只在权威端做（和忠诚回飞同一套归属判断），
+        -- 其它端只看共享字段 rec.claimed 收掉实体。
+        if rec.claimed ~= true then
+            local now = math.floor(tonumber(frame) or 0)
+            local due = tonumber(rec.pickupAtFrame) or 0
+            if now >= due then
+                local who = nil
+                if IsAuthorityFor(rec.owner) then who = T.TridentNearby(rec, now) end
+                if who ~= nil then
+                    rec.claimed = true
+                    rec.claimedBy = who
+                    TridentHandOver(rec, who)
+                    rec.lifeFrames = 0   -- 下一帧到期即销毁（Expire 见到 claimed 不再掉物品）
+                end
+            end
+        end
+        return
+    end
+    if rec.returning ~= true then return end
     local ownerPid = tonumber(rec.returnOwner or rec.owner) or 0
     local rec2 = nil
     if type(data) == "table" and type(data.mcfPlayers) == "table"
@@ -712,11 +819,10 @@ local function RegisterAll()
     })
     local tri = TridentCfg()
     R.Defs.RegisterArrow("trident", {
-        texture = "trident.png",
-        effect = "trident",       -- 飞行贴图：effects/proj_trident.lua
-        length = 0.95,
-        hitRadius = 0.28,         -- 命中半径取视觉宽度的一半多一点（原版口径偏宽容）
--- 旋转偏移沿用弓的口径（90 度）：贴图是竖直戟身，按速度朝上/朝下摆都要补这一角
+        texture = "proj_trident.png",
+        effect = "trident",       -- 飞行贴图：effects/proj_trident.lua（侧视整戟，戟尖朝右）
+        length = 1.5,             -- 与 proj_trident.lua 的 length 同口径，视觉与判定一致
+        hitRadius = 0.30,         -- 命中半径取视觉宽度的一半（侧视戟身不宽）
         speed = Num(tri.ThrowSpeed, 18, 1, 200),
         gravity = Num(tri.ThrowGravity, 12, 0, 70),
         drag = 0,
