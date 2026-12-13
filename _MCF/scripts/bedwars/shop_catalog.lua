@@ -185,6 +185,24 @@ local function ItemExists(item)
     if type(list) == "table" and list[item] ~= nil then return true end
     return false
 end
+-- 附魔拓展（_MCF_enchant）是否装载：团队附魔增效商品依赖它的词条与界面。
+-- 判据优先问物品模块的 EnchantAddonActive（编号 / 名字两种写法都试过），
+-- 拿不到引擎结论时按"已装载"处理 —— 宁可放行也不要误禁。
+local function EnchantAddonActive()
+    if type(MCFItems) == "table" and type(MCFItems.EnchantAddonActive) == "function" then
+        local ok, active = MCF_Invoke(MCFItems.EnchantAddonActive)
+        if ok and active ~= nil then return active == true end
+    end
+    if type(ModActive) ~= "function" then return true end
+    local numbered, named
+    local ok, active = MCF_Invoke(ModActive, "3850058325")
+    if ok then numbered = active == true end
+    ok, active = MCF_Invoke(ModActive, "_MCF_enchant")
+    if ok then named = active == true end
+    if numbered == true or named == true then return true end
+    if numbered == false or named == false then return false end
+    return true
+end
 -- 取配置表（缺失时补一个空表，保证后续一定拿到 table）
 local function Cfg()
     if type(Grid) ~= "table" then return nil end
@@ -827,12 +845,15 @@ local function ValidateImpl()
         MCF_Invoke(MCFItems.ApplyModeItems, "bedwars")
     end
     local startDiag = #diagnostics + 1
+    -- 附魔拓展结论整轮只问一次（各端同一帧读同一个引擎状态，结果一致）
+    local addonActive = EnchantAddonActive()
     -- 此时物品 / 方块注册表已就绪，重新解析名字（装载期可能只拿到 id）
     for i = 1, #pageList do
         ApplyPageLabels(pageList[i])
     end
     for i = 1, #skuList do
         local sku = skuList[i]
+        sku.invalidReason = nil
         ApplySkuLabels(sku)
         if ItemExists(sku.item) then
             sku.invalid = false
@@ -858,6 +879,14 @@ local function ValidateImpl()
                     break
                 end
             end
+        end
+-- 团队附魔增效：没装附魔拓展（_MCF_enchant）就整条下架。
+-- 词条写入 / 护具补丁 / 附魔书图标全由那个拓展提供，缺它再买只会拿到空档位。
+        if sku.invalid ~= true and type(sku.teamEnchant) == "table" and not addonActive then
+            sku.invalid = true
+            sku.invalidReason = "enchant"
+            Diag("SKU_ENCHANT_ADDON_MISSING", "info", sku.source_page, sku.id,
+                "enchant addon not active; team enchant sku disabled")
         end
     end
     UpdateSkuIndex()

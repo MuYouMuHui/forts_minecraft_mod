@@ -7,12 +7,11 @@ Vote = Vote or {}
 Vote.config = {
 -- 启用同步投票：房主与客户端在同一个共同事件里采用结果
     Enabled = true,
--- 两段各自的投票时长（秒）
--- 需求：模式投票 30 秒；模式结算后再给详情投票 30 秒。
+-- 两段各自的投票时长（秒）：模式投票 15 秒；模式结算后再给详情投票 15 秒。
 -- 两者都写在这里而不是散在文件里，改节奏只改这一处。
-    ModeTimeoutSeconds = 30,
-    DetailTimeoutSeconds = 30,
-    TimeoutSeconds = 30,
+    ModeTimeoutSeconds = 15,
+    DetailTimeoutSeconds = 15,
+    TimeoutSeconds = 15,
 -- Forts 固定 25 帧/秒，用来把秒换算成帧
     FramesPerSecond = 25,
 -- 无人投票 / 某组一张票都没有时用哪个选项（第一轮 = 模式）

@@ -29,6 +29,8 @@ function T.Cfg()
     cfg.FireCharge = type(c.FireCharge) == "table" and c.FireCharge or {}
     cfg.TNT = type(c.TNT) == "table" and c.TNT or {}
     cfg.WindCharge = type(c.WindCharge) == "table" and c.WindCharge or {}
+    -- 三叉戟：投掷 / 插住 / 拾取参数（config/explosion.lua 的 Trident 段）
+    cfg.Trident = type(c.Trident) == "table" and c.Trident or {}
     return cfg
 end
 -- 本机身份 / 权威端（与 ranged/06_damage.lua、explosion.lua 同口径）
@@ -461,16 +463,58 @@ end
 -- 插住的这段时间射弹记录继续存在（resting），05_draw 照常画那张侧视贴图，
 -- 玩家走过去由 Pickup.Tick 走拾取把物品收进背包，然后 ClearLanded 收掉实体。
 -- 忠诚 > 0 不走这里：它直接进入回飞状态。
+local function Cell()
+    local cell = 128
+    if type(Grid) == "table" and type(Grid.Grid) == "table" then
+        cell = tonumber(Grid.Grid.cellSize) or 128
+    end
+    if not (cell > 0) then cell = 128 end
+    return cell
+end
 local function TridentLand(rec, col, row)
     if rec == nil or type(rec.x) ~= "number" then return false end
     -- 先记下落地瞬间的朝向：插住的这段表现要靠它，清零速度以后就没有了
     local vx, vy = tonumber(rec.vx) or 0, tonumber(rec.vy) or 0
     local len = math.sqrt(vx * vx + vy * vy)
-    if len > 1e-6 then
-        rec.landDirX, rec.landDirY = vx / len, vy / len
-    else
-        rec.landDirX, rec.landDirY = (tonumber(rec.landDirX) or 1), 0
+    local dx, dy = 1, 0
+    if len > 1e-6 then dx, dy = vx / len, vy / len end
+    if dx ~= dx or dy ~= dy then dx, dy = 1, 0 end
+    -- ① 和箭矢走同一条"贴到撞击面"的路（ranged/08_stuck.SurfacePoint）：
+    --    位置取那一面的表面点、方向取该面的法线（= 往方块里面扎的方向）。
+    --    需求 2026-12-13：三叉戟要"和箭矢一样插在方块上"，不能停在碰撞点
+    --    （点是扎进格心 ~1/8 格才停的，那时整根戟已经半截埋进墙里）。
+    local aligned = false
+    if col ~= nil and row ~= nil and type(R) == "table"
+        and type(R.Stuck) == "table"
+        and type(R.Stuck.SurfacePoint) == "function" then
+        local okS, sx, sy, sdx, sdy = MCF_Invoke(R.Stuck.SurfacePoint,
+            rec.x, rec.y, vx, vy, col, row)
+        sx = tonumber(sx)
+        sy = tonumber(sy)
+        if okS == true and sx ~= nil and sy ~= nil then
+            -- 只吃"法线那一轴"的表面坐标：SurfacePoint 会把另一轴也吸到格心
+            -- （箭矢口径 —— 一支 0.85 格的箭吸 0.5 格看不出来），
+            -- 三叉戟 1.5 格长，吸过去会明显"跳半格"，所以另一轴保持原值。
+            local sdxN, sdyN = tonumber(sdx) or dx, tonumber(sdy) or dy
+            if math.abs(sdxN) >= math.abs(sdyN) then
+                rec.x = sx
+            else
+                rec.y = sy
+            end
+            dx, dy = sdxN, sdyN
+            aligned = true
+        end
     end
+    -- ② 沿插入方向的反向把中心拉出来 LandedStickOut 格：
+    --    贴图以**中心**为锚、整根 1.5 格长；正好停在表面点时是"半截在外半截在内"，
+    --    拉出 0.4 格 = 戟尖扎进方块约 0.35 格（(1.5 / 2) − 0.4），露在外面的是戟身。
+    local outCells = Num(TridentCfg().LandedStickOut, 0.4, 0, 1.5)
+    if aligned and outCells > 0 then
+        local cell = Cell()
+        rec.x = rec.x - dx * outCells * cell
+        rec.y = rec.y - dy * outCells * cell
+    end
+    rec.landDirX, rec.landDirY = dx, dy
     rec.resting = true
     rec.vx, rec.vy = 0, 0
     rec.gravity = 0
@@ -617,14 +661,23 @@ local function TridentStep(rec, frame)
         if rec.claimed ~= true then
             local now = math.floor(tonumber(frame) or 0)
             local due = tonumber(rec.pickupAtFrame) or 0
+            -- 交还失败后的重试间隔：不要每帧都刷一遍跨脚本调用
+            if now < (tonumber(rec.pickupRetryFrame) or 0) then return end
             if now >= due then
                 local who = nil
                 if IsAuthorityFor(rec.owner) then who = T.TridentNearby(rec, now) end
                 if who ~= nil then
-                    rec.claimed = true
-                    rec.claimedBy = who
-                    TridentHandOver(rec, who)
-                    rec.lifeFrames = 0   -- 下一帧到期即销毁（Expire 见到 claimed 不再掉物品）
+                    -- ★ 先交还、成功了才算"领走"：旧写法先写 rec.claimed 再调用，
+                    -- 一旦跨脚本调用失败（拓展模组没装 / 嵌套调用被丢弃）就会
+                    -- 把三叉戟当场销毁，谁都拿不到。现在失败就留着下次再试。
+                    local given = TridentHandOver(rec, who)
+                    if given then
+                        rec.claimed = true
+                        rec.claimedBy = who
+                        rec.lifeFrames = 0   -- 下一帧到期即销毁（Expire 见到 claimed 不再掉物品）
+                    else
+                        rec.pickupRetryFrame = now + 25   -- 1 秒后再试
+                    end
                 end
             end
         end

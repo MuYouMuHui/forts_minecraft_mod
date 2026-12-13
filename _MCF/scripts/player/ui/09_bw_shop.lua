@@ -566,7 +566,11 @@ end
 -- 点击仍然要给出拒绝提示（不静默）。
 function S.IsDisabled(sku, level)
     if type(sku) ~= "table" then return false, nil end
-    if sku.invalid == true then return true, "invalid" end
+    if sku.invalid == true then
+-- 缺附魔拓展单独一个原因：点击提示要说清缺的是什么，不能笼统写"物品未注册"
+        if sku.invalidReason == "enchant" then return true, "no_enchant" end
+        return true, "invalid"
+    end
 -- 团队附魔增效：已买过的档（含更低档）永久灰掉；跳档购买也要灰掉并给出原因
     if type(sku.teamEnchant) == "table" then
         local kind = sku.teamEnchant.kind
@@ -843,9 +847,15 @@ function S.SkuTipRows(sku)
         end
     end
     if sku.invalid == true then
+        local text = Lang("mcf_shop_invalid_item",
+            "商品未上架（物品未注册）", "Item unavailable (not registered)")
+        if sku.invalidReason == "enchant" then
+            text = Lang("mcf_shop_need_enchant",
+                "需要附魔拓展（_MCF_enchant）才能购买",
+                "Requires the Enchantment add-on to buy")
+        end
         rows[#rows + 1] = {
-            text = Lang("mcf_shop_invalid_item",
-                "商品未上架（物品未注册）", "Item unavailable (not registered)"),
+            text = text,
             colour = RED_COLOUR,
             style = style,
         }
@@ -1279,6 +1289,10 @@ function S.Buy(skuId)
             if reason == "invalid" then
                 S.SetStatus(Lang("mcf_shop_invalid_item",
                     "商品未上架（物品未注册）", "Item unavailable (not registered)"), RED_COLOUR)
+            elseif reason == "no_enchant" then
+                S.SetStatus(Lang("mcf_shop_need_enchant",
+                    "需要附魔拓展（_MCF_enchant）才能购买",
+                    "Requires the Enchantment add-on to buy"), RED_COLOUR)
             elseif reason == "stock" then
                 S.SetStatus(string.format(
                     Lang("mcf_shop_deny_stock", "本店该商品已售完（上限 %d）",

@@ -154,6 +154,27 @@ MCFExplosion.config = {
         Life = 8,
         Cooldown = 1.0,        -- 投掷冷却（秒）；0 = 无冷却
     },
+-- ★ 三叉戟（投掷 / 插住 / 拾取）：scripts/throwables.lua 的 TridentCfg() 读的就是这张表。
+-- 为什么要有这一段：旧版这里没有 Trident 段，TridentCfg() 永远返回空表，
+-- 于是所有数值都走代码里的硬编码兜底；而 _MCF_enchant/config/enchants.lua 里
+-- 的 Trident 段是**另一个脚本状态**的配置，本模组读不到（也改不动投掷手感）。
+-- 这里的数值与附魔模组那份保持一致，改手感只改这一处即可。
+    Trident = {
+        damage = 8,                  -- 命中伤害（再按命中速度曲线缩放，见 ranged/06_damage）
+        ThrowSpeed = 18,             -- 出手初速（格/秒）
+        ThrowGravity = 12,           -- 飞行重力（格/秒²）
+        ThrowLife = 8,               -- 飞行寿命（秒）
+        ThrowCooldown = 0.6,         -- 出手冷却（秒）
+        ImpalingBonus = 2.5,         -- 穿刺（impaling）每级追加伤害
+        LoyaltyReturnSpeed = 26,     -- 忠诚回飞的接近速度（格/秒）
+        -- 插住（landed）之后：
+        LandedPickupDelayFrames = 13,-- 落地后多少物理帧才能捡（约 0.5 秒）
+        LandedPickupRadius = 1.6,    -- 拾取半径（格）
+        LandedLifeFrames = 1500,     -- 插住存在时间（物理帧，约 60 秒），没人捡才变掉落物
+        -- 插进方块后往外退多少格：贴图以中心为锚、整根 1.5 格长，
+        -- 0.4 = 戟尖扎进去约 0.35 格、外面露着戟身（0 = 半截埋进墙里）。
+        LandedStickOut = 0.4,
+    },
 -- ★ 冲击波推动附近射弹（需求：爆炸对箭矢 / 火焰弹 / 其他点燃 TNT 造成冲击）：
 -- Radius = 冲击半径（格）；Speed = 爆心初速（格/秒），按 1 − 0.7×dist/radius 衰减
 -- （与伤害衰减同形）。被冲到的静止射弹（落地的 TNT / 鱼饵）会苏醒继续飞。

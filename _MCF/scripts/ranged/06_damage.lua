@@ -341,9 +341,11 @@ function DM.OnHitTerrain(rec, col, row, frame)
         })
     end
 -- 插住的箭（60 秒）
+-- ★ owner 一并传下去：插住的箭要"走近回收"（2026-12-13 需求），
+--   回收裁决放在箭主人那一端（和插住的三叉戟同一套归属判断）。
     if visualOk and type(S) == "table"
         and type(S.StickTerrain) == "function" then
         MCF_Invoke(S.StickTerrain,
-            x, y, dirX, dirY, col, row)
+            x, y, dirX, dirY, col, row, tonumber(rec.owner) or 0)
     end
 end

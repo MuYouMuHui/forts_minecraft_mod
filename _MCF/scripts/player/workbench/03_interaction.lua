@@ -500,9 +500,19 @@ function __MCF_SCOPE.WB.UpdateTooltip()
     end
 -- key 为 nil（没指着任何格子）时 UpdateTooltip 自己会收起提示框。
 -- 建 / 删提示框控件必须在屏幕帧里做（背包 OnFrame 的 RunScreen 同理）。
+-- 提示引擎靠 MCFModules.inventory_ui.UI.actorId 找当前人物（CurrentActor），
+-- 那个字段只由背包面板在 Show / Refresh 里写；工作台打开时背包已经关掉，
+-- 这里临时借用一次，否则 EntryForKey 拿不到人物，物品栏那 36 格没有悬停信息。
+    local prevId, prevKey = UI_SCOPE.UI.actorId, UI_SCOPE.UI.playerKey
+    local actor = __MCF_SCOPE.WB.actor
+    if actor ~= nil then
+        UI_SCOPE.UI.actorId = actor.id
+        UI_SCOPE.UI.playerKey = actor.playerId or actor.id
+    end
     __MCF_SCOPE.WithScreen(function()
         MCF_Invoke(UI_SCOPE.UI.UpdateTooltip, key, mx, my)
     end)
+    UI_SCOPE.UI.actorId, UI_SCOPE.UI.playerKey = prevId, prevKey
 end
 -- Shift 批量转移拖动：沿轨迹采样，把扫过的格子逐格搬（方向由拖动起点锁定）。
 -- 返回是否有搬动

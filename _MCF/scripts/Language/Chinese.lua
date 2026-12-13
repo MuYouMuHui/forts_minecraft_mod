@@ -69,6 +69,7 @@ MCF_Language.Add("Chinese", {
 -- 第二段：详情分组
     detail_group_terrain = "地形",
     detail_group_terrain_hint = "本局地面怎么来（用原图 / 按种子重新生成）",
+    detail_group_terrain_hint_regen = "本局地面按种子重新生成（不再使用原图地形）",
     detail_group_protect = "发育保护",
     detail_group_protect_hint = "开局这段时间内双方不能互相攻击",
     detail_group_respawn = "复活时间",
@@ -470,6 +471,7 @@ MCF_Language.Add("Chinese", {
     mcf_shop_deny_stock = "本店该商品已售完（上限 %d）",
     mcf_shop_stock_left = "剩余 %d",
     mcf_shop_invalid_item = "商品未上架（物品未注册）",
+    mcf_shop_need_enchant = "需要附魔拓展（_MCF_enchant）才能购买",
     mcf_shop_price = "经验购买 %d 级",
     mcf_shop_empty_page = "本页暂无商品",
     mcf_shop_count = "数量 x%d",

@@ -2,7 +2,7 @@
 -- 这一份是"投票界面上能看到什么"的唯一真源：
 -- · Modes 第一轮模式投票的 3 个选项（顺序 = 平票优先序）
 -- · Detail 第二轮详情投票按模式分组；同一次界面里把所有组一起投
--- 生存对抗 5 组：地形 / 保护 / 复活 / 掉落 / 空间遮罩
+-- 生存对抗 6 组：地形 / 保护 / 复活 / 掉落 / 空间遮罩 / 连锁（地形组不含原图档，见 Survival）
 -- 饥饿游戏 3 组：保护 / 毒圈 / 箱内物品数（箱子数量自动计算，不投票）
 -- 起床战争 2 组：岛屿数量 / 死亡经验（保留 · 一半 · 全部）
 -- · Hunger 饥饿游戏的收缩区 / 箱子 / 阵营参数
@@ -18,10 +18,10 @@
 -- 只有 _MCF 自己消费（scripts/vote/maskvote.lua），不下发给 _MCF_actors。
 Mode = Mode or {}
 Mode.config = {
--- 模式投票时长（秒）。需求：初始模式投票 30 秒。
-    VoteSeconds = 30,
--- 详情投票时长（秒）。需求：模式结算之后再给 30 秒。
-    DetailVoteSeconds = 30,
+-- 模式投票时长（秒）：15 秒。
+    VoteSeconds = 15,
+-- 详情投票时长（秒）：模式结算之后再给 15 秒。
+    DetailVoteSeconds = 15,
 -- 通用开关：这些模式的第二轮详情投票暂时关闭（true = 跳过，直接采用默认值）。
 -- 起床战争已启用：这里不再列 bedwars，且 BedWars.DetailVoteEnabled = true。
 -- 保留这张表是为了以后其它模式也能一行禁用。
@@ -33,13 +33,15 @@ Mode.config = {
     DefaultOption = "survival",
 -- 第一轮：模式
 -- terrain 字段是"这个模式固定用哪套地形生成"，nil / "detail" = 由详情投票的地形组决定。
+-- 顺序 = 投票界面上卡片的从左到右顺序，也是平票时的优先序：
+-- 起床战争 → 饥饿游戏 → 生存对抗。
     Modes = {
         {
-            id = "survival",
-            label_key = "mode_survival",
-            desc_key = "mode_survival_desc",
-            thumb = "MCFV_THUMB_MODE_SURVIVAL",
-            terrain = "detail",
+            id = "bedwars",
+            label_key = "mode_bedwars",
+            desc_key = "mode_bedwars_desc",
+            thumb = "MCFV_THUMB_MODE_BEDWARS",
+            terrain = "skyisland",
         },
         {
             id = "hunger",
@@ -49,11 +51,11 @@ Mode.config = {
             terrain = "hunger_hills",
         },
         {
-            id = "bedwars",
-            label_key = "mode_bedwars",
-            desc_key = "mode_bedwars_desc",
-            thumb = "MCFV_THUMB_MODE_BEDWARS",
-            terrain = "skyisland",
+            id = "survival",
+            label_key = "mode_survival",
+            desc_key = "mode_survival_desc",
+            thumb = "MCFV_THUMB_MODE_SURVIVAL",
+            terrain = "detail",
         },
     },
 -- 第二轮：详情分组
@@ -308,6 +310,13 @@ Mode.config = {
 -- 或 detail.lua 的固定值即可调整；投票 UI 按配置动态生成，删组即少一组。
         },
     },
+}
+-- 生存对抗配置
+Mode.config.Survival = {
+-- 地形组是否保留「地图地形」（原图，value = "map"）这一档。
+-- false = 地形组只留丘陵三档（小 / 大 / 极端），本局一定按种子重新生成地形，
+-- 默认档因此变成丘陵·小；改回 true 即恢复四档（含原图地形）。
+    TerrainMapOption = false,
 }
 -- 饥饿游戏配置（收缩区 / 箱子 / 阵营）
 Mode.config.Hunger = {

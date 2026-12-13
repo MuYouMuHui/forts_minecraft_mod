@@ -69,6 +69,7 @@ MCF_Language.Add("English", {
 -- stage 2: detail groups
     detail_group_terrain = "Terrain",
     detail_group_terrain_hint = "where this round's ground comes from",
+    detail_group_terrain_hint_regen = "ground is regenerated from a seed (map terrain is off)",
     detail_group_protect = "Protection",
     detail_group_protect_hint = "no damage between teams for this long",
     detail_group_respawn = "Respawn",
@@ -470,6 +471,7 @@ MCF_Language.Add("English", {
     mcf_shop_deny_stock = "Sold out at this shop (limit %d)",
     mcf_shop_stock_left = "%d left",
     mcf_shop_invalid_item = "Item unavailable (not registered)",
+    mcf_shop_need_enchant = "Requires the Enchantment add-on to buy",
     mcf_shop_price = "Buy with %d Lv",
     mcf_shop_empty_page = "No items on this page",
     mcf_shop_count = "Amount x%d",

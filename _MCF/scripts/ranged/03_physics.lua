@@ -318,5 +318,13 @@ function PH.Step(frame)
     if type(SY) == "table" and type(SY.Step) == "function" then
         MCF_Invoke(SY.Step, frame)
     end
+-- ★ 插住的箭"走近回收"扫描（ranged/08_stuck.SE.StepStuck）：
+-- 放在物理帧里是因为它要**发东西进背包**（共享状态变更），显示帧不能改共同状态；
+-- 各端每帧都跑，但只有箭主人那一端会真的发物品，别的端只看别人发的回收事件。
+-- 08_stuck 比本文件晚装载，所以这里按名字现取，不能缓存。
+    local SE = __MCF_SCOPE.Stuck
+    if type(SE) == "table" and type(SE.StepStuck) == "function" then
+        MCF_Invoke(SE.StepStuck, frame)
+    end
     return stats
 end

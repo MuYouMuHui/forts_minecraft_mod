@@ -231,6 +231,9 @@ local GEAR_SPRITES = {
     "golden_spear", "diamond_spear", "netherite_spear",
 -- 弓与箭
     "bow", "arrow", "shield",
+-- 三叉戟：物品定义已从 _MCF_enchant 挪回核心模组（没装拓展也要能在 JEI / 背包
+-- 里看到），图标跟着一起放核心：ui/item/trident.png（原图取自附魔拓展，128x128）。
+    "trident",
 -- 食物：生食 / 熟食 / 作物 / 汤，与 config.lua 的 FOODS 表一一对应
 -- 饱食度系统（_MCF_players/player/vitals.lua）不在这里查名字，
 -- 它只看物品定义的 food / heal 字段；这里只管图标。

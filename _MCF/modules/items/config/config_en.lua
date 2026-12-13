@@ -201,6 +201,12 @@ do
             description = string.format("Melee weapon, %d base damage.", w[3]),
         }
     end
+-- 三叉戟（物品定义在 config.lua：核心模组自己注册，不再依赖附魔拓展）
+    EN.trident = {
+        label = "Trident",
+        description = "Melee, 8 damage. Right-click to throw: it damages on hit and"
+            .. " sticks into the block; walk up to it to pick it back up.",
+    }
 -- 锄头：材质 / 等级 / 伤害 / 攻击距离（与 config.lua HOES 同序同数值）
     local HOES = {
         { "wooden", "Wooden", 1, 1, 4.4 },

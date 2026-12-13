@@ -14,8 +14,16 @@ __MCF_SCOPE.Stuck = SE
 -- 记账（**本机表现层**，不进共享 data）
 SE.pinned = {}   -- 地形箭：key = "col:row" -> { count = n, lastAt = 秒 }
 SE.onBody = {}   -- 玩家身上：pid -> { slot -> { untilAt = 秒 } }
-SE.effects = {}  -- 地形箭特效句柄：fxId -> { dim = 插住时的维度, untilAt = 秒 }
+SE.effects = {}  -- 地形箭特效句柄：fxId -> { dim = 插住时的维度, untilAt = 秒, x, y, key }
 SE.total = 0     -- 当前"已知未过期"的地形箭总数（粗略，用于上限保护）
+-- ★ 可回收记账（需求 2026-12-13："箭矢靠近后可以改为回收"）：
+-- 本机插出来的每一支箭都记一条，回收裁决只在**箭主人那一端**做
+-- （和插住的三叉戟同一套归属判断：谁射的谁负责发物品，避免多端各发一次）。
+-- 记录只在本机数组里，不进共同 data —— 跨端只靠一条"这支箭被捡走了"的共同事件
+-- 收贴图，物品走 mcf_players_give 自己的序号广播。
+SE.arrows = {}
+-- 回收事件的引擎入口名（根 script.lua 里有同名全局函数转进来）
+SE.TAKE_EVENT = "MCF_StuckArrowTaken"
 -- 回收特效：引擎自生自灭（TimeToLive）之外的主动兜底 —— 切维度后别的维度
 -- 的插箭必须当场消失，否则主世界视图里会浮着下界射来的箭（或反过来）。
 local function KillEffect(fxId)
@@ -149,8 +157,9 @@ end
 -- x, y 命中点世界坐标
 -- vx, vy 命中瞬间的速度（用来算"箭插进去的角度"，即反向于飞行方向）
 -- col,row 命中所在的格（用于同格去重）；可为 nil
+-- owner （可选）射出这支箭的玩家 id：插住的箭"谁射的谁负责发回收"，靠它定权威端
 -- 返回 true = 插上了
-function SE.StickTerrain(x, y, vx, vy, col, row)
+function SE.StickTerrain(x, y, vx, vy, col, row, owner)
     if type(x) ~= "number" or type(y) ~= "number" then return false end
     if x ~= x or y ~= y then return false end
     local now = NowSec()
@@ -225,15 +234,193 @@ function SE.StickTerrain(x, y, vx, vy, col, row)
 -- ★ 维度归属：本函数由 OnHitTerrain 调（那边已 WithViewDim(rec.dim)），此刻
 -- Blocks.viewDim 就是箭的维度。记下句柄与维度，SE.Frame 里"别的维度的特效
 -- 当场回收"——否则下界射来的箭插在墙上，主世界视图里也浮着同一支。
+    local dim = math.floor((Blocks ~= nil and Blocks.viewDim) or 0)
+    local untilAt = now + Num("StuckLife", 60) + 5
     SE.effects[id] = {
-        dim = math.floor((Blocks ~= nil and Blocks.viewDim) or 0),
-        untilAt = now + Num("StuckLife", 60) + 5,
+        dim = dim,
+        untilAt = untilAt,
+        x = x, y = y,
+        key = key,
     }
     if key ~= nil and SE.pinned[key] ~= nil then
         SE.pinned[key].count = (tonumber(SE.pinned[key].count) or 0) + 1
         SE.pinned[key].lastAt = now
     end
     SE.total = SE.total + 1
+-- ★ 可回收记账：这一支箭"在哪、什么维度、谁射的、贴图句柄"。走到跟前就由
+-- 箭主人那一端发物品 + 发一条共同事件让各端收掉这张贴图（见下面的 StepStuck）。
+    SE.arrows[#SE.arrows + 1] = {
+        x = x, y = y, dim = dim,
+        owner = math.floor(tonumber(owner) or 0),
+        at = now, untilAt = untilAt,
+        fxId = id, key = key,
+    }
+    return true
+end
+-- ③ 插住的箭：走近就回收（需求 2026-12-13："箭矢靠近后可以改为回收"）
+-- 分工与插住的三叉戟一致：
+-- · 只有**箭主人那一端**做裁决 —— 找最近的、同维度、活着的玩家，发 1 支箭进他背包；
+--   发成功才收掉这支箭的记账，并发一条共同事件让各端把同一张插箭贴图取消。
+-- · 别的端什么都不发，否则一支箭会被重复发进好几个人背包。
+-- 为什么不让"捡箭的人那一端"发：插箭位置和谁在附近都读共同 data，但本机只对
+-- 自己操控的人物有权威坐标，别端坐标总带一点延迟 —— 交给箭主人端统一裁决，
+-- 不会出现"A 端认为 B 走近了、B 端认为没走近"这种分叉。
+local function LocalClientIndex()
+    if type(GetLocalClientIndex) == "function" then
+        local ok, v = MCF_Invoke(GetLocalClientIndex)
+        if ok then return tonumber(v) or 0 end
+    end
+    return 0
+end
+-- pid 的万位号段 = 客户端序号（与 throwables / ranged/06_damage 同一口径）
+local function IsAuthorityFor(ownerPid)
+    local n = math.floor(tonumber(ownerPid) or 0)
+    if n <= 0 then return true end
+    return math.floor(n / 10000) == LocalClientIndex()
+end
+-- 回收总开关（现读配置：false = 退回"插住 60 秒自己消失"的旧行为）
+local function PickupEnabled()
+    local cfg = Cfg()
+    if type(cfg) == "table" and cfg.ArrowPickupEnabled == false then return false end
+    return true
+end
+-- 找离 (x,y) 最近的可拾取玩家（同维度 / 在线 / 没死 / 在半径内）；没有就 nil。
+-- 只读共同 data：各端算出来一样，但只有箭主人端会真的用这个结果。
+function SE.NearPlayer(x, y, dim, radius)
+    if type(data) ~= "table" or type(data.mcfPlayers) ~= "table"
+        or type(data.mcfPlayers.byId) ~= "table" then return nil end
+    local rx, ry = tonumber(x) or 0, tonumber(y) or 0
+    local best, bestD = nil, math.max(0, tonumber(radius) or 0)
+    for key, p in pairs(data.mcfPlayers.byId) do
+        if type(p) == "table" and p.online ~= false then
+            local pid = tonumber(p.id or key)
+            local v = p.vitals
+            local dead = type(v) == "table" and v.dead == true
+            local pdim = math.floor(tonumber(p.worldIndex) or 0)
+            if pid ~= nil and pid > 0 and not dead and pdim == math.floor(tonumber(dim) or 0)
+                and tonumber(p.x) ~= nil then
+                local dx = (tonumber(p.x) or 0) - rx
+                local dy = (tonumber(p.y) or 0) - ry
+                local d = math.sqrt(dx * dx + dy * dy)
+                if d <= bestD then best, bestD = pid, d end
+            end
+        end
+    end
+    return best
+end
+-- 通知各端：这个位置那支箭被捡走了，把这边的插箭贴图收掉。
+-- 载荷只带"整数世界坐标 + 维度"：贴图句柄是各端自己的序号，不能跨端用；
+-- 同一支箭在每端的生成坐标是同一份（物理全端重演），按位置找最近的那张最稳。
+-- 发送口径照 scripts/blocks/bottle.lua：优先 Grid.Api.SendEventLater（发件箱，
+-- 原始载荷不经 %q 转义），拿不到才退回 SendScriptEvent + %q。
+local function BroadcastTaken(arrow)
+    if type(MCF_Target) ~= "function" then return false end
+    local payload = string.format("%d|%d|%d", math.floor(tonumber(arrow.x) or 0),
+        math.floor(tonumber(arrow.y) or 0), math.floor(tonumber(arrow.dim) or 0))
+    local name = tostring(SE.TAKE_EVENT)
+    if type(Grid) == "table" and type(Grid.Api) == "table"
+        and type(Grid.Api.SendEventLater) == "function" then
+        local ok, sent = MCF_Invoke(Grid.Api.SendEventLater, name, payload, MCF_Target("_mcf"))
+        return ok and sent == true
+    end
+    if type(SendScriptEvent) ~= "function" then return false end
+    local ok, sent = MCF_Invoke(SendScriptEvent, name, string.format("%q", payload),
+        MCF_Target("_mcf"), true)
+    return ok and sent == true
+end
+-- 把一支插住的箭交给 pid：加 1 个 ArrowPickupItem（默认 arrow）进背包。
+-- 加不进去（背包满）就返回 false，这支箭留在原地等下次 —— 宁可留着也不凭空消失。
+-- 发放走 mcf_players_give：它在本机加货并广播（序号幂等），
+-- 别的端靠那条广播补上同一笔加法，不需要我们再造一套同步。
+local function TakeArrow(arrow, pid)
+    local item = "arrow"
+    local cfg = Cfg()
+    if type(cfg) == "table" and type(cfg.ArrowPickupItem) == "string"
+        and cfg.ArrowPickupItem ~= "" then
+        item = cfg.ArrowPickupItem
+    end
+    local added = 0
+    if type(mcf_players_give) == "function" then
+        local ok, ret = MCF_Invoke(mcf_players_give, item, 1, pid)
+        if ok and type(ret) == "table" then added = tonumber(ret.added) or 0 end
+    elseif type(MCFPlayers) == "table" and type(MCFPlayers.AddItem) == "function" then
+-- 兜底：发放接口还没挂上（加载时序）时至少别让这支箭白捡
+        local ok, n = MCF_Invoke(MCFPlayers.AddItem, pid, item, 1)
+        if ok then added = tonumber(n) or 0 end
+    end
+    if not (added > 0) then return false end
+-- 收贴图 + 记账（同格额度也退回来：捡走一支，这一格就又能插一支）
+    KillEffect(arrow.fxId)
+    if arrow.fxId ~= nil then SE.effects[arrow.fxId] = nil end
+    if arrow.key ~= nil and SE.pinned[arrow.key] ~= nil then
+        SE.pinned[arrow.key].count = math.max(0,
+            (tonumber(SE.pinned[arrow.key].count) or 0) - 1)
+    end
+    SE.total = math.max(0, SE.total - 1)
+    arrow.fxId = nil
+-- 通知各端收掉这张插箭贴图（只收表现；物品已经由上面那一笔发放广播带过去了）
+    BroadcastTaken(arrow)
+    return true
+end
+-- 物理帧扫描：由 ranged/03_physics.PH.Step 每帧调一次（各端都跑，只有箭主人端会发物品）。
+-- 返回本次真正回收的支数（调试/日志用）。
+function SE.StepStuck(frame)
+    local now = NowSec()
+    local i
+-- ① 到期清理：贴图由 SE.Frame 自己按 untilAt Kill，这里只清记账
+    for i = #SE.arrows, 1, -1 do
+        local a = SE.arrows[i]
+        if now >= (tonumber(a.untilAt) or 0) then table.remove(SE.arrows, i) end
+    end
+    if not PickupEnabled() then return 0 end
+    local delay = Num("ArrowPickupDelayFrames", 13) / 25   -- 物理帧 -> 秒（25 帧 = 1 秒）
+    local radius = Num("ArrowPickupRadius", 1.4) * CellSize()
+    local taken = 0
+    for i = #SE.arrows, 1, -1 do
+        local a = SE.arrows[i]
+        if IsAuthorityFor(a.owner) and now >= (tonumber(a.at) or 0) + delay then
+            local who = SE.NearPlayer(a.x, a.y, a.dim, radius)
+            if who ~= nil and TakeArrow(a, who) then
+                table.remove(SE.arrows, i)
+                taken = taken + 1
+            end
+        end
+    end
+    return taken
+end
+-- 共同事件入口：根 script.lua 的 MCF_StuckArrowTaken 转进来，params = "x|y|dim"。
+-- 各端按"同维度 + 位置最接近"找到本机那张插箭贴图，取消它并清掉对应记账。
+function SE.OnTaken(params)
+    if type(params) ~= "string" then return false end
+    local xs, ys, ds = params:match("^(%-?%d+)|(%-?%d+)|(%-?%d+)$")
+    if xs == nil or ys == nil or ds == nil then return false end
+    local x, y = tonumber(xs), tonumber(ys)
+    local dim = math.floor(tonumber(ds) or 0)
+    local bestId, bestD = nil, CellSize() * 0.35   -- 容差：贴图坐标允许有半个像素级误差
+    for fxId, rec in pairs(SE.effects) do
+        if math.floor(tonumber(rec.dim) or 0) == dim then
+            local dx = (tonumber(rec.x) or 0) - x
+            local dy = (tonumber(rec.y) or 0) - y
+            local d = math.sqrt(dx * dx + dy * dy)
+            if d <= bestD then bestId, bestD = fxId, d end
+        end
+    end
+    if bestId == nil then return false end
+    KillEffect(bestId)
+    SE.effects[bestId] = nil
+-- 本机自己那条记账也要删：不然它还会再触发一次"回收"（物品就多出来了）
+    for i = #SE.arrows, 1, -1 do
+        local a = SE.arrows[i]
+        if a.fxId == bestId then
+            a.fxId = nil
+            if a.key ~= nil and SE.pinned[a.key] ~= nil then
+                SE.pinned[a.key].count = math.max(0,
+                    (tonumber(SE.pinned[a.key].count) or 0) - 1)
+            end
+            SE.total = math.max(0, SE.total - 1)
+            table.remove(SE.arrows, i)
+        end
+    end
     return true
 end
 -- ② 玩家：给 actor 挂一个"插着的箭"部件
@@ -438,5 +625,6 @@ function SE.ClearAll()
     SE.pinned = {}
     SE.onBody = {}
     SE.effects = {}
+    SE.arrows = {}
     SE.total = 0
 end

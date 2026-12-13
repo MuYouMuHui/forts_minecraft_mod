@@ -257,57 +257,65 @@ local function BuildCreeper(key, c)
     }
 end
 
--- 蜘蛛（侧视三段）：尾 14x9、身体 10x8、头 8x8。
--- ★ 腿全部挂在“身体”上，从身体底边 7px（0.4375 格）向下伸出；
---   尾只做身体后面的轮廓，不参与腿的挂点。
--- ★ 每条腿是一根直的长方体（无膝、无折线、无圆关节），只绕髋点左右摆。
+-- 蜘蛛（侧视三段，趴姿）：尾 12x8、身体 8x6、头 11x8。
+-- ★ 腿是「爬行拱腿」贴图（tools/build_spider_legs.py）：画布 40x22、髋在正中，
+--   股节向外上张、胫节陡落；绘制高 1.1 格 -> 髋 0.55 格、脚尖 0。
+--   于是绕髋旋转时脚尖贴着地面划弧（前后迈步 + 抬脚一次完成）。
+-- ★ 躯干压得很低（pivot 0.55），拱腿从身体两侧伸出去 —— 侧视才是"趴着爬"，
+--   把躯干抬到 0.68 格会变成"八条长腿站着"。
+-- ★ 八条腿分四层：近前 / 近后 / 远前 / 远后，远侧贴图压暗，横向再错 1px。
+-- 髋点 = 躯干 pivot（腿贴图中心就压在髋上，脚尖正好落到 0）
+local SPIDER_HIP_ALONG = 0
 local function BuildSpider(key, c)
     local parts = {}
     parts.body = Part(key, "body", Z.body, {
-        parent = nil, pivot = { x = 0, y = 8 * PX }, up = true, swing = -1,
-        len = 2 * PX, w = 0.75,
+        parent = nil, pivot = { x = 0, y = 0.55 }, up = true, swing = -1,
+        len = 2 * PX, w = 0.5,
     })
-    -- 尾：接在身体后方 7px，中心再后 1px；抬高 1px，尾顶高过身体
+    -- 尾：接在身体 pivot 后方 9px、抬高 1px；趴姿下尾巴几乎与躯干齐平
     parts.tail = Part(key, "tail", -0.30, {
         parent = "body",
-        attach = { ref = "pivot", along = 2 * PX, lateral = -9 * PX },
-        up = true, swing = -1, len = 2 * PX, w = 1.0,
+        attach = { ref = "pivot", along = 1 * PX, lateral = -9 * PX },
+        up = true, swing = -1, len = 2 * PX, w = 0.75,
     })
-    -- 头：身体前方 8px，头底比身体低 1px
+    -- 头：身体前方 8px，中心比身体中线低 1.5px（趴姿是前低后高）
     parts.head = Part(key, "head", -0.56, {
         parent = "body",
-        attach = { ref = "pivot", along = 1.5 * PX, lateral = 8 * PX },
+        attach = { ref = "pivot", along = -1.5 * PX, lateral = 8 * PX },
         up = true, swing = -1, len = 0, w = 0.6875,
     })
     -- 前后遮罩：复制身体 / 尾，压在近侧腿之前、头之后（-0.55）。
-    -- 遮罩贴图和躯干同一张；近侧腿落在躯干轮廓里的腿根被它盖住。
+    -- 遮罩贴图和躯干同一张，用来盖住腿根与躯干之间的接缝。
     parts.bodymask = Part(key, "bodymask", -0.55, {
         parent = "body", attach = { ref = "pivot", along = 0, lateral = 0 },
-        up = true, swing = -1, len = 2 * PX, w = 0.75,
+        up = true, swing = -1, len = 2 * PX, w = 0.5,
     })
     parts.tailmask = Part(key, "tailmask", -0.32, {
         parent = "body",
-        attach = { ref = "pivot", along = 2 * PX, lateral = -9 * PX },
-        up = true, swing = -1, len = 2 * PX, w = 1.0,
+        attach = { ref = "pivot", along = 1 * PX, lateral = -9 * PX },
+        up = true, swing = -1, len = 2 * PX, w = 0.75,
     })
     local order = { "body", "tail", "head", "bodymask", "tailmask" }
     local function AddLeg(nm, tex, lat, z)
         parts[nm] = Part(key, tex, z, {
             parent = "body",
-            -- 髋点在身体底边内侧 1px；腿是单块长方形贴图，中心就是髋点
-            attach = { ref = "pivot", along = -3 * PX, lateral = lat },
-            up = false, swing = 1, len = 0, w = 16 * PX,
+            -- len = 0：贴图中心就是髋点，绕它旋转不会甩动腿根
+            attach = { ref = "pivot", along = SPIDER_HIP_ALONG, lateral = lat },
+            up = false, swing = 1, len = 0, w = 1.2,
         })
         order[#order + 1] = nm
     end
-    AddLeg("leg1L", "leg1", -3 * PX, -0.54)
-    AddLeg("leg2L", "leg2", -2 * PX, -0.54)
-    AddLeg("leg3L", "leg3", -1 * PX, -0.50)
-    AddLeg("leg4L", "leg4", 0, -0.50)
-    AddLeg("leg1R", "leg5", 0, -0.36)
+    -- 近侧（躯干之前）：前 / 前中 / 后中 / 后
+    -- 横向必须沿整个躯干拉开（8px 宽），挤在一处会在侧视里叠成一坨。
+    AddLeg("leg1L", "leg1", 5 * PX, -0.54)
+    AddLeg("leg2L", "leg2", 2 * PX, -0.54)
+    AddLeg("leg3L", "leg3", -2 * PX, -0.50)
+    AddLeg("leg4L", "leg4", -5 * PX, -0.50)
+    -- 远侧（躯干之后，贴图压暗）：整体再后错 1px，透视上收向中线
+    AddLeg("leg1R", "leg5", 4 * PX, -0.36)
     AddLeg("leg2R", "leg6", 1 * PX, -0.36)
-    AddLeg("leg3R", "leg7", 2 * PX, -0.32)
-    AddLeg("leg4R", "leg8", 3 * PX, -0.32)
+    AddLeg("leg3R", "leg7", -3 * PX, -0.32)
+    AddLeg("leg4R", "leg8", -6 * PX, -0.32)
     return {
         id = "monster_" .. key,
         name = c.name or key,
@@ -459,80 +467,120 @@ local function BuildAnims()
         { t = 18, p = "body", y = -0.006, e = "in_out" },
         { t = 24, p = "body", y = 0, e = "in_out" },
     })
-    -- 蜘蛛走路：八条腿两组交替前后摆（绕髋旋转 = 抬脚 / 落脚）
-    -- T 是整轮周期；普通蜘蛛放慢到 40 帧，避免高频抖动
-    local function SpiderWalk(amp, bases, T)
-        T = tonumber(T) or 20
+    -- 蜘蛛走路：交替四足（对角两组各占半拍）。
+    -- 腿贴图是「拱膝折线」：绕髋旋转 = 前后迈步，y 偏移 = 抬脚 / 落脚。
+    -- 只转角度会让脚尖贴地平移（滑步），所以摆动相必须再给一段抬升。
+    -- 角度符号：正角 = 朝 facing 前方（与 up=false 的轴向一致）。
+    -- ★ 正负号 = 迈步方向：前腿贴图朝前伸、后腿贴图朝后伸，
+    --   要让八条腿**朝同一个世界方向**迈，角度符号必须相反。
+    --   正角 = 前腿前伸；后腿取负角才是同一个"向前迈"。
+    -- 摆幅只做小幅前后摆：腿贴图本身已经是「外张 + 陡落」的 Λ 形，
+    -- 角度一大整条腿会甩成水平，侧视变成一把梳子。
+    local SPIDER_LEG_AMP = {
+        leg1L = 6, leg2L = 5, leg3L = -5, leg4L = -6,
+        leg1R = 5, leg2R = 4, leg3R = -4, leg4R = -5,
+    }
+    -- 基础角：只把前腿略往前、后腿略往后带一点，扇面主要靠沿躯干的横向错位。
+    local SPIDER_LEG_BASE = {
+        leg1L = 5, leg2L = 2, leg3L = -2, leg4L = -5,
+        leg1R = 4, leg2R = 1, leg3R = -1, leg4R = -4,
+    }
+    local SPIDER_LEG_LIFT = 0.045 -- 摆动相抬脚高度（格）：再高整条腿会翻成水平
+    local function SpiderWalk(T, ampScale)
+        T = tonumber(T) or 32
+        ampScale = tonumber(ampScale) or 1
         local H = T * 0.5
-        local liftT = math.floor(H * 0.3)
-        local plantT = math.floor(H * 0.8)
+        local swingEnd = H * 0.38 -- 摆动相占半拍的前 38%
+        local swingMid = swingEnd * 0.5 -- 抬脚最高点
         local keys = {
             { t = 0, p = "body", y = 0 },
-            { t = liftT, p = "body", y = -0.006, e = "in_out" },
-            { t = plantT, p = "body", y = 0, e = "in_out" },
-            { t = H + liftT, p = "body", y = -0.006, e = "in_out" },
-            { t = H + plantT, p = "body", y = 0, e = "in_out" },
-            { t = T, p = "body", y = 0 },
+            { t = H * 0.5, p = "body", y = -0.008, e = "in_out" },
+            { t = H, p = "body", y = 0, e = "in_out" },
+            { t = H * 1.5, p = "body", y = -0.008, e = "in_out" },
+            { t = T, p = "body", y = 0, e = "in_out" },
         }
-        -- 四足一组：一组抬腿前摆时另一组钉地支撑；半拍后交换
-        local spiderLegGroups = {
+        -- 对角两组：A 组先摆，B 组半拍后摆
+        local groups = {
             { 0, { "leg1L", "leg3L", "leg2R", "leg4R" } },
             { H, { "leg2L", "leg4L", "leg1R", "leg3R" } },
         }
-        for i = 1, #spiderLegGroups do
-            local phase, names = spiderLegGroups[i][1], spiderLegGroups[i][2]
+        for i = 1, #groups do
+            local phase, names = groups[i][1], groups[i][2]
             for j = 1, #names do
                 local name = names[j]
-                local base = 0
-                if bases ~= nil and bases[name] ~= nil then base = bases[name] end
-                keys[#keys + 1] = { t = 0, p = name, r = base }
-                if phase == 0 then
-                    keys[#keys + 1] = { t = liftT, p = name, r = base + amp, e = "in_out" }
-                    keys[#keys + 1] = { t = plantT, p = name, r = base - amp * 0.4, e = "in_out" }
-                    keys[#keys + 1] = { t = H, p = name, r = base }
-                else
-                    keys[#keys + 1] = { t = H, p = name, r = base }
-                    keys[#keys + 1] = { t = H + liftT, p = name, r = base + amp, e = "in_out" }
-                    keys[#keys + 1] = { t = H + plantT, p = name, r = base - amp * 0.4, e = "in_out" }
+                local amp = (SPIDER_LEG_AMP[name] or 18) * ampScale
+                local base = SPIDER_LEG_BASE[name] or 0
+                local lift = SPIDER_LEG_LIFT
+                local t0 = phase
+                -- 摆动相：抬脚，从后摆位快速扫到前摆位
+                keys[#keys + 1] = { t = t0, p = name, r = base - amp, y = 0 }
+                keys[#keys + 1] = { t = t0 + swingMid, p = name, r = base, y = lift, e = "out" }
+                keys[#keys + 1] = { t = t0 + swingEnd, p = name, r = base + amp, y = 0, e = "in" }
+                -- 支撑相：踩地，缓慢后扫回起点
+                keys[#keys + 1] = { t = t0 + H, p = name, r = base - amp, y = 0, e = "in_out" }
+                if t0 + H < T then
+                    keys[#keys + 1] = { t = T, p = name, r = base - amp, y = 0 }
                 end
-                keys[#keys + 1] = { t = T, p = name, r = base }
             end
         end
         return keys
     end
-    local spiderLegBase = {
-        leg1L = -74, leg2L = -64, leg3L = 64, leg4L = 74,
-        leg1R = -74, leg2R = -64, leg3R = 64, leg4R = 74,
-    }
-    -- 待机也保持同样的扇形展开：八条腿是同一块长方形，只靠角度分开
-    local function SpiderIdle(bases)
+    -- 待机：八条腿停在自己的基础角（扇形张开），只保留躯干呼吸
+    local function SpiderIdle()
         local keys = {
             { t = 0, p = "body", y = 0 },
-            { t = 110, p = "body", y = 0 },
+            { t = 55, p = "body", y = 0.006, e = "in_out" },
+            { t = 110, p = "body", y = 0, e = "in_out" },
         }
-        for name, base in pairs(bases) do
+        for name in pairs(SPIDER_LEG_AMP) do
+            local base = SPIDER_LEG_BASE[name] or 0
             keys[#keys + 1] = { t = 0, p = name, r = base }
             keys[#keys + 1] = { t = 110, p = name, r = base }
         end
         return keys
     end
-    RegAnim("monster_idle_spider", 110, true, SpiderIdle(spiderLegBase))
-    RegAnim("monster_walk8", 40, true, SpiderWalk(12, spiderLegBase, 40))
-    -- 攻击时也要带上八条腿的基础角，否则通用挥击动画里没有腿部关键帧，
-    -- 蜘蛛会瞬间把腿收回 0°（看起来像整条腿伸直）。
+    RegAnim("monster_idle_spider", 110, true, SpiderIdle())
+    RegAnim("monster_walk8", 32, true, SpiderWalk(32, 1))
+    -- 攻击：躯干前后一顿，八条腿保持基础角（缺轨道会被采样成 0，
+    -- 腿会瞬间收回并叠在一起，所以必须显式写出来）。
     local spiderSwing = {
         { t = 0, p = "body", r = 0 },
         { t = 4, p = "body", r = -4, e = "out" },
         { t = 10, p = "body", r = 6, e = "in" },
         { t = 25, p = "body", r = 0, e = "in_out" },
     }
-    for name, base in pairs(spiderLegBase) do
+    for name in pairs(SPIDER_LEG_AMP) do
+        local base = SPIDER_LEG_BASE[name] or 0
         spiderSwing[#spiderSwing + 1] = { t = 0, p = name, r = base }
         spiderSwing[#spiderSwing + 1] = { t = 25, p = name, r = base }
     end
     RegAnim("monster_swing_spider", 25, false, spiderSwing)
-    -- Boss 用同一套步态，但单独注册一份，后续改普通蜘蛛不会带着 Boss 一起变
-    RegAnim("monster_walk8_boss", 20, true, SpiderWalk(10, nil, 20))
+    -- Boss：旧版折线腿骨架，单独一份步态（摆幅小、周期短），
+    -- 与普通蜘蛛的轨道分开注册，改其中一套不会带着另一套一起变。
+    local bossWalk = {
+        { t = 0, p = "body", y = 0 },
+        { t = 5, p = "body", y = -0.006, e = "in_out" },
+        { t = 10, p = "body", y = 0, e = "in_out" },
+        { t = 15, p = "body", y = -0.006, e = "in_out" },
+        { t = 20, p = "body", y = 0, e = "in_out" },
+    }
+    local bossGroups = {
+        { 0, { "leg1L", "leg3L", "leg2R", "leg4R" } },
+        { 10, { "leg2L", "leg4L", "leg1R", "leg3R" } },
+    }
+    for i = 1, #bossGroups do
+        local t0, names = bossGroups[i][1], bossGroups[i][2]
+        for j = 1, #names do
+            local name = names[j]
+            bossWalk[#bossWalk + 1] = { t = t0, p = name, r = -10 }
+            bossWalk[#bossWalk + 1] = { t = t0 + 4, p = name, r = 10, e = "in_out" }
+            bossWalk[#bossWalk + 1] = { t = t0 + 10, p = name, r = -10, e = "in_out" }
+            if t0 + 10 < 20 then
+                bossWalk[#bossWalk + 1] = { t = 20, p = name, r = -10 }
+            end
+        end
+    end
+    RegAnim("monster_walk8_boss", 20, true, bossWalk)
     -- ★ 僵尸专用三套 + 专用倒地：原版僵尸的手臂是常态前平举（≈90°）的，
     --   共用 monster_idle / walk / swing 会把骷髅和猪灵也一起举起来。
     --   手臂 swing=1（正角度朝 facing），所以 90° 正好水平前伸；
@@ -1055,6 +1103,64 @@ function MON.Count()
     return n
 end
 
+-- 玩家出生后在同一位置放一只测试怪（默认蜘蛛）。
+-- ★ 只在房主端抽签 / 写入：id 由共享 data 的 seq 递增，多端各写会撞号。
+-- ★ 每名玩家只放一次：box.testSpawned[pid] 记已处理的玩家编号（写进共享 data，
+--   中途加入的端读同一份，不会补放第二只）。
+function MON.SpawnTestOnPlayers(frame)
+    local cfg = MCFMonsterSpawnOnPlayer -- 测试生成配置
+    if type(cfg) ~= "table" or cfg.enabled ~= true then return 0 end
+    if type(data) ~= "table" then return 0 end
+    local box = data.mcfMonsters -- 怪物共享状态
+    if type(box) ~= "table" then
+        box = { nextFrame = 0 }
+        data.mcfMonsters = box
+    end
+    if type(box.testSpawned) ~= "table" then box.testSpawned = {} end
+    local players = type(data.mcfPlayers) == "table" and data.mcfPlayers.byId or nil
+    if type(players) ~= "table" then return 0 end
+    local serial = 0 -- 当前世界序号
+    if type(MCFPlayers) == "table" and type(MCFPlayers.WorldSerial) == "function" then
+        local ok, s = MCF_Invoke(MCFPlayers.WorldSerial)
+        if ok then serial = math.floor(Num(s, 0)) end
+    end
+    local f = math.floor(Num(frame, 0))
+    local kind = tostring(cfg.kind or "spider") -- 测试怪种类
+    local n = 0 -- 本次放下的只数
+    local ids = {} -- 排序后的玩家编号（保证各端处理顺序一致）
+    for key, rec in pairs(players) do
+        if type(rec) == "table" and rec.retired ~= true and rec.isTestDummy ~= true then
+            ids[#ids + 1] = tostring(rec.id or key)
+        end
+    end
+    table.sort(ids)
+    for i = 1, #ids do
+        local rec = players[ids[i]]
+        local pid = tostring(rec and rec.id or ids[i]) -- 玩家稳定编号
+        local spawned = rec and tonumber(rec.spawnedSerial) or nil -- 人物出生的世界序号
+        if spawned ~= nil and (serial <= 0 or spawned == serial) and box.testSpawned[pid] == nil then
+            local x, y = tonumber(rec.x), tonumber(rec.y)
+            if x ~= nil and y ~= nil then
+                box.testSpawned[pid] = f
+                local dim = math.floor(Num(rec.worldIndex, 0)) -- 玩家所在维度
+                -- 朝向按玩家编号确定性取，不用随机源：各端算出来必须一致
+                local dir = (RollHash(math.floor(Num(rec.id, 0)), 7) % 2 == 0) and 1 or -1
+                local mob = MON.SpawnAt(kind, x, y, { facing = dir, dim = dim })
+                if mob ~= nil then
+                    mob.dir = dir
+                    mob.testSpawn = true
+                    n = n + 1
+                    LogLine("test spawn " .. kind .. " id=" .. tostring(mob.id)
+                        .. " for pid=" .. pid .. " dim=" .. tostring(dim)
+                        .. " x=" .. string.format("%.0f", x) .. " y=" .. string.format("%.0f", y))
+                else
+                    box.testSpawned[pid] = nil
+                end
+            end
+        end
+    end
+    return n
+end
 -- 某一格的地表（世界 y）：复用世界层现成的地表查询（行号从顶部数，
 -- 手写扫描很容易扫反，扫反了怪会被埋进地里）。
 local function SurfaceYAtWorld(x)
@@ -1987,6 +2093,8 @@ function MON.Update(frame)
     local f = math.floor(Num(frame, 0))
     local host = IsHost()
     if host and f % 100 == 0 then MON.Sweep(f) end
+    -- 玩家出生位置放测试怪：与自然生成同口径，只由房主写入共享 data
+    if host then MON.SpawnTestOnPlayers(f) end
     if f < Num(box.nextFrame, 0) then return end
     if not host then return end
     if type(Grid) ~= "table" or type(Grid.Grid) ~= "table" or Grid.Grid.ready ~= true then return end
@@ -2033,33 +2141,6 @@ function MON.Sweep(frame)
 end
 
 LogLine("module loaded kinds=" .. tostring(#MCFMonsterKinds) .. " cap=" .. tostring(MON.CAP))
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 

@@ -239,4 +239,14 @@ do
 -- 贴图本身的斜角补偿（度）。nil = 自动沿用 Ranged.ProjectileAngleOffset（90），
 -- 也就是让扎在身上的箭与飞行时的朝向一致；填 0 = 不补偿（箭会歪着插）。
     R.StuckAngleOffsetTexture = nil
+-- ★ 插住的箭"走近就能回收"（需求 2026-12-13：箭矢靠近后可以改为回收）
+-- 实现见 scripts/ranged/08_stuck.lua 的 SE.StepStuck / SE.OnTaken。
+-- 总开关：false = 插住的箭只当表现，60 秒后自己消失（旧行为）
+    R.ArrowPickupEnabled = true
+-- 回收半径（格）：玩家身体中心离那支箭多近就自动收进背包
+    R.ArrowPickupRadius = 1.4
+-- 插住后多久才能捡（物理帧，25 帧 = 1 秒）：留一点时间，别刚射出去就贴脸收回
+    R.ArrowPickupDelayFrames = 13
+-- 回收进背包的物品名（弓 / 弩的弹药）
+    R.ArrowPickupItem = "arrow"
 end

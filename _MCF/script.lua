@@ -289,3 +289,17 @@ function MCF_MSFOnSetting(payload)
     if ok and type(result) == "table" then return result end
     return { ok = false }
 end
+-- 插住的箭被捡走（需求 2026-12-13：箭矢靠近后可以回收）
+-- params = "x|y|dim"（整数世界坐标 + 维度）。物品由**箭主人那一端**用
+-- mcf_players_give 发（自带序号广播），这里各端只负责把同一张插箭贴图收掉。
+-- 引擎只认根脚本里的全局函数，所以入口必须留在这里；实现放在
+-- scripts/ranged/08_stuck.lua（SE.OnTaken）。
+function MCF_StuckArrowTaken(params)
+    if type(MCFModules) ~= "table" or type(MCFModules.ranged) ~= "table" then
+        return false
+    end
+    local S = MCFModules.ranged.Stuck
+    if type(S) ~= "table" or type(S.OnTaken) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(S.OnTaken, params)
+    return ok and applied == true
+end
