@@ -257,19 +257,26 @@ local function BuildCreeper(key, c)
     }
 end
 
--- 蜘蛛（侧视三段，趴姿）：尾 12x8、身体 8x6、头 11x8。
--- ★ 腿是「爬行拱腿」贴图（tools/build_spider_legs.py）：画布 40x22、髋在正中，
---   股节向外上张、胫节陡落；绘制高 1.1 格 -> 髋 0.55 格、脚尖 0。
---   于是绕髋旋转时脚尖贴着地面划弧（前后迈步 + 抬脚一次完成）。
--- ★ 躯干压得很低（pivot 0.55），拱腿从身体两侧伸出去 —— 侧视才是"趴着爬"，
---   把躯干抬到 0.68 格会变成"八条长腿站着"。
--- ★ 八条腿分四层：近前 / 近后 / 远前 / 远后，远侧贴图压暗，横向再错 1px。
--- 髋点 = 躯干 pivot（腿贴图中心就压在髋上，脚尖正好落到 0）
-local SPIDER_HIP_ALONG = 0
+-- 普通蜘蛛。每个足端的位置都相对于胸部，朝左由渲染器统一镜像。
+-- 投影近似为两种长度的直腿，多出的腿根藏在胸部遮罩下，脚底不随旋转离地。
+local SPIDER_HIP = 0.55
+local SPIDER_STRIDE = 8 * PX -- 每个完整循环前进半格
+local SPIDER_LEGS = {
+    -- 髋与落点的横坐标用模型像素表示。每对腿相差半拍，前后略错开。
+    -- phase 为一个周期 32 等分中的偏移。直条素材宽高比为 1:6。
+    { name="leg1L", tex="outer",     hip= 2.0, toe= 10.4, phase= 9, len=12*PX, z=-0.54 },
+    { name="leg2L", tex="inner",     hip= 0.7, toe=  4.4, phase=24, len=10*PX, z=-0.50 },
+    { name="leg3L", tex="inner",     hip=-0.7, toe= -4.4, phase= 7, len=10*PX, z=-0.50 },
+    { name="leg4L", tex="outer",     hip=-2.0, toe=-10.4, phase=22, len=12*PX, z=-0.54 },
+    { name="leg1R", tex="outer_far", hip= 1.7, toe=  8.7, phase=25, len=12*PX, z=-0.26 },
+    { name="leg2R", tex="inner_far", hip= 0.5, toe=  3.1, phase= 8, len=10*PX, z=-0.24 },
+    { name="leg3R", tex="inner_far", hip=-0.5, toe= -3.1, phase=23, len=10*PX, z=-0.24 },
+    { name="leg4R", tex="outer_far", hip=-1.7, toe= -8.7, phase= 6, len=12*PX, z=-0.26 },
+}
 local function BuildSpider(key, c)
     local parts = {}
     parts.body = Part(key, "body", Z.body, {
-        parent = nil, pivot = { x = 0, y = 0.55 }, up = true, swing = -1,
+        parent = nil, pivot = { x = 0, y = SPIDER_HIP }, up = true, swing = -1,
         len = 2 * PX, w = 0.5,
     })
     -- 尾：接在身体 pivot 后方 9px、抬高 1px；趴姿下尾巴几乎与躯干齐平
@@ -278,13 +285,13 @@ local function BuildSpider(key, c)
         attach = { ref = "pivot", along = 1 * PX, lateral = -9 * PX },
         up = true, swing = -1, len = 2 * PX, w = 0.75,
     })
-    -- 头：身体前方 8px，中心比身体中线低 1.5px（趴姿是前低后高）
-    parts.head = Part(key, "head", -0.56, {
+    -- 头部前伸，略低于胸部，给前腿摆动留出空间。
+    parts.head = Part(key, "head", -0.47, {
         parent = "body",
-        attach = { ref = "pivot", along = -1.5 * PX, lateral = 8 * PX },
+        attach = { ref = "pivot", along = -0.5 * PX, lateral = 8 * PX },
         up = true, swing = -1, len = 0, w = 0.6875,
     })
-    -- 前后遮罩：复制身体 / 尾，压在近侧腿之前、头之后（-0.55）。
+    -- 近腿在头、腹前面，胸部遮罩盖住腿根。
     -- 遮罩贴图和躯干同一张，用来盖住腿根与躯干之间的接缝。
     parts.bodymask = Part(key, "bodymask", -0.55, {
         parent = "body", attach = { ref = "pivot", along = 0, lateral = 0 },
@@ -296,32 +303,22 @@ local function BuildSpider(key, c)
         up = true, swing = -1, len = 2 * PX, w = 0.75,
     })
     local order = { "body", "tail", "head", "bodymask", "tailmask" }
-    local function AddLeg(nm, tex, lat, z)
-        parts[nm] = Part(key, tex, z, {
+    for i = 1, #SPIDER_LEGS do
+        local leg = SPIDER_LEGS[i]
+        parts[leg.name] = Part(key, leg.tex, leg.z, {
             parent = "body",
-            -- len = 0：贴图中心就是髋点，绕它旋转不会甩动腿根
-            attach = { ref = "pivot", along = SPIDER_HIP_ALONG, lateral = lat },
-            up = false, swing = 1, len = 0, w = 1.2,
+            attach = { ref = "pivot", along = 0, lateral = leg.hip * PX },
+            up = false, swing = 1, len = leg.len, w = leg.len / 6,
         })
-        order[#order + 1] = nm
+        order[#order + 1] = leg.name
     end
-    -- 近侧（躯干之前）：前 / 前中 / 后中 / 后
-    -- 横向必须沿整个躯干拉开（8px 宽），挤在一处会在侧视里叠成一坨。
-    AddLeg("leg1L", "leg1", 5 * PX, -0.54)
-    AddLeg("leg2L", "leg2", 2 * PX, -0.54)
-    AddLeg("leg3L", "leg3", -2 * PX, -0.50)
-    AddLeg("leg4L", "leg4", -5 * PX, -0.50)
-    -- 远侧（躯干之后，贴图压暗）：整体再后错 1px，透视上收向中线
-    AddLeg("leg1R", "leg5", 4 * PX, -0.36)
-    AddLeg("leg2R", "leg6", 1 * PX, -0.36)
-    AddLeg("leg3R", "leg7", -3 * PX, -0.32)
-    AddLeg("leg4R", "leg8", -6 * PX, -0.32)
     return {
         id = "monster_" .. key,
         name = c.name or key,
         height = 1.0,
         canvasPx = 128,
         panelHidden = true,
+        walkStride = SPIDER_STRIDE,
         parts = parts,
         order = order,
     }
@@ -373,16 +370,84 @@ local function RegAnim(name, T, lp, keys)
     MCFMob.RegisterAnim(name, { n = name, T = T, lp = lp == true, keys = keys })
 end
 
--- 关键帧表深拷贝：Boss 动画必须和普通蜘蛛分开注册，以后单独调其中一套时互不影响
-local function CloneKeys(src)
-    local out = {}
-    for i = 1, #src do
-        local one = src[i]
-        local copy = {}
-        for k, v in pairs(one) do copy[k] = v end
-        out[i] = copy
+-- 足端以矩形最低的角为准。反算直腿的角度和根部偏移，抵消胸部起伏与
+-- 贴图半宽在地面的投影。只在注册时计算，播放时仍走常规的 r/x/y 插值。
+local function SpiderFoot(keys, t, leg, step, lift, bob, spread)
+    local dx = (leg.toe - leg.hip) * PX * spread + step
+    local drop = SPIDER_HIP + bob - lift
+    local half = leg.len / 12
+    local edge = dx < 0 and -half or half
+    local angle = math.atan((dx + edge) / drop)
+    local s, c = math.sin(angle), math.cos(angle)
+    keys[#keys + 1] = {
+        t = t, p = leg.name, r = math.deg(angle),
+        x = dx + edge * c - leg.len * s,
+        y = leg.len * c + edge * s - drop,
+    }
+end
+
+local function SpiderWalk()
+    local keys = {}
+    -- 18/32 周期支撑，足端与躯干等速反向移动。其余 14/32 抬脚向前送。
+    -- 每对近远腿相差 16/32，至少一侧着地。摆动两端速度与支撑段相接。
+    for t = 0, 32 do
+        local bob = 0.006 * (1 - math.cos(t * math.pi / 8))
+        keys[#keys + 1] = { t = t, p = "body", y = bob }
+        for i = 1, #SPIDER_LEGS do
+            local leg = SPIDER_LEGS[i]
+            local p = (t + leg.phase) % 32
+            local step = (9 - p) * SPIDER_STRIDE / 32
+            local lift = 0
+            if p > 18 then
+                local u = (p - 18) / 14
+                step = step + SPIDER_STRIDE * u * u * (3 - 2 * u)
+                lift = 0.18 * leg.len * math.sin(math.pi * u)^2
+            end
+            SpiderFoot(keys, t, leg, step, lift, bob, 1)
+        end
     end
-    return out
+    RegAnim("monster_walk8", 32, true, keys)
+end
+
+-- 停步、扑咬和倒地共用同一组落脚点。下沉时把足端向外摊开。
+local function SpiderPose(keys, t, bob, spread)
+    keys[#keys + 1] = { t = t, p = "body", y = bob }
+    for i = 1, #SPIDER_LEGS do
+        SpiderFoot(keys, t, SPIDER_LEGS[i], 0, 0, bob, spread or 1)
+    end
+end
+
+local function BuildSpiderAnims()
+    SpiderWalk()
+    local idle = {}
+    SpiderPose(idle, 0, 0)
+    SpiderPose(idle, 55, 0.006)
+    SpiderPose(idle, 110, 0)
+    RegAnim("monster_idle_spider", 110, true, idle)
+
+    local bite = {
+        { t = 0, p = "head", r = 0 },
+        { t = 4, p = "head", r = -4, x = -0.035 },
+        { t = 10, p = "head", r = 6, x = 0.075 },
+        { t = 25, p = "head", r = 0 },
+    }
+    SpiderPose(bite, 0, 0)
+    SpiderPose(bite, 4, 0.018)
+    SpiderPose(bite, 10, -0.045)
+    SpiderPose(bite, 25, 0)
+    RegAnim("monster_swing_spider", 25, false, bite)
+
+    local die = {
+        { t = 0, p = "head", r = 0 },
+        { t = 14, p = "head", r = 12 },
+        { t = 30, p = "head", r = 14 },
+    }
+    SpiderPose(die, 0, 0)
+    SpiderPose(die, 4, 0.012)
+    SpiderPose(die, 9, -0.104, 1.125)
+    SpiderPose(die, 14, -0.22, 1.25)
+    SpiderPose(die, 30, -0.22, 1.3)
+    RegAnim("monster_die_spider", 30, false, die)
 end
 
 local function BuildAnims()
@@ -467,94 +532,7 @@ local function BuildAnims()
         { t = 18, p = "body", y = -0.006, e = "in_out" },
         { t = 24, p = "body", y = 0, e = "in_out" },
     })
-    -- 蜘蛛走路：交替四足（对角两组各占半拍）。
-    -- 腿贴图是「拱膝折线」：绕髋旋转 = 前后迈步，y 偏移 = 抬脚 / 落脚。
-    -- 只转角度会让脚尖贴地平移（滑步），所以摆动相必须再给一段抬升。
-    -- 角度符号：正角 = 朝 facing 前方（与 up=false 的轴向一致）。
-    -- ★ 正负号 = 迈步方向：前腿贴图朝前伸、后腿贴图朝后伸，
-    --   要让八条腿**朝同一个世界方向**迈，角度符号必须相反。
-    --   正角 = 前腿前伸；后腿取负角才是同一个"向前迈"。
-    -- 摆幅只做小幅前后摆：腿贴图本身已经是「外张 + 陡落」的 Λ 形，
-    -- 角度一大整条腿会甩成水平，侧视变成一把梳子。
-    local SPIDER_LEG_AMP = {
-        leg1L = 6, leg2L = 5, leg3L = -5, leg4L = -6,
-        leg1R = 5, leg2R = 4, leg3R = -4, leg4R = -5,
-    }
-    -- 基础角：只把前腿略往前、后腿略往后带一点，扇面主要靠沿躯干的横向错位。
-    local SPIDER_LEG_BASE = {
-        leg1L = 5, leg2L = 2, leg3L = -2, leg4L = -5,
-        leg1R = 4, leg2R = 1, leg3R = -1, leg4R = -4,
-    }
-    local SPIDER_LEG_LIFT = 0.045 -- 摆动相抬脚高度（格）：再高整条腿会翻成水平
-    local function SpiderWalk(T, ampScale)
-        T = tonumber(T) or 32
-        ampScale = tonumber(ampScale) or 1
-        local H = T * 0.5
-        local swingEnd = H * 0.38 -- 摆动相占半拍的前 38%
-        local swingMid = swingEnd * 0.5 -- 抬脚最高点
-        local keys = {
-            { t = 0, p = "body", y = 0 },
-            { t = H * 0.5, p = "body", y = -0.008, e = "in_out" },
-            { t = H, p = "body", y = 0, e = "in_out" },
-            { t = H * 1.5, p = "body", y = -0.008, e = "in_out" },
-            { t = T, p = "body", y = 0, e = "in_out" },
-        }
-        -- 对角两组：A 组先摆，B 组半拍后摆
-        local groups = {
-            { 0, { "leg1L", "leg3L", "leg2R", "leg4R" } },
-            { H, { "leg2L", "leg4L", "leg1R", "leg3R" } },
-        }
-        for i = 1, #groups do
-            local phase, names = groups[i][1], groups[i][2]
-            for j = 1, #names do
-                local name = names[j]
-                local amp = (SPIDER_LEG_AMP[name] or 18) * ampScale
-                local base = SPIDER_LEG_BASE[name] or 0
-                local lift = SPIDER_LEG_LIFT
-                local t0 = phase
-                -- 摆动相：抬脚，从后摆位快速扫到前摆位
-                keys[#keys + 1] = { t = t0, p = name, r = base - amp, y = 0 }
-                keys[#keys + 1] = { t = t0 + swingMid, p = name, r = base, y = lift, e = "out" }
-                keys[#keys + 1] = { t = t0 + swingEnd, p = name, r = base + amp, y = 0, e = "in" }
-                -- 支撑相：踩地，缓慢后扫回起点
-                keys[#keys + 1] = { t = t0 + H, p = name, r = base - amp, y = 0, e = "in_out" }
-                if t0 + H < T then
-                    keys[#keys + 1] = { t = T, p = name, r = base - amp, y = 0 }
-                end
-            end
-        end
-        return keys
-    end
-    -- 待机：八条腿停在自己的基础角（扇形张开），只保留躯干呼吸
-    local function SpiderIdle()
-        local keys = {
-            { t = 0, p = "body", y = 0 },
-            { t = 55, p = "body", y = 0.006, e = "in_out" },
-            { t = 110, p = "body", y = 0, e = "in_out" },
-        }
-        for name in pairs(SPIDER_LEG_AMP) do
-            local base = SPIDER_LEG_BASE[name] or 0
-            keys[#keys + 1] = { t = 0, p = name, r = base }
-            keys[#keys + 1] = { t = 110, p = name, r = base }
-        end
-        return keys
-    end
-    RegAnim("monster_idle_spider", 110, true, SpiderIdle())
-    RegAnim("monster_walk8", 32, true, SpiderWalk(32, 1))
-    -- 攻击：躯干前后一顿，八条腿保持基础角（缺轨道会被采样成 0，
-    -- 腿会瞬间收回并叠在一起，所以必须显式写出来）。
-    local spiderSwing = {
-        { t = 0, p = "body", r = 0 },
-        { t = 4, p = "body", r = -4, e = "out" },
-        { t = 10, p = "body", r = 6, e = "in" },
-        { t = 25, p = "body", r = 0, e = "in_out" },
-    }
-    for name in pairs(SPIDER_LEG_AMP) do
-        local base = SPIDER_LEG_BASE[name] or 0
-        spiderSwing[#spiderSwing + 1] = { t = 0, p = name, r = base }
-        spiderSwing[#spiderSwing + 1] = { t = 25, p = name, r = base }
-    end
-    RegAnim("monster_swing_spider", 25, false, spiderSwing)
+    BuildSpiderAnims()
     -- Boss：旧版折线腿骨架，单独一份步态（摆幅小、周期短），
     -- 与普通蜘蛛的轨道分开注册，改其中一套不会带着另一套一起变。
     local bossWalk = {
@@ -839,9 +817,7 @@ local function BuildAnims()
     DieLegs("monster_die_creeper", 30, {
         { "legFL", 1 }, { "legBL", -1 }, { "legFR", 1 }, { "legBR", -1 },
     }, -0.19)
-    -- ★ 蜘蛛不能套 DieLegs：它那套 ±90° 是给"横条腿"写的（转 90° 正好摊平）。
-    --   现在的折线腿（髋在贴图正中）转 90° 会把整条拱起来的腿甩到身体上方，
-    --   死亡瞬间看起来像八条腿朝天竖起来。这里改成小幅外撇 + 身体下沉。
+    -- Boss 保留旧折线腿的倒地轨道。
     local spiderDie = {
         { t = 0, p = "body", y = 0 },
         { t = 4, p = "body", y = 0.012, e = "out" },
@@ -861,8 +837,7 @@ local function BuildAnims()
         spiderDie[#spiderDie + 1] = { t = 14, p = name, r = 16 * dir, e = "out" }
         spiderDie[#spiderDie + 1] = { t = 30, p = name, r = 20 * dir }
     end
-    RegAnim("monster_die_spider", 30, false, spiderDie)
-    RegAnim("monster_die_spider_boss", 30, false, CloneKeys(spiderDie))
+    RegAnim("monster_die_spider_boss", 30, false, spiderDie)
     -- 苦力怕爆炸：不播倒地，直接整只消失（见 mobs.Draw 的 poof 分支），
     -- 但 die 动画名仍然要存在 —— 缺少会回落成 "die"，注册表里没有会静默不播。
     RegAnim("monster_die_poof", 12, false, {
@@ -933,6 +908,7 @@ local function RegisterMob(key, c)
         stepDownCells = 3,
         loot = c.loot,   -- 掉落表：由 mobs.Update 的掉落轮统一结算（确定性）
         climb = c.climb == true,
+        climbSpeed = Num(c.climbSpeed, 1.5),
         anims = {
             idle = idleAnim,
             walk = walkAnim,

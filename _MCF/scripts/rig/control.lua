@@ -1093,11 +1093,20 @@ function Control.Step(actor, dt, cfg, ignoreInput)
         end
     end
 -- 5) 边界（先夹一次，穿透纠正再往里推；推完再夹一次）
-    local b = Control.Bounds
-    if b ~= nil then
-        if actor.x < b.minX then actor.x = b.minX end
-        if actor.x > b.maxX then actor.x = b.maxX end
+-- ★ 需求 2026-12-13："接触地图边界时的额外空气墙"：旧口径把**中心**夹在
+--   Control.Bounds 上，而 Bounds 本身又往里让了一整格，两者叠起来 = 停在地图边
+--   一格外加一格，看起来就是墙前多出一堵看不见的墙。现在 Bounds 给的是地图真实
+--   范围，这里只让**身体盒**贴到边上（往里缩 halfW），中心就能走到最后一格的中间。
+    local function ClampToBounds(a)
+        local b = Control.Bounds
+        if a == nil or b == nil then return end
+        local hw = (tonumber(halfW) or 0) * u
+        local lo, hi = b.minX + hw, b.maxX - hw
+        if hi < lo then lo, hi = (b.minX + b.maxX) * 0.5, (b.minX + b.maxX) * 0.5 end
+        if a.x < lo then a.x = lo end
+        if a.x > hi then a.x = hi end
     end
+    ClampToBounds(actor)
 -- 6) 穿透纠正：这一帧无论怎么移动，最终都不能停在方块里
     if Control.HasTerrain() then
         ResolvePenetration(actor, halfW, height)
@@ -1113,10 +1122,7 @@ function Control.Step(actor, dt, cfg, ignoreInput)
 -- 弹几次之后一旦落在普通方块上，摔伤会按最初的下落高度一次性结算。
         ms.bounced = true
     end
-    if b ~= nil then
-        if actor.x < b.minX then actor.x = b.minX end
-        if actor.x > b.maxX then actor.x = b.maxX end
-    end
+    ClampToBounds(actor)
 -- 7) 交给状态机
     actor.grounded = ms.grounded
     actor.crouching = ms.crouching
@@ -1126,7 +1132,8 @@ end
 -- ResolvePenetration），所以生物和玩家踩的是同一块地面、卡模也是同一套纠正。
 -- movedHoriz = 本帧水平位置真的动过（用于下坡贴地，站着不动只贴小缝）
 -- terrainChanged = 本帧地形是否被改动；nil = 读 Control.TerrainChanged 的快照
-function Control.StepBody(actor, dt, cfg, movedHoriz, terrainChanged)
+-- skipVertical = true 时本帧的竖直位移已经由 ClimbStep 算好，这里不再叠重力
+function Control.StepBody(actor, dt, cfg, movedHoriz, terrainChanged, skipVertical)
     if actor == nil or type(dt) ~= "number" or dt <= 0 then return end
     local ms = Control.EnsureState(actor)
     local u = Control.UnitOf(actor)
@@ -1141,7 +1148,9 @@ function Control.StepBody(actor, dt, cfg, movedHoriz, terrainChanged)
     ms.inCobweb = inCobweb
 -- 本帧黏液块反弹算出来的竖直速度（落地时记下，穿透纠正之后再起飞）
     local pendingBounce = nil
-    if not ms.grounded then
+    if skipVertical == true then
+--  攀爬帧：竖直位移已由 ClimbStep 写好，不叠重力也不再吸地
+    elseif not ms.grounded then
 -- 重力，下落封顶（一帧最多掉 SCAN_DOWN 格，扫描面才够用）
         ms.vy = ms.vy - sup * cfg.gravity * u * dt
         local fallSpeed = -ms.vy * sup
@@ -1241,6 +1250,45 @@ function Control.CanHopUp(actor, cfg, dir)
     local thereTop = SupportTop(probeX, upY, halfW, 1)
     if hereTop == nil or thereTop == nil then return false end
     return (thereTop - hereTop) * sup > 0.05 * u
+end
+-- 贴墙探针：身体前缘前方 0.34 格内、身体高度上是否被实心方块挡住（爬墙用）
+-- 只看"挡得住整具身体"的方块：半格床这类不挡人的小碰撞体不算墙。
+function Control.WallAhead(actor, cfg, dir)
+    if actor == nil then return false end
+    if dir ~= 1 and dir ~= -1 then return false end
+    if not Control.HasTerrain() then return false end
+    local u = Control.UnitOf(actor)
+    local halfW = cfg.bodyHalfWidth or 0.16
+    local height = cfg.bodyHeight or 1.75
+    return BoxBlocked(actor.x + dir * 0.34 * u, actor.y, halfW, height)
+end
+-- 攀爬一步：把身体沿竖直方向抬上去，返回 true = 这一帧真的升高了。
+-- 为什么不交给 StepBody 的竖直积分：贴墙时身体盒和墙面那一列必然重叠（ColAt 会把
+-- 边缘那一格算进来），StepBody 的 BoxBlocked 竖直检测会把上升速度清成 0，
+-- 结果就是"每帧给一次向上速度、身体一格也不动"。
+-- 天花板只按**自己那一列**判（halfW 减半）：正贴着的那面墙不算天花板。
+function Control.ClimbStep(actor, cfg, dir, speedCells, dt)
+    if actor == nil or not Control.HasTerrain() then return false end
+    if type(dt) ~= "number" or dt <= 0 then return false end
+    if type(speedCells) ~= "number" or speedCells <= 0 then return false end
+    local u = Control.UnitOf(actor)
+    local sup = Control.Up()
+    local halfW = (cfg.bodyHalfWidth or 0.16) * 0.5
+    local height = cfg.bodyHeight or 1.75
+    local nextY = actor.y + sup * speedCells * u * dt
+    if BoxBlocked(actor.x, nextY, halfW, height) then return false end
+    actor.y = nextY
+    local ms = Control.EnsureState(actor)
+    ms.vy = 0
+    ms.grounded = false
+    actor.grounded = false
+-- 贴一下墙：不挤只会在原地垂直升，到墙顶那一帧没有水平推进，迈不上去
+-- 挤不动（正贴着墙）是常态，返回值不用管 —— 挤得动就说明已经够到墙顶了
+    if dir == 1 or dir == -1 then
+        Control.MoveHorizontalStepped(actor, cfg, dir * 0.25 * u,
+            cfg.bodyHalfWidth or 0.16, height)
+    end
+    return true
 end
 -- 前方边界：走到哪里开始没有支撑面
 -- 探测点取"身体前缘再往前一点"，不是整格：拿整格探会在离台阶边缘还有半格时

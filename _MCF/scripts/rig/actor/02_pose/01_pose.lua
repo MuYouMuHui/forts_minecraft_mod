@@ -398,6 +398,13 @@ __MCF_SCOPE.COMPONENT_DEFAULT = {
 -- 剑取 1.05：刃尖离手约 1.31 格（镐约 0.71 格），
 -- 配 1.9 格高的人物正好到胸口以上，不会像匕首。
     HoldLengthSword = 1.05,
+-- 三叉戟：竖版整戟（28x124，戟尖朝上）。剑那套握点是 1.05 方格的对角，
+-- 套到只有 0.3 格宽的戟上会让手悬在戟柄外面，所以单独给一套。
+-- 握点 = 贴图中心到"手要握的那一点"的位移（格），长度变了要同步缩放。
+    HoldGripTridentX = 0,
+    HoldGripTridentY = -0.50,
+    HoldAngleTrident = -45,
+    HoldLengthTrident = 1.80,
     HoldLengthFood = 0.48,
 -- 长矛：长柄斜持，握点借工具那套；枪尖俯仰由姿态层按状态锁定
     HoldGripSpearX = -0.2486,
@@ -590,6 +597,17 @@ function __MCF_SCOPE.IsSpearItem(item)
     end
     cache[item] = isSpear
     return isSpear
+end
+-- 三叉戟物品判定：竖版贴图 + 独立握点，握持层每帧都会问，按物品名缓存一次
+__MCF_SCOPE.tridentItemCache = {}
+function __MCF_SCOPE.IsTridentItem(item)
+    if type(item) ~= "string" or item == "" then return false end
+    local cache = __MCF_SCOPE.tridentItemCache
+    local hit = cache[item]
+    if hit ~= nil then return hit end
+    local isTrident = (item == "trident")
+    cache[item] = isTrident
+    return isTrident
 end
 -- 本片声明的共用依赖，供后续分片取用
 __MCF_SCOPE.__MCF_SCOPE = __MCF_SCOPE

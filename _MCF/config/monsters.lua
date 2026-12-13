@@ -145,7 +145,7 @@ MCFMonsterConfig = {
         attackRange = 1.1,
         attackCooldown = 26,
         climb = true,          -- 允许爬方块（mobs.StepPhysicsIn 的爬墙分支）
-        climbSpeed = 1.2,      -- 爬墙速度（格/秒）：比走路慢，看得出在"爬"
+        climbSpeed = 1.5,      -- 爬墙速度（格/秒）：比走路慢，看得出在"爬"
         loot = {
             { item = "string", min = 0, max = 2 },
             { item = "spider_eye", min = 0, max = 1 },
@@ -167,7 +167,7 @@ MCFMonsterConfig = {
         attackRange = 1.1,
         attackCooldown = 26,
         climb = true,
-        climbSpeed = 1.2,
+        climbSpeed = 1.5,
         loot = {
             { item = "string", min = 0, max = 2 },
             { item = "spider_eye", min = 0, max = 1 },
@@ -263,7 +263,7 @@ MCFMobFire = {
 -- 玩家出生位置生成测试怪：每名玩家在本局第一次出现时，在它脚下放一只。
 -- enabled = false 即整机关闭；kind 决定放哪种（种类名同 MCFMonsterConfig 的键）。
 MCFMonsterSpawnOnPlayer = {
-    enabled = true,
+    enabled = false,
     kind = "spider",
 }
 

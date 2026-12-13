@@ -307,10 +307,14 @@ function __MCF_SCOPE.Actors.SetupControl()
 -- 碰撞体高度：人物物理按它算支撑面（床 = 半格），旧 Control 没有这个字段
         __MCF_SCOPE.Control.SolidHeightCell = __MCF_SCOPE.Actors.SolidHeightCell
         __MCF_SCOPE.Control.LiquidAt = __MCF_SCOPE.Actors.LiquidAt
--- 左右边界：留 1 格的余量，别让脚踩出地图
+-- 左右边界：给**地图真实范围**，别自己再往里让一格。
+-- 需求 2026-12-13：玩家贴到地图边会被"额外的空气墙"挡住 —— 旧值 minX = originX + u、
+-- maxX = originX + (columns-1)*u 是"中心"的夹紧范围，等于把最后一格也划到墙外，
+-- 再叠上身体半宽就少走了将近一格。让 Control.StepBody 按身体半宽去缩（它知道 halfW），
+-- 这里只描述地图边界本身。
         __MCF_SCOPE.Control.Bounds = {
-            minX = g.originX + u,
-            maxX = g.originX + (g.columns - 1) * u,
+            minX = g.originX,
+            maxX = g.originX + g.columns * u,
         }
     else
         __MCF_SCOPE.Control.Grid = nil

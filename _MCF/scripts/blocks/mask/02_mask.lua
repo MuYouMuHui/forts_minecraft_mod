@@ -199,10 +199,6 @@ local function Rebuild()
                         if c0 > bMaxC then bMaxC = c0 end
                         if r0 < bMinR then bMinR = r0 end
                         if r0 > bMaxR then bMaxR = r0 end
-                        if c0 <= 0 or c0 >= cols - 1 or r0 <= 0 or r0 >= rows - 1 then
--- 贴到地图边界：外面就是虚空，不算密闭
-                            closed = false
-                        end
                     else
 -- 超过上限：太大，不是"被围死的小空间"，别遮（也省掉几千个控件）。
 -- 但灌水不能就此停手 —— 停在这里的话，这个连通块剩下的格子没进 seen，
@@ -210,6 +206,11 @@ local function Rebuild()
 -- 所以继续灌到灌完为止，只标 seen 不记格子（整块最多也就整张图那么大）。
                         closed = false
                     end
+-- ★ 地图边界当"墙"（需求 2026-12-13："矿物在地图边界时会被主动揭示"）：
+--   旧写法在这里判断"贴到边界就置 closed = false"（外面是虚空、不算密闭），
+--   于是贴着边界的封闭矿洞永远不遮 —— 洞内的矿和墙上的矿全露在外面，
+--   看上去就是"边界上的矿被主动揭示了"。地图边界外侧本来就是过不去的硬边
+--   （玩家会被 Control.Bounds 夹住），按墙处理才和玩法一致：不再因为"贴着边界"否定密闭。
 -- 邻居必须夹在地图内：types[] 是整表读取，越界的 n 会读到 nil，
 -- 被当成"空气"继续灌 —— 一灌就是无限往外扩，直接把游戏卡死。
                     for k = 1, 4 do

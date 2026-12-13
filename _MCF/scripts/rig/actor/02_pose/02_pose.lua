@@ -63,7 +63,11 @@ function __MCF_SCOPE.HoldSpecFor(kind, item, tool, mirror)
     local armTexLen = 0.5
     local handAlong = -(boneLen - armTexLen)
     local gripX, gripY
-    if kind == "sword" then
+    if __MCF_SCOPE.IsTridentItem(item) then
+-- 三叉戟：竖版整戟贴图，握点取柄上一点（剑那套是方格对角，手会落在戟柄外）
+        gripX = S("HoldGripTridentX")
+        gripY = S("HoldGripTridentY")
+    elseif kind == "sword" then
         gripX = S("HoldGripSwordX")
         gripY = S("HoldGripSwordY")
     elseif kind == "bow" then
@@ -131,7 +135,10 @@ function __MCF_SCOPE.HoldSpecFor(kind, item, tool, mirror)
     local totalAngle = S("HoldAngle")
 -- 朝左时的弓角度手动覆盖（nil = 走"镜像贴图 + 方向取反"的自动链路）
     local angleMirror = nil
-    if kind == "sword" then
+    if __MCF_SCOPE.IsTridentItem(item) then
+        local a = AngleOverride("HoldAngleTrident")
+        if a ~= nil then totalAngle = a end
+    elseif kind == "sword" then
         local a = AngleOverride("HoldAngleSword")
         if a ~= nil then totalAngle = a end
     elseif kind == "bow" then
@@ -213,7 +220,8 @@ function __MCF_SCOPE.HoldSpecFor(kind, item, tool, mirror)
         along = holdAlong,
         lateral = holdLateral,
         gripRaw = gripRaw,
-        length = (kind == "sword") and S("HoldLengthSword")
+        length = (__MCF_SCOPE.IsTridentItem(item)) and S("HoldLengthTrident")
+            or (kind == "sword") and S("HoldLengthSword")
             or (kind == "bow") and S("HoldLengthBow")
             or (kind == "food") and S("HoldLengthFood")
             or (kind == "block") and S("HoldLengthBlock")

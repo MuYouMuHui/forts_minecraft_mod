@@ -581,20 +581,36 @@ local function StepPhysicsIn(rec, unit, xBefore, xAfter, def)
             cfg.bodyHalfWidth, cfg.bodyHeight) == true
     end
 --  贴住上不去（台阶上方有天花板 / 边缘卡住）才起跳，跳过之后同样要再推一次
---  ★ 会爬墙的（蜘蛛）不走起跳：改成每帧重设一次向上速度（持续爬），
+--  ★ 会爬墙的（蜘蛛）不走起跳：改成每帧把身体抬上去（持续爬），
 --    到墙顶 MoveHorizontalStepped 能过去了就自然收脚 —— 起跳是一次性冲量，
 --    撞到两格以上的墙只会原地弹，爬不上去。
+--  ★ 两种触发：
+--    ① 想走但被挡住（stepX ≠ 0 且没走动）—— 贴墙就是墙，不需要再往前探；
+--    ② 水平位移被攻击距离削成 0、但目标在高度带外 —— 只能用贴墙探针确认。
     local hopped = false
-    if not movedHoriz and stepX ~= 0 then
-        if (type(def) == "table") and def.climb == true then
+    local canClimb = (type(def) == "table") and def.climb == true   -- 这只生物是否会爬墙
+    local climbDir = (stepX > 0 and 1) or ((stepX < 0 and -1) or ((body.facing == -1) and -1 or 1))
+    local climbing = false
+    if canClimb and type(C.ClimbStep) == "function" and not movedHoriz then
+        local dir = climbDir
+        local allowed = (stepX ~= 0)
+        if not allowed and rec.climbWanted == true and type(C.WallAhead) == "function" then
+--  目标在这一侧头顶：这一侧没墙就翻个方向再探一次（站在目标正下方时朝向可能背对墙面）
+            allowed = C.WallAhead(body, cfg, dir) == true
+            if not allowed and C.WallAhead(body, cfg, -dir) == true then
+                dir = -dir
+                allowed = true
+            end
+        end
+        if allowed then
             local dt = 1 / 25
-            local climbSpeed = tonumber(def.climbSpeed) or 1.2
-            --  gravity * dt 是预补偿：StepBody 会在本帧先扣掉这段重力
-            body.moveState.vy = UpSign() * (climbSpeed + (cfg.gravity or 40) * dt) * unit
-            body.grounded = false
-            body.moveState.grounded = false
-            hopped = true
-        elseif C.Hop ~= nil then
+            local climbSpeed = tonumber(def.climbSpeed) or 1.5
+            climbing = C.ClimbStep(body, cfg, dir, climbSpeed, dt) == true
+            if climbing then hopped = true end
+        end
+    end
+    if not climbing and not movedHoriz and stepX ~= 0 then
+        if C.Hop ~= nil then
             local dir = (stepX > 0) and 1 or -1
             if C.Hop(body, cfg, dir) then
                 hopped = true
@@ -610,7 +626,7 @@ local function StepPhysicsIn(rec, unit, xBefore, xAfter, def)
         local dir = (stepX > 0) and 1 or -1
         C.StepDown(body, cfg, dir, stepDownCells)
     end
-    C.StepBody(body, 1 / 25, cfg, movedHoriz, false)
+    C.StepBody(body, 1 / 25, cfg, movedHoriz, false, climbing)
     rec.x, rec.y = body.x, body.y
     rec.vy = body.moveState.vy
     rec.grounded = body.grounded == true
@@ -740,6 +756,7 @@ end
 --  敌对行为：索敌 -> 追击 -> 贴身攻击（攻击帧写进共享记录，由受击端结算）
 function M.HostileBehavior(rec, def, env)
     local unit = env.unit
+    rec.climbWanted = nil    -- 爬墙意图：每帧重算，够得着就清掉
     if def.attackDamage <= 0 then
         rec.anim = def.anims.idle
         return
@@ -759,12 +776,23 @@ function M.HostileBehavior(rec, def, env)
     if math.abs(dx) > unit * 0.05 then
         rec.facing = (dx > 0) and 1 or -1
     end
+--  人在高度带之外（站在墙上 / 台上）：会爬墙的给物理层一个"想往上"的意图
+    rec.climbWanted = (def.climb == true and not inBand) or nil
     if dist > attackPx or not inBand then
         if def.speed > 0 then
             local step = def.speed * unit / 25
-            if step > dist - attackPx then step = dist - attackPx end
+--  正上方时水平差≈0，朝向取当前面向，避免左右来回抖
+            local dir = (dist > unit * 0.02) and ((dx > 0) and 1 or -1)
+                or ((rec.facing == -1) and -1 or 1)
+            if inBand then
+                if step > dist - attackPx then step = dist - attackPx end
+            else
+                --  够不着时不按攻击距离收步：要一直顶到墙根，物理层才有墙可爬
+                if step > dist and dist > unit * 0.05 then step = dist end
+                if step < unit * 0.06 then step = unit * 0.06 end
+            end
             if step > 0 then
-                rec.wantX = rec.x + ((dx > 0) and step or -step)
+                rec.wantX = rec.x + dir * step
                 rec.anim = def.anims.walk
             end
         else
@@ -1516,7 +1544,7 @@ function M.Draw(nowSec, dt)
 --  火焰控件按记录 id 命名（FireControlName），别让几只怪共用同一块
                     view.uid = ids[i]
                     local actor = view.actor
-                    local prevX = actor.x
+                    local prevX, prevY = actor.x, actor.y
                     actor.x, actor.y = rec.x, rec.y
                     actor.facing = (rec.facing == -1) and -1 or 1
 --  水平速度（格/秒，与玩家 actor.speedX 同一单位）：供共用播放速度公式判断 idle / walk
@@ -1533,7 +1561,21 @@ function M.Draw(nowSec, dt)
 --  只有当前播的就是该生物的 walk 动作时才按走路口径算播放速度。
                     local def = M.Def(rec.def)
                     local moving = (def ~= nil) and (want == def.anims.walk)
-                    if type(actor.DriveAnim) == "function" then
+                    -- 仅指定步幅的皮肤按渲染位置推进。物理帧之间重复绘制时脚不空转，
+                    -- 横向被墙挡住时按攀爬距离推进。这里不改共享位置和物理速度。
+                    local stride = moving and actor.skin and actor.skin.walkStride
+                    if stride and stride > 0 then
+                        if actor.animName ~= want then MCF_Invoke(actor.Play, actor, want) end
+                        local distance = math.abs(actor.x - prevX)
+                        if distance == 0 and def.climb then
+                            distance = math.max(0, (actor.y - prevY) * actor.upSign)
+                        end
+                        if actor.comp then
+                            local cycles = (distance / (actor.unit * stride)) % 1
+                            actor.speed = 1
+                            MCF_Invoke(actor.Tick, actor, cycles * actor.comp.T / MCFActors.ActorSettings.ANIM_FPS, now)
+                        end
+                    elseif type(actor.DriveAnim) == "function" then
                         MCF_Invoke(actor.DriveAnim, actor, want, frameDt, now, moving)
                     else
                         MCF_Invoke(actor.Play, actor, want)

@@ -40,6 +40,90 @@ local function CellOf(x, y)
     local c, r = Grid.Grid.CellFromWorld(x, y)
     return c, r, (c == nil)
 end
+-- 地图边界（世界单位）：先问引擎的可见世界范围，拿不到再用格数口径兜底
+-- （players/script/02_world.lua 是同一套取法）。拿不到返回 nil。
+local function WorldBounds()
+    if type(Grid) ~= "table" or type(Grid.Grid) ~= "table" then return nil end
+    local gg = Grid.Grid
+    local minX, maxX, minY, maxY = nil, nil, nil, nil
+    if type(gg.GetWorldExtents) == "function" then
+        local ok, ext = MCF_Invoke(gg.GetWorldExtents)
+        if ok and type(ext) == "table" then
+            minX, maxX = tonumber(ext.MinX), tonumber(ext.MaxX)
+            minY, maxY = tonumber(ext.MinY), tonumber(ext.MaxY)
+        end
+    end
+    if not (minX and maxX and minY and maxY) then
+        local cell = tonumber(gg.cellSize) or 128
+        local cols, rows = tonumber(gg.columns), tonumber(gg.rows)
+        local ox = tonumber(gg.originX) or 0
+        local oy = tonumber(gg.originY) or 0
+        if cell > 0 and cols and rows and cols > 0 and rows > 0 then
+            minX, maxX = ox, ox + cols * cell
+            minY, maxY = oy, oy + rows * cell
+        end
+    end
+    if not (minX and maxX and minY and maxY) then return nil end
+    if maxX <= minX or maxY <= minY then return nil end
+    return minX, maxX, minY, maxY
+end
+--  边界反弹（需求 2026-12-13："碰到边界就反弹"）：位置夹回图内、只反转"还朝外"的
+--  那一轴速度，另一轴保持原样。返回 true = 已弹回（调用方继续推进），
+--  false = 不该弹（配置关掉 / 拿不到边界 / 弹太多次）→ 调用方按旧行为销毁。
+--  ★ 确定性：只用共享射弹字段和世界的固定范围，各端算出同一结果。
+local function BoundBounce(rec)
+    if rec == nil then return false end
+    local cfg = PJ.RangedCfg()
+    if cfg ~= nil and cfg.BoundBounceEnabled == false then return false end
+    local minX, maxX, minY, maxY = WorldBounds()
+    if minX == nil then return false end
+    local damp, maxBounce = 0.6, 6
+    if cfg ~= nil then
+        damp = tonumber(cfg.BoundBounceDamp) or damp
+        maxBounce = math.floor(tonumber(cfg.BoundBounceMax) or maxBounce)
+    end
+    if damp ~= damp then damp = 0.6 end
+    if damp < 0.05 then damp = 0.05 end
+    if damp > 0.95 then damp = 0.95 end
+    if maxBounce < 1 then maxBounce = 1 end
+    local n = math.floor(tonumber(rec.boundBounces) or 0) + 1
+    rec.boundBounces = n
+    if n > maxBounce then return false end
+    local cell = 128
+    if type(Grid) == "table" and type(Grid.Grid) == "table" then
+        cell = tonumber(Grid.Grid.cellSize) or 128
+    end
+    if cell <= 0 then cell = 128 end
+-- 边距 = 命中半径（贴着墙面弹，不是弹到图外再回来）；小图里不能让边距吃掉整张图
+    local padX = math.min((tonumber(rec.hitRadius) or 0.18) * cell, (maxX - minX) * 0.4)
+    local padY = math.min((tonumber(rec.hitRadius) or 0.18) * cell, (maxY - minY) * 0.4)
+    local x, y = tonumber(rec.x), tonumber(rec.y)
+    if x == nil or y == nil then return false end
+    local vx, vy = tonumber(rec.vx) or 0, tonumber(rec.vy) or 0
+    local hit = false
+    if x < minX + padX then
+        x = minX + padX
+        if vx < 0 then vx = -vx * damp end
+        hit = true
+    elseif x > maxX - padX then
+        x = maxX - padX
+        if vx > 0 then vx = -vx * damp end
+        hit = true
+    end
+    if y < minY + padY then
+        y = minY + padY
+        if vy < 0 then vy = -vy * damp end
+        hit = true
+    elseif y > maxY - padY then
+        y = maxY - padY
+        if vy > 0 then vy = -vy * damp end
+        hit = true
+    end
+    if not hit then return false end
+    rec.x, rec.y = x, y
+    rec.vx, rec.vy = vx, vy
+    return true
+end
 -- 纵轴符号：+1 = 世界 +y 朝上
 local function UpSign()
     local up = 1
@@ -222,7 +306,10 @@ local function MoveAndCollide(rec, dt, frame)
                 return "out"
             end
             if clamped then
--- 越界：飞出地图，直接销毁（不夹到边缘再继续飞，那样箭会贴在墙外滑）
+-- 越界：撞到地图边界。需求 2026-12-13：边界当墙 —— 弹回来而不是销毁。
+-- 注意这里不做地形判定：位置已被夹回图内，格号是夹紧后的旧值，
+-- 这一子步就当"撞了一下面"，下一子步再从新位置继续。
+                if BoundBounce(rec) then return nil end
                 PJ.Destroy(rec.id, 3)
                 return "out"
             end
