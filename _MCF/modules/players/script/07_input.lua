@@ -608,10 +608,14 @@ end
 -- 补一条独立的发放事件：本机先按预测加进去（点一下立刻有反馈），再用递增
 -- 序号广播；收到的端按序号幂等补同一次加法，于是各端最终一致。
 MCFPlayers.GiveSeq = MCFPlayers.GiveSeq or {}  -- pid -> 本机已应用的最大发放序号
+-- 重进对局时本机 Lua 重载，GiveSeq 从 0 开始；其它端还记着旧的最大序号，
+-- 会把重进端发出的 seq=1..N 全当重复包丢掉。第一次本机人物生成时广播一次
+-- “把该 pid 的已应用序号清零”，让所有端从同一条基线重新收。
+MCFPlayers.GiveResetSent = false
 -- 一发放动作的唯一落地点：本机预测和跨端补账都走这里（序号幂等）
 -- dur（可选）：本次发放带的耐久（需求 2026-11-22：面板光标归还工具时带上）；
 -- 加货后写到第一个真正进包的槽位，再广播 —— 顺序保证其它端收到的格子带耐久。
-local function ApplyGiveOnce(key, item, count, seq, dur)
+local function ApplyGiveOnce(key, item, count, seq, dur, ench)
     if key == nil then return 0 end
     if type(item) ~= "string" or item == "" then return 0 end
     count = math.floor(tonumber(count) or 0)
@@ -621,7 +625,7 @@ local function ApplyGiveOnce(key, item, count, seq, dur)
         local applied = tonumber(MCFPlayers.GiveSeq[key]) or 0
         if seq <= applied then return 0 end
     end
-    local added, changed = MCFPlayers.AddItem(key, item, count)
+    local added, changed = MCFPlayers.AddItem(key, item, count, dur, ench)
     added = math.floor(tonumber(added) or 0)
     if seq ~= nil then MCFPlayers.GiveSeq[key] = seq end
 -- 需求 2026-11-22：带耐久的发放写到第一个变化槽（工具单格堆叠，首槽即它）
@@ -644,8 +648,9 @@ local function ApplyGiveOnce(key, item, count, seq, dur)
     return added
 end
 -- 数据层加货（返回真正加进去的数量，可能少于 count）。
--- dur（可选）：本次发放的耐久（空 = 按满耐久兜底）。
-function mcf_players_give(item, count, id, dur)
+-- dur（可选）：本次发放的耐久（空 = 按满耐久兜底）；
+-- ench（可选）：本次发放的附魔（恢复三叉戟等带词条工具时用）。
+function mcf_players_give(item, count, id, dur, ench)
     count = math.floor(tonumber(count) or 0)
     if type(item) ~= "string" or item == "" or count <= 0 then return { added = 0 } end
     if MCFPlayers == nil or MCFPlayers.AddItem == nil then return { added = 0 } end
@@ -660,33 +665,82 @@ function mcf_players_give(item, count, id, dur)
         if not okRec or type(rec) ~= "table" then return { added = 0 } end
     end
     local seq = (tonumber(MCFPlayers.GiveSeq[key]) or 0) + 1
-    local added = ApplyGiveOnce(key, item, count, seq, dur)
--- 广播这一次发放（含序号 + 可选耐久）：其它端按 key + 序号幂等补同一个加法。
--- 自己也会收到这份回环包，但序号已经记账，ApplyGiveOnce 会直接返回 0。
+    local added = ApplyGiveOnce(key, item, count, seq, dur, ench)
+-- 广播这一次发放（含序号 + 可选耐久 + 可选附魔包）：其它端按 key + 序号幂等
+-- 补同一个加法。自己也会收到这份回环包，但序号已经记账，ApplyGiveOnce 会直接返回 0。
     if added > 0 and type(SendScriptEvent) == "function" then
-        local payload = string.format("%s|%s|%d|%d|%s", tostring(key), tostring(item), count, seq,
-            (tonumber(dur) ~= nil) and tostring(math.floor(tonumber(dur))) or "")
+        local pack = nil
+        if type(ench) == "string" then
+            pack = ench
+        elseif type(ench) == "table" and type(MCF_ENCH) == "table"
+            and type(MCF_ENCH.Pack) == "function" then
+            pack = MCF_ENCH.Pack(ench)
+        end
+        local payload = string.format("%s|%s|%d|%d|%s|%s", tostring(key), tostring(item), count, seq,
+            (tonumber(dur) ~= nil) and tostring(math.floor(tonumber(dur))) or "",
+            tostring(pack or ""))
         MCF_Invoke(SendScriptEvent, "MCF_PlayerGiveSync", string.format("%q", payload),
             MCF_Target("_mcf_players"), true)
     end
     return { added = added }
 end
--- 引擎事件转发：MCF_PlayerGiveSync "<pid>|<item>|<count>|<seq>|<dur>"
+-- 重进基线：本机人物第一次生成时广播一次，把所有目标的 GiveSeq 清零。
+-- 只在“本机 Lua 刚加载后的第一次本机生成”触发，死亡复活不会重置。
+-- pid <= 0 表示全清：重进端不仅会给自己捡箭，也可能给旁边的队友交还三叉戟，
+-- 只清自己那一个 pid 会让“发给队友”的 seq=1 被其它端的旧序号丢掉。
+function MCFPlayers.ResetGiveSeq(pid, broadcast)
+    pid = math.floor(tonumber(pid) or 0)
+    MCFPlayers.GiveSeq = MCFPlayers.GiveSeq or {}
+    if pid > 0 then
+        MCFPlayers.GiveSeq[pid] = 0
+    else
+        MCFPlayers.GiveSeq = {}
+    end
+    if broadcast and type(SendScriptEvent) == "function"
+        and type(MCF_Target) == "function" then
+        local tag = (pid > 0) and tostring(pid) or "*"
+        MCF_Invoke(SendScriptEvent, "MCF_PlayerGiveReset",
+            string.format("%q", tag), MCF_Target("_mcf_players"), true)
+    end
+    return true
+end
+function MCF_PlayerGiveReset(params)
+    if MCFPlayers == nil then return end
+    MCFPlayers.GiveSeq = MCFPlayers.GiveSeq or {}
+    if tostring(params) == "*" then
+        MCFPlayers.GiveSeq = {}
+        return
+    end
+    local pid = math.floor(tonumber(params) or 0)
+    if pid <= 0 then return end
+    MCFPlayers.GiveSeq[pid] = 0
+end
+-- 引擎事件转发：MCF_PlayerGiveSync "<pid>|<item>|<count>|<seq>|<dur>|<enchPack>"
 -- 收到别人的发放：按同一个 key / 序号把这次加法补进本机记录（幂等）。
--- dur 段为空 = 不带耐久（旧格式 4 段也认，按无耐久处理）。
+-- dur / enchPack 段为空 = 不带耐久 / 附魔；旧 4 段 / 5 段格式也认。
 function MCF_PlayerGiveSync(params)
     if type(params) ~= "string" then return end
-    local keyS, item, countS, seqS, durS = params:match("^(.-)|(.-)|(%-?%d+)|(%-?%d+)|(%-?%d*)$")
-    if durS == nil then
+    local keyS, item, countS, seqS, durS, enchS =
+        params:match("^(.-)|(.-)|(%-?%d+)|(%-?%d+)|(%-?%d*)|(.*)$")
+    if keyS == nil then
+        keyS, item, countS, seqS, durS = params:match("^(.-)|(.-)|(%-?%d+)|(%-?%d+)|(%-?%d*)$")
+        enchS = ""
+    end
+    if keyS == nil then
         keyS, item, countS, seqS = params:match("^(.-)|(.-)|(%-?%d+)|(%-?%d+)$")
-        durS = ""
+        durS, enchS = "", ""
     end
     if keyS == nil or item == nil then return end
     local key = tonumber(keyS)
     if key == nil or key ~= key then key = keyS end
     local dur = tonumber(durS)
     if dur ~= nil then dur = math.floor(dur) end
-    local ok, added = pcall(ApplyGiveOnce, key, item, tonumber(countS), tonumber(seqS), dur)
+    local ench = nil
+    if type(enchS) == "string" and enchS ~= "" and type(MCF_ENCH) == "table"
+        and type(MCF_ENCH.Unpack) == "function" then
+        ench = MCF_ENCH.Unpack(enchS)
+    end
+    local ok, added = pcall(ApplyGiveOnce, key, item, tonumber(countS), tonumber(seqS), dur, ench)
     if not ok then
         if type(MCFLog) == "table" and type(MCFLog.Write) == "function" then
             MCFLog.Write("[MCF.Give] sync failed " .. tostring(added), true)

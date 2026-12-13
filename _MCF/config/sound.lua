@@ -37,11 +37,11 @@ C.Settings = {
     SpearMissCooldown = 0.05,
     -- 重锤：三段击中音效共用一条冷却（ground / ground_heavy / air）
     MaceHitCooldown = 0.05,
-    EatLoopInterval = 0.24,
+    EatLoopInterval = 0.21,
     EatLoopCount = 7,
     EatBurpDelay = 0,
     -- 饮用读条：吞咽循环的间隔（秒），读条结束（完成 / 中断）即停
-    DrinkLoopInterval = 0.22,
+    DrinkLoopInterval = 0.21,
     -- 液体 / 火焰一次性音效的最小间隔（秒）
     EnterWaterCooldown = 0.30,   -- 进水（蹚水入水）
     ExitWaterCooldown = 0.30,    -- 出水（上岸）
@@ -69,6 +69,12 @@ C.Settings = {
     -- 村民待机环境音：靠近村民时的重触发间隔（秒）与可闻半径（格）
     VillagerAmbientInterval = 6.0,
     VillagerAmbientRadius = 7.0,
+    -- 环境动物 / 怪物待机音：玩家靠近后的重触发间隔（秒）与各自可闻半径（格）
+    EntityAmbientInterval = 7.0,
+    EntityAnimalRadius = 2.0,
+    EntityMonsterRadius = 6.0,
+    -- 实体音效从脚底抬高多少格（声音从身体中段发出，不闷在地面）
+    EntityVoiceHeight = 0.7,
     -- 摔伤判定：伤害 >= 这个值才用 fallHurt（没配 fallHurt 时退回 hurt）
     FallHurtMinDamage = 1,
     -- 人物音效相对脚底的抬高量（格）：跳跃 / 攻击 / 受伤 / 进食从胸口发出
@@ -852,6 +858,68 @@ C.Villager = {
     },
     no = {
         "Minecraft/Sounds/villager/no"
+    },
+}
+-- 九点五、环境动物 / 怪物音效
+-- 路径统一为 Minecraft/Sounds/entity/<实体>/<事件>。
+-- · ambient：玩家进入 kind 对应的半径后按 EntityAmbientInterval 随机重触发；
+--   鸡 / 牛 / 羊 / 僵尸 / 骷髅 / 蜘蛛 / 苦力怕都配 say。
+-- · hurt / death：共享记录 hurtFrame / alive 变化时各端本地播一次。
+-- · plop：鸡下蛋；milk：空桶挤奶；fuse：苦力怕引燃。
+-- 目录缺少 cow/death、sheep/hurt、chicken/death 时按 hurt / say 回落。
+C.Entity = {
+    chicken = {
+        kind = "animal",
+        ambient = { "Minecraft/Sounds/entity/chicken/say" },
+        hurt = { "Minecraft/Sounds/entity/chicken/hurt" },
+        death = { "Minecraft/Sounds/entity/chicken/hurt" },
+        plop = { "Minecraft/Sounds/entity/chicken/plop" },
+    },
+    cow = {
+        kind = "animal",
+        ambient = { "Minecraft/Sounds/entity/cow/say" },
+        hurt = { "Minecraft/Sounds/entity/cow/hurt" },
+        death = { "Minecraft/Sounds/entity/cow/hurt" },
+        milk = { "Minecraft/Sounds/entity/cow/milk" },
+    },
+    pig = {
+        kind = "animal",
+        ambient = { "Minecraft/Sounds/entity/pig/say" },
+        hurt = { "Minecraft/Sounds/entity/pig/say" },
+        death = { "Minecraft/Sounds/entity/pig/death" },
+    },
+    sheep = {
+        kind = "animal",
+        ambient = { "Minecraft/Sounds/entity/sheep/say" },
+        hurt = { "Minecraft/Sounds/entity/sheep/say" },
+        death = { "Minecraft/Sounds/entity/sheep/say" },
+    },
+    zombie = {
+        kind = "monster",
+        ambient = { "Minecraft/Sounds/entity/zombie/say" },
+        hurt = { "Minecraft/Sounds/entity/zombie/hurt" },
+        death = { "Minecraft/Sounds/entity/zombie/death" },
+    },
+    skeleton = {
+        kind = "monster",
+        ambient = { "Minecraft/Sounds/entity/skeleton/say" },
+        hurt = { "Minecraft/Sounds/entity/skeleton/hurt" },
+        death = { "Minecraft/Sounds/entity/skeleton/death" },
+        -- bank 没有 skeleton/shoot；原版骷髅射箭就是弓的放弦声
+        shoot = { "Minecraft/Sounds/bow/Bow_shoot" },
+    },
+    spider = {
+        kind = "monster",
+        ambient = { "Minecraft/Sounds/entity/spider/say" },
+        hurt = { "Minecraft/Sounds/entity/spider/say" },
+        death = { "Minecraft/Sounds/entity/spider/death" },
+    },
+    creeper = {
+        kind = "monster",
+        ambient = { "Minecraft/Sounds/entity/creeper/say" },
+        hurt = { "Minecraft/Sounds/entity/creeper/say" },
+        death = { "Minecraft/Sounds/entity/creeper/death" },
+        fuse = { "Minecraft/Sounds/entity/creeper/fuse" },
     },
 }
 -- 十、酿造台音效

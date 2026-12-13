@@ -24,11 +24,13 @@ SY.seq = 0
 -- ★ 各端都登记：OnShot 建记录时把载荷里带来的键记进同一张表，各端 data
 --   独立演化、销毁全靠 MCF_ArrowGone 反查 —— 不登记就永远查不到 id。
 SY.shotSeq = {}
+-- 最近一次 SubmitShot 生成的发射键（三叉戟发射后要立刻把耐久/附魔挂到共同表）
+SY.lastKey = nil
 -- 待发的销毁通知（物理帧里攒，帧末统一发）
 SY.pendingGone = {}
 -- 发射端独有的随附字段（物品耐久 / 附魔）：key -> 表。
--- ★ 只有发射端知道这些，远端记录不需要（落地成掉落、忠诚回收只由发射者生成），
---   所以**绝不进载荷**，只在本机建记录时贴到那一条记录上。
+-- ★ 不塞进 MCF_ArrowShot 载荷（会把 ~105 字符的安全线挤爆）；三叉戟另发
+--   MCF_TridentMeta 短事件写进 data.mcfRanged.tridentMeta，重进端靠快照恢复。
 SY.localExtras = {}
 -- 去重表保留帧数：16 秒足够覆盖乱序到达，又不至于让共同表无限膨胀
 SY.SHOT_TTL = 400
@@ -136,7 +138,21 @@ end
 -- 本机随附字段回收 -----------------------------------------------------
 -- 随附字段只挂在发射端，正常情况会被 SY.Build 取走；
 -- 若这一箭最终没建成记录（预检失败 / 事件被关），60 帧后清掉。
+-- 重进恢复：data 快照里的活动射弹只有 shotKey，SY.shotSeq 是本机表且重载后
+-- 为空；不重建的话，重进端捡起插住的三叉戟时 PJ.Destroy 找不到发射键，
+-- 就不会广播 MCF_ArrowGone，别的端会一直画着那把已经捡走的三叉戟。
+function SY.RebuildShotIndex()
+    if type(PJ) ~= "table" or type(PJ.EnsureShared) ~= "function" then return end
+    local shared = PJ.EnsureShared()
+    if type(shared) ~= "table" or type(shared.active) ~= "table" then return end
+    for projId, rec in pairs(shared.active) do
+        if type(rec) == "table" and rec.shotKey ~= nil then
+            SY.shotSeq[tonumber(projId) or projId] = tostring(rec.shotKey)
+        end
+    end
+end
 function SY.Step(frame)
+    SY.RebuildShotIndex()
     local extras, stale = SY.localExtras, nil
     for k, v in pairs(extras) do
         local born = tonumber(type(v) == "table" and v.born or nil) or 0
@@ -147,6 +163,9 @@ function SY.Step(frame)
     end
     if stale then
         for i = 1, #stale do extras[stale[i]] = nil end
+    end
+    if type(SY.PruneTridentMeta) == "function" then
+        SY.PruneTridentMeta(frame)
     end
 end
 --  发射：共同事件（发射端也走这里） -----------------------------------
@@ -165,6 +184,7 @@ end
 -- 返回：true = 已受理（事件发出或本机兜底建好）；false = 参数非法
 function SY.SubmitShot(spec)
     if type(spec) ~= "table" then return false end
+    SY.lastKey = nil
     local D = __MCF_SCOPE.Defs
     if D == nil or type(D.ArrowIndex) ~= "function" then return false end
     local arrowIdx = math.floor(tonumber(D.ArrowIndex(spec.arrow)) or 0)
@@ -195,6 +215,7 @@ function SY.SubmitShot(spec)
         key = tostring(pid) .. ":" .. tostring(seq)
         if type(seen) ~= "table" or seen[key] == nil then break end
     end
+    SY.lastKey = key
 -- 载荷（前 13 段定长，之后是可选尾段）：
 --   格式号|世界号|玩家编号|队伍|生命代数|序号|箭矢下标|qx|qy|qvx|qvy|蓄力‰|维度
     local payload = string.format("%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d",
@@ -292,9 +313,115 @@ function SY.Build(o)
         for k, v in pairs(extras.data) do rec[k] = v end
         SY.localExtras[o.key] = nil
     end
+-- 发射键写到活动记录上：所有射弹都写（重进端靠它重建 SY.shotSeq，
+-- 否则箭/三叉戟销毁时找不到 key，MCF_ArrowGone 发不出去）。
+    if o.key ~= nil then
+        rec.shotKey = tostring(o.key)
+    end
+-- 三叉戟的耐久 / 附魔：发射端另发一条 MCF_TridentMeta，各端写进共同表，
+-- 重进端拿 data 快照时就能把同一把三叉戟的耐久和附魔还回来。
+    if o.key ~= nil and arrowId == "trident" then
+        local meta = SY.TridentMetaFor(rec)
+        if type(meta) == "table" then
+            rec.itemDur = meta.dur
+            rec.ench = meta.ench
+        end
+    end
 -- 登记发射键：MCF_ArrowGone 靠它反查要销毁的记录
     if o.key ~= nil then SY.shotSeq[rec.id] = o.key end
     return rec
+end
+-- 三叉戟随附字段的共同表（key = 发射键 "pid:seq"）。
+-- 只存纯数据：耐久 / 附魔包 / 写入帧；不存任何本机句柄。
+function SY.PruneTridentMeta(frame)
+    if type(data) ~= "table" or type(data.mcfRanged) ~= "table" then return end
+    local meta = data.mcfRanged.tridentMeta
+    if type(meta) ~= "table" then return end
+    frame = math.floor(tonumber(frame) or Frame())
+    local stale = nil
+    for key, m in pairs(meta) do
+        local born = tonumber(type(m) == "table" and m.frame or nil) or 0
+        if born <= 0 then born = 1 end
+        if frame - born > 25 * 180 then
+            stale = stale or {}
+            stale[#stale + 1] = key
+        end
+    end
+    if stale ~= nil then
+        for i = 1, #stale do meta[stale[i]] = nil end
+    end
+end
+-- 读一条三叉戟记录的耐久/附魔；记录上没带就回查共同表。
+function SY.TridentMetaFor(rec)
+    if type(rec) ~= "table" then return nil end
+    if rec.itemDur ~= nil or rec.ench ~= nil then
+        return { dur = rec.itemDur, ench = rec.ench }
+    end
+    if rec.shotKey == nil or type(data) ~= "table"
+        or type(data.mcfRanged) ~= "table"
+        or type(data.mcfRanged.tridentMeta) ~= "table" then
+        return nil
+    end
+    local m = data.mcfRanged.tridentMeta[tostring(rec.shotKey)]
+    if type(m) ~= "table" then return nil end
+    rec.itemDur, rec.ench = m.dur, m.ench
+    return { dur = m.dur, ench = m.ench }
+end
+-- 把发射端的三叉戟耐久/附魔写进共同表，并发一条短事件让各端同帧落账。
+-- 载荷 key|dur|pack：key 约 10 字符，pack 是 MCF_ENCH.Pack 的短串，
+-- 典型 4 条附魔 < 60 字符，低于 105 字符的事件安全线。
+function SY.ApplyTridentMeta(key, dur, pack)
+    key = tostring(key or "")
+    if key == "" then return false end
+    local s = PJ.EnsureShared()
+    if type(s) ~= "table" then return false end
+    if type(s.tridentMeta) ~= "table" then s.tridentMeta = {} end
+    local d = tonumber(dur)
+    if d ~= nil then d = math.floor(d) end
+    local ench = nil
+    if type(pack) == "string" and pack ~= "" then
+        if pack:match("^[%w_%+_:]+$") ~= nil then ench = pack end
+    end
+    s.tridentMeta[key] = { dur = d, ench = ench, frame = Frame() }
+-- 已经建好的活动记录立刻补上，避免本帧捡起时还读不到
+    if type(s.active) == "table" then
+        for _, r in pairs(s.active) do
+            if type(r) == "table" and tostring(r.shotKey or "") == key then
+                r.itemDur, r.ench = d, ench
+            end
+        end
+    end
+    return true
+end
+function SY.SetTridentMeta(key, dur, ench)
+    key = tostring(key or "")
+    if key == "" then return false end
+    local pack = nil
+    if type(MCF_ENCH) == "table" and type(MCF_ENCH.Pack) == "function" then
+        local ok, p = MCF_Invoke(MCF_ENCH.Pack, ench)
+        if ok and type(p) == "string" then pack = p end
+    elseif type(ench) == "string" then
+        pack = ench
+    end
+    if type(pack) == "string" and pack ~= ""
+        and pack:match("^[%w_%+_:]+$") == nil then
+        pack = nil
+    end
+    SY.ApplyTridentMeta(key, dur, pack)
+    if type(SendScriptEvent) == "function" then
+        local payload = string.format("%s|%d|%s", key,
+            math.floor(tonumber(dur) or 0), pack or "")
+        MCF_Invoke(SendScriptEvent, "MCF_TridentMeta",
+            string.format("%q", payload), Target(), true)
+    end
+    return true
+end
+function SY.OnTridentMeta(params)
+    if type(params) ~= "string" then return false end
+    local key, durS, pack = params:match("^([^|]+)|(%-?%d+)|(.*)$")
+    if key == nil or durS == nil then return false end
+    if key:match("^%d+:%d+$") == nil then return false end
+    return SY.ApplyTridentMeta(key, tonumber(durS), pack)
 end
 --  接收：发射
 function SY.OnShot(params)
@@ -464,6 +591,19 @@ local function FindByKey(key)
     end
     return nil
 end
+-- 重进端还没跑过 SY.Step 时 shotSeq 为空：直接扫 data 里的活动记录，
+-- 用 Build 写在记录上的 shotKey 反查 id，避免第一个销毁包被丢掉。
+local function FindByRecordKey(key)
+    if type(PJ) ~= "table" or type(PJ.EnsureShared) ~= "function" then return nil end
+    local s = PJ.EnsureShared()
+    if type(s) ~= "table" or type(s.active) ~= "table" then return nil end
+    for id, rec in pairs(s.active) do
+        if type(rec) == "table" and tostring(rec.shotKey or "") == key then
+            return tonumber(id) or id
+        end
+    end
+    return nil
+end
 -- 旧格式包（裸 seq，没有玩家编号）：按键的后缀尽力匹配。旧包本身不带
 -- 发射端身份，多发射端同号时无法分辨 —— 尽力而为，新包不受影响。
 local function FindByLegacySeq(seq)
@@ -482,7 +622,9 @@ function SY.OnGone(params)
     local cS, seqS, reasonS = params:match("^([^|:]+):([^|]+)|([%-]?%d+)$")
     if cS ~= nil then
         reason = tonumber(reasonS) or 0
-        id = FindByKey(tostring(cS) .. ":" .. tostring(seqS))
+        local key = tostring(cS) .. ":" .. tostring(seqS)
+        id = FindByKey(key)
+        if id == nil then id = FindByRecordKey(key) end
     else
 -- 旧格式："seq|reason"（老版本客户端发的，没有发射端身份）
         local seqOnly, reason2 = params:match("^([^|]+)|([%-]?%d+)$")
@@ -503,4 +645,5 @@ function SY.Reset()
     SY.shotSeq = {}
     SY.pendingGone = {}
     SY.localExtras = {}
+    SY.lastKey = nil
 end

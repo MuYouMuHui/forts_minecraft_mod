@@ -415,6 +415,18 @@ MCFItems.Config = {
             sprite = "MCF_ICON_LAVA_BUCKET",
             description = "装满岩浆的桶，可作燃料，烧完返空桶。",
         },
+        -- 奶桶：手持空桶右键牛获得；右键饮用，清除自身全部 BUFF。
+        milk_bucket = {
+            label = "奶桶", maxStack = 1, category = "item",
+            sprite = "MCF_ICON_MILK_BUCKET",
+            description = "对牛使用空桶获得。饮用后清除自身全部增益与减益。",
+        },
+        -- 鸡蛋：鸡定时下蛋，作为独立掉落物存在。
+        egg = {
+            label = "鸡蛋", maxStack = 16, category = "item",
+            sprite = "MCF_ICON_EGG",
+            description = "鸡下蛋时掉落；暂不用于合成。",
+        },
         charcoal = {
             label = "木炭", maxStack = 64, category = "item",
             sprite = "MCF_ICON_CHARCOAL",

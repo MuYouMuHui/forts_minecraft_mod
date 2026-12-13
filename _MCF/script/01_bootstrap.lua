@@ -95,6 +95,7 @@ __MCF_SCOPE.SID.Load("scripts/blocks/mining.lua")  -- 挖掘（调试版：按�
 __MCF_SCOPE.SID.Load("scripts/blocks/chain_mine.lua")  -- 连锁破坏（Blocks.Chain）
 __MCF_SCOPE.SID.Load("scripts/blocks/chest_break.lua")  -- 箱子被破坏时吐出内容物（跨模组取件 + 本地生成掉落）
 __MCF_SCOPE.SID.Load("scripts/blocks/bucket.lua")  -- 桶：对水/岩浆右键收集与倾倒
+__MCF_SCOPE.SID.Load("scripts/items/milk.lua")  -- 奶桶：空桶右键牛 / 饮用清空全部 BUFF
 __MCF_SCOPE.SID.Load("scripts/blocks/bottle.lua")  -- 玻璃瓶：对水方块右键装水成水瓶
 __MCF_SCOPE.SID.Load("scripts/blocks/fluid.lua")  -- 液体流动模拟（MC 式扩散/断源消退）
 __MCF_SCOPE.SID.Load("scripts/blocks/gravity.lua")  -- 沙子 / 铁砧下落（主机权威 + 落地结算）

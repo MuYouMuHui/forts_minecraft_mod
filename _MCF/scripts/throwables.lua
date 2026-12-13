@@ -481,14 +481,33 @@ local function Cell()
     if not (cell > 0) then cell = 128 end
     return cell
 end
--- 直给本机玩家：拾取的第一通路（不依赖附魔模组的跨脚本交接）。
+-- 直给玩家：优先走 mcf_players_give（它在本机加货并广播，带耐久/附魔包），
+-- 这样箭主人端捡起三叉戟时别的端也能看到同一笔背包变化；接口没挂上
+-- （旧加载时序 / 离线用例）才退回直接 AddItem。
 -- key 用 pid，MCFPlayers.AddItem 认 pid 也认 actor；返回 == 1 才算真的进了背包。
 local function TridentGiveLocal(pid, dur, ench)
+    if type(mcf_players_give) == "function" then
+        local okGive, ret = MCF_Invoke(mcf_players_give, "trident", 1, pid, dur, ench)
+        if okGive and type(ret) == "table" and tonumber(ret.added) == 1 then
+            return true
+        end
+    end
     if type(MCFPlayers) ~= "table" or type(MCFPlayers.AddItem) ~= "function" then
         return false
     end
     local okAdd, added = MCF_Invoke(MCFPlayers.AddItem, pid, "trident", 1, dur, ench)
     return okAdd == true and tonumber(added) == 1
+end
+-- 读三叉戟的耐久/附魔：优先记录字段，缺失时回查共同表（重进端的活动
+-- 记录可能只带了 shotKey，真正的 dur/ench 在 data.mcfRanged.tridentMeta）。
+local function TridentMeta(rec)
+    if type(rec) ~= "table" then return nil, nil end
+    if type(R) == "table" and type(R.Sync) == "table"
+        and type(R.Sync.TridentMetaFor) == "function" then
+        local ok, m = MCF_Invoke(R.Sync.TridentMetaFor, rec)
+        if ok and type(m) == "table" then return m.dur, m.ench end
+    end
+    return rec.itemDur, rec.ench
 end
 -- 反弹：速度反向 + 衰减 + 一点上抛，让三叉戟从命中点弹开再落地。
 -- 借 pierce 让物理层这一帧别销毁它，下一帧开头由 TridentStep 还回去。
@@ -664,7 +683,18 @@ local function TridentHitPlayer(rec, hit, frame)
     end
 -- 引雷（channeling）：命中时追加雷击伤害。MCF 没有天气系统，
 -- 因此不要求雷雨，直接按词条等级结算；用一次性标记避免多端重复加伤。
-    local ench = (type(rec.ench) == "table") and rec.ench or nil
+    local ench = rec.ench
+-- 重进端从 data 快照恢复的 rec.ench 是 MCF_ENCH.Pack 的字符串；
+-- 这里先解回表，否则引雷 / 激流在重进后的三叉戟上会静默失效。
+    if type(ench) == "string" and type(MCF_ENCH) == "table"
+        and type(MCF_ENCH.Unpack) == "function" then
+        local okUnpack, unpacked = MCF_Invoke(MCF_ENCH.Unpack, ench)
+        if okUnpack and type(unpacked) == "table" then
+            ench = unpacked
+            rec.ench = unpacked
+        end
+    end
+    if type(ench) ~= "table" then ench = nil end
     local channelingLv = ench and math.floor(tonumber(ench.channeling) or 0) or 0
     if channelingLv > 0 and hit ~= nil and rec.channelingApplied ~= true then
         rec.channelingApplied = true
@@ -707,9 +737,10 @@ local function TridentExpire(rec, frame)
             if type(mcf_items_drop_from_player) == "function" then
                 local key = "trident_" .. tostring(rec.owner) .. "_"
                     .. tostring(rec.id)
+                local dur, ench = TridentMeta(rec)
                 MCF_Invoke(mcf_items_drop_from_player, "trident", 1, rec.x, rec.y,
                     key, 0, 0, 0.4, 0.94, math.floor(tonumber(rec.dim) or 0),
-                    rec.itemDur, rec.ench)
+                    dur, ench)
             end
         end
     end
@@ -779,11 +810,12 @@ local function TridentHandOver(rec, pid)
         return false
     end
     local pack = ""
+    local dur, ench = TridentMeta(rec)
     if type(MCF_ENCH) == "table" and type(MCF_ENCH.Pack) == "function" then
-        pack = MCF_ENCH.Pack(rec.ench) or ""
+        pack = MCF_ENCH.Pack(ench) or ""
     end
     local payload = string.format("%d|%s|%s", math.floor(tonumber(pid) or 0),
-        tostring(math.floor(tonumber(rec.itemDur) or 0)), pack)
+        tostring(math.floor(tonumber(dur) or 0)), pack)
     local ok, res = MCF_Invoke(MCF_CallScript, MCF_Target("_mcf_enchant"), -1,
         "MCF_EnchantTridentReturn", { payload }, nil)
     return ok and res == true
@@ -825,8 +857,12 @@ local function TridentStep(rec, frame)
                     -- 捡的是本机玩家：直接进背包，不走跨脚本（那条在拓展模组
                     -- 没装 / 没探通时会一直失败，表现为"插着的三叉戟永远捡不起来"）
                     local given = false
-                    if who == LocalPid() then
-                        given = TridentGiveLocal(who, rec.itemDur, rec.ench)
+                    local d, e = TridentMeta(rec)
+-- 本机玩家：直接进背包，不走跨脚本（拓展模组没装 / 没探通时那条会一直失败）。
+-- 远端玩家：优先用 mcf_players_give 的广播通道，让所有端同时看到这笔入包；
+-- 只有该接口不可用时才退回拓展模组的跨脚本交还。
+                    if who == LocalPid() or type(mcf_players_give) == "function" then
+                        given = TridentGiveLocal(who, d, e)
                     end
                     if not given then given = TridentHandOver(rec, who) end
                     if given then
@@ -872,11 +908,12 @@ local function TridentStep(rec, frame)
             rec.returned = true
             if IsAuthorityFor(ownerPid) then
                 local pack = ""
+                local d, e = TridentMeta(rec)
                 if type(MCF_ENCH) == "table" and type(MCF_ENCH.Pack) == "function" then
-                    pack = MCF_ENCH.Pack(rec.ench) or ""
+                    pack = MCF_ENCH.Pack(e) or ""
                 end
                 local payload = string.format("%d|%d|%s", ownerPid,
-                    math.floor(tonumber(rec.itemDur) or 0), pack)
+                    math.floor(tonumber(d) or 0), pack)
 -- 直调拓展模组的根入口：SendScriptEvent 的 toSelf 只对调用方自己的脚本生效，
 -- 而这里调用方是 _MCF —— 跨脚本交还必须走 CallScript 的本地直调。
                 if type(MCF_CallScript) == "function" and type(MCF_Target) == "function" then
@@ -941,6 +978,13 @@ local function TridentThrow(actor, ctx)
             MCF_Invoke(MCFPlayers.AddItem, actor, "trident", 1, dur, ench)
         end
         return false
+    end
+-- ★ 耐久 / 附魔另走一条短事件写进共同表：发射载荷只有 ~105 字符安全线，
+--   而附魔包最长可到几十字符；单独发既不会挤爆载荷，又能让重进端从
+--   data 快照恢复同一把三叉戟。
+    local shotKey = R.Sync.lastKey
+    if shotKey ~= nil and type(R.Sync.SetTridentMeta) == "function" then
+        MCF_Invoke(R.Sync.SetTridentMeta, shotKey, dur, ench)
     end
     if type(Grid) == "table" and type(Grid.Sound) == "table"
         and type(Grid.Sound.Throwable) == "function" then

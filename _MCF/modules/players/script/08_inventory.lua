@@ -326,6 +326,14 @@ function MCF_ArrowGone(params)
     if type(R.Sync.OnGone) ~= "function" then return end
     MCF_Invoke(R.Sync.OnGone, params)
 end
+-- 三叉戟随附字段（耐久 / 附魔）同步事件入口。
+-- params = "发射键|耐久|附魔包"；各端写共同表，重进端靠 data 快照恢复。
+function MCF_TridentMeta(params)
+    local R = (MCFModules ~= nil) and MCFModules.ranged or nil
+    if R == nil or type(R.Sync) ~= "table" then return end
+    if type(R.Sync.OnTridentMeta) ~= "function" then return end
+    MCF_Invoke(R.Sync.OnTridentMeta, params)
+end
 MCFPlayers.Internal = {
     Actors = __MCF_SCOPE.Actors, State = __MCF_SCOPE.State, Anim = __MCF_SCOPE.Anim, Control = __MCF_SCOPE.Control, Emit = __MCF_SCOPE.Emit,
     Settings = __MCF_SCOPE.Settings, Config = __MCF_SCOPE.Config, Actor = __MCF_SCOPE.Actor, CallFramework = __MCF_SCOPE.CallFramework,

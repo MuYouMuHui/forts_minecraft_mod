@@ -175,8 +175,10 @@ local ITEM_SPRITES = {
 -- 矿石的原产物（挖矿掉这些，熔炉再烧成锭）
     "raw_iron", "raw_copper", "raw_gold",
     "iron_nugget", "gold_nugget",
--- 桶（右键收集水 / 岩浆）
-    "bucket", "water_bucket", "lava_bucket",
+-- 桶（右键收集水 / 岩浆）；奶桶由牛挤奶获得
+    "bucket", "water_bucket", "lava_bucket", "milk_bucket",
+-- 鸡蛋（鸡下蛋掉落）
+    "egg",
 -- 投掷物 / 点火具（末影珍珠 / 火焰弹 / 打火石）
     "ender_pearl", "fire_charge", "flint_and_steel",
 -- 击退棒（烈焰棒贴图）与其素材原图

@@ -72,9 +72,17 @@ local function LogLine(text)
 end
 
 -- 取一只怪的配置（config/monsters.lua）；取不到返回空表，后面全部走兜底值
+-- 缓存一份：脚本重载若清掉全局名，已注册的怪物仍能按同一份配置落地
+MON.Config = (type(MCFMonsterConfig) == "table") and MCFMonsterConfig or MON.Config
 local function Cfg(key)
-    if type(MCFMonsterConfig) ~= "table" then return nil end
-    local c = MCFMonsterConfig[tostring(key or "")]
+    local cfg = MCFMonsterConfig
+    if type(cfg) == "table" and type(MON.Config) ~= "table" then MON.Config = cfg end
+    if type(cfg) ~= "table" then cfg = MON.Config end
+    if type(cfg) ~= "table" then return nil end
+    local c = cfg and cfg[tostring(key or "")] or nil
+    if type(c) ~= "table" and type(MON.Configs) == "table" then
+        c = MON.Configs[tostring(key or "")]
+    end
     if type(c) ~= "table" then return nil end
     return c
 end
@@ -942,6 +950,8 @@ function MON.Ensure()
         local key = MCFMonsterKinds[i]
         local c = Cfg(key)
         if c ~= nil then
+            MON.Configs = MON.Configs or {}
+            MON.Configs[key] = c
             local skinDef = nil
             local okBuild, err = pcall(function()
                 if key == "creeper" then
@@ -982,7 +992,9 @@ end
 
 -- = 生成 =====================================================================
 
--- 确定性抽护甲：种子来自落点与帧号（各端算出来一样），不用 math.random。
+-- 确定性抽护甲：种子只来自落点（各端算出来一样），不用 math.random。
+-- 不再混帧号：自然生成改为共同事件后，收端执行事件时可能比房主晚一帧，
+-- 帧号一进种子就会让同一只怪在两端穿不同的护甲。
 -- 返回 nil = 这只不穿；否则返回 { head/chest/legs/feet = 材质名 }。
 -- ★ 材质按权重抽（MCFMonsterArmorWeights），不是均匀取模 —— 均匀取模时六分之一都是
 --   下界合金，一场下来满地下界合金僵尸。各部位也各用一路哈希，避免"穿胸甲就必戴头盔"。
@@ -1049,7 +1061,11 @@ function MON.SpawnAt(kind, x, y, opts)
     local name = tostring(kind or "")
     local key = string.gsub(name, "^monster_", "")
     if Cfg(key) == nil then return nil end
-    MON.Ensure()
+    -- 注册表重载时 Ensure 可能抛错；已经注册好的 def 仍可继续生成
+    local okEnsure, errEnsure = pcall(MON.Ensure)
+    if not okEnsure then
+        LogLine("ensure failed key=" .. tostring(key) .. " err=" .. tostring(errEnsure))
+    end
     local call = {}
     if type(opts) == "table" then
         for k, v in pairs(opts) do call[k] = v end
@@ -1057,12 +1073,75 @@ function MON.SpawnAt(kind, x, y, opts)
     if call.tag == nil then call.tag = "monster" end
     if call.dim == nil then call.dim = 0 end
     if call.armor == nil then
-        local f = tonumber(data ~= nil and data.mcfFrame) or 0
-        call.armor = MON.RollArmor(key, math.floor(x) + math.floor(y) * 31 + f * 7)
+        call.armor = MON.RollArmor(key, math.floor(x) + math.floor(y) * 31)
     end
     local ok, rec = MCF_Invoke(MCFMob.Spawn, "monster_" .. key, x, y, call)
     if not ok or type(rec) ~= "table" then return nil end
     return rec
+end
+
+-- 自然生成的共同事件：载荷 "dim|x|y|kind|facing|n[|t]"。
+-- 落点、种类、朝向都由房主算好，收端不再抽签/扫地形；护甲由落点确定性抽，两端一致。
+-- 末尾 |t 只给"玩家出生测试怪"用，收端在记录上补 testSpawn 标记。
+local function SendNaturalSpawn(kind, x, y, dir, dim, test)
+    local d = math.floor(tonumber(dim) or 0)
+    if type(Grid) ~= "table" or type(Grid.Api) ~= "table"
+        or type(Grid.Api.SendEventLater) ~= "function" then
+        -- 单机 / 同步层未就绪：退回本地直接生成
+        local rec = MON.SpawnAt(kind, x, y, { facing = dir, dim = d })
+        if rec == nil then return false end
+        rec.dir = dir
+        if test == true then rec.testSpawn = true end
+        LogLine("spawn local fallback kind=" .. tostring(kind)
+            .. " id=" .. tostring(rec.id))
+        return true
+    end
+    local box = data.mcfMonsters
+    if type(box) ~= "table" then
+        box = { nextFrame = 0 }
+        data.mcfMonsters = box
+    end
+    box.natSeq = math.floor(tonumber(box.natSeq) or 0) + 1
+    local token = string.format("%d-%d-%s",
+        math.floor(tonumber(data.mcfFrame) or 0), box.natSeq, tostring(kind))
+    local packet = string.format("%d|%.2f|%.2f|%s|%d|n|%s",
+        d, x, y, tostring(kind), dir, token)
+    if test == true then packet = packet .. "|t" end
+    -- 双通道：目标路径 + 空 filename 广播；任一路径死信时另一路仍能到，收端 token 去重。
+    local target = MCF_Target("_mcf")
+    local sent = Grid.Api.SendEventLater("MCF_SpawnMonster", packet, target) == true
+    if Grid.Api.SendEventLater("MCF_SpawnMonster", packet, "") == true then sent = true end
+    -- 与动物同口径：队列满 / 目标解析失败时直接同步发送一次，避免整局无怪。
+    if not sent and type(Grid.Api.SendSyncPacket) == "function" then
+        local okDirect, direct = pcall(Grid.Api.SendSyncPacket,
+            "MCF_SpawnMonster", packet, "")
+        sent = okDirect and direct == true
+    end
+    if not sent then
+        LogLine("spawn request refused kind=" .. tostring(kind)
+            .. " target=" .. tostring(target)
+            .. " frame=" .. tostring(data and data.mcfFrame))
+        return false
+    end
+    -- 占位：事件落地前 FarFromMonsters 也要能看到这只，否则开局几只怪会叠在一格
+    box.pending = box.pending or {}
+    box.pending[#box.pending + 1] = {
+        x = x,
+        f = math.floor(tonumber(data.mcfFrame) or 0),
+    }
+    -- 房主本机也立即落一只，并用 token 去重；事件以后回环也不会生成第二只。
+    local okApply, applied = pcall(MON.OnSpawnEvent, packet)
+    if not okApply then
+        LogLine("spawn apply error kind=" .. tostring(kind)
+            .. " err=" .. tostring(applied))
+        return false
+    end
+    if applied ~= true then
+        LogLine("spawn apply failed kind=" .. tostring(kind)
+            .. " packet=" .. tostring(packet))
+        return false
+    end
+    return true
 end
 
 -- 存活的怪物数量（含各维度）
@@ -1080,7 +1159,7 @@ function MON.Count()
 end
 
 -- 玩家出生后在同一位置放一只测试怪（默认蜘蛛）。
--- ★ 只在房主端抽签 / 写入：id 由共享 data 的 seq 递增，多端各写会撞号。
+-- ★ 只在房主端抽签；生成走共同事件，各端用同一个 seq 写同一只，不会撞号。
 -- ★ 每名玩家只放一次：box.testSpawned[pid] 记已处理的玩家编号（写进共享 data，
 --   中途加入的端读同一份，不会补放第二只）。
 function MON.SpawnTestOnPlayers(frame)
@@ -1117,20 +1196,15 @@ function MON.SpawnTestOnPlayers(frame)
         if spawned ~= nil and (serial <= 0 or spawned == serial) and box.testSpawned[pid] == nil then
             local x, y = tonumber(rec.x), tonumber(rec.y)
             if x ~= nil and y ~= nil then
-                box.testSpawned[pid] = f
                 local dim = math.floor(Num(rec.worldIndex, 0)) -- 玩家所在维度
                 -- 朝向按玩家编号确定性取，不用随机源：各端算出来必须一致
                 local dir = (RollHash(math.floor(Num(rec.id, 0)), 7) % 2 == 0) and 1 or -1
-                local mob = MON.SpawnAt(kind, x, y, { facing = dir, dim = dim })
-                if mob ~= nil then
-                    mob.dir = dir
-                    mob.testSpawn = true
+                if SendNaturalSpawn(kind, x, y, dir, dim, true) then
+                    box.testSpawned[pid] = f
                     n = n + 1
-                    LogLine("test spawn " .. kind .. " id=" .. tostring(mob.id)
+                    LogLine("test spawn request " .. kind
                         .. " for pid=" .. pid .. " dim=" .. tostring(dim)
                         .. " x=" .. string.format("%.0f", x) .. " y=" .. string.format("%.0f", y))
-                else
-                    box.testSpawned[pid] = nil
                 end
             end
         end
@@ -1203,19 +1277,64 @@ function MON.ManualSpawnFromMouse()
     return true
 end
 
--- 共同事件入口（根 script.lua 的 MCF_SpawnMonster 转进来）：params = "dim|x|y"
+-- 共同事件入口（根 script.lua 的 MCF_SpawnMonster 转进来）。
+-- 手动 Y 键：params = "dim|x|y"，抽签交给共享随机池，各端同帧取值相同。
+-- 自然生成：params = "dim|x|y|kind|facing|n[|t]"，参数已由房主算好，收端不再抽签。
 function MON.OnSpawnEvent(packet)
     if type(data) ~= "table" then return false end
-    local ds, xs, ys = tostring(packet or ""):match("^(%d+)|(%-?%d+)|(%-?%d+)$")
-    if ds == nil or xs == nil or ys == nil then return false end
-    local dim = math.floor(tonumber(ds) or 0)
-    local x = math.floor(tonumber(xs) or 0)
-    local y = math.floor(tonumber(ys) or 0)
+    local fields = {}
+    -- 拆分必须用 + 而不是 *：Lua 5.1 的 gmatch 会在每个分隔符处再吐一个空串，
+    -- 用 * 会让字段整体后移一位，x 读成空串后直接 return false（无任何日志）
+    for part in string.gmatch(tostring(packet or ""), "([^|]+)") do
+        fields[#fields + 1] = part
+    end
+    if #fields < 3 then return false end
+    local dim = math.floor(tonumber(fields[1]) or 0)
+    local x = tonumber(fields[2])
+    local y = tonumber(fields[3])
+    if x == nil or y == nil or x ~= x or y ~= y then return false end
     local box = data.mcfMonsters
     if type(box) ~= "table" then
         box = { nextFrame = 0 }
         data.mcfMonsters = box
     end
+-- 自然生成：房主已经把种类 / 朝向 / 落点定死，收端只负责写同一份记录。
+    if #fields >= 6 and fields[6] == "n" then
+        local kind = tostring(fields[4] or "")
+        local key = string.gsub(kind, "^monster_", "")
+        if Cfg(key) == nil then
+            LogLine("event spawn unknown kind=" .. tostring(kind))
+            return false
+        end
+        local dir = (tonumber(fields[5]) == -1) and -1 or 1
+        local token = tostring(fields[7] or "")
+        if token ~= "" then
+            box.tokens = box.tokens or {}
+            if box.tokens[token] == true then return true end
+        end
+        box.seeded = true
+        local rec = MON.SpawnAt(kind, x, y, {
+            facing = dir,
+            dim = dim,
+            srcKey = (token ~= "") and token or nil,
+        })
+        if rec == nil then
+            LogLine("event spawn failed kind=" .. tostring(kind)
+                .. " dim=" .. tostring(dim)
+                .. " x=" .. string.format("%.0f", x)
+                .. " y=" .. string.format("%.0f", y))
+            return false
+        end
+        if token ~= "" then box.tokens[token] = true end
+        rec.dir = dir
+        if fields[8] == "t" then rec.testSpawn = true end
+        LogLine("spawn " .. tostring(kind) .. " id=" .. tostring(rec.id)
+            .. " dim=" .. tostring(dim)
+            .. " x=" .. string.format("%.0f", x) .. " y=" .. string.format("%.0f", y))
+        return true
+    end
+-- 手动生成：落点取整，抽签走共享随机池，写同一份 data。
+    x, y = math.floor(x), math.floor(y)
     local f = math.floor(tonumber(data.mcfFrame) or 0)
     if box.manualFrame ~= nil
         and (f - math.floor(tonumber(box.manualFrame) or 0)) < MON.MANUAL_GAP then
@@ -1385,6 +1504,23 @@ local function SolidAtPoint(x, y)
     return Blocks.IsSolid(col, row) == true
 end
 
+-- 射箭音效的房主判定：只让 0 号端广播，客机靠事件去重播放
+local function ShotSoundHost()
+    if type(Grid) == "table" and type(Grid.Api) == "table"
+        and type(Grid.Api.IsSyncHost) == "function" then
+        local ok, value = MCF_Invoke(Grid.Api.IsSyncHost)
+        if ok then return value == true end
+    end
+    return true
+end
+-- 骷髅放箭：声音挂在放弦那一帧，token 用实体 id + 帧号去重
+local function PlaySkeletonShot(rec, frame)
+    if type(Grid) ~= "table" or type(Grid.Sound) ~= "table"
+        or type(Grid.Sound.BroadcastEntity) ~= "function" then return end
+    if not ShotSoundHost() then return end
+    local token = "skeleton-shot:" .. tostring(rec.id) .. ":" .. tostring(frame)
+    Grid.Sound.BroadcastEntity("skeleton", "shoot", rec.x, rec.y, token)
+end
 -- 骷髅：站定拉弓。太近就后退，够远就停下射箭（箭矢走 ranged 模块）。
 -- 目标坐标来自 env.nearest()（共享玩家记录），各端读同一份 → 各端同帧生成同一支箭。
 -- ★ 出手点 / 瞄点口径（2026-12-08 用户反馈"箭没有力度、悬在半空、贴到人不掉血"）：
@@ -1453,6 +1589,7 @@ function MON.FireArrow(rec, def, c, px, py, frame, unit)
 --   多人局会各端各发一次事件 = 一箭扣 N 次血）。
     arrow.mobShot = true
     arrow.damage = Num(c.damage, 3)
+    PlaySkeletonShot(rec, frame)
     return true
 end
 
@@ -1719,6 +1856,21 @@ function RandInt(lo, hi)
     return math.floor((lo + hi) * 0.5)
 end
 
+-- 房主独占的自然生成选点：绝不能碰 MCFRandPool。
+-- 共享池游标在 data 里、要求所有端抽取次数一致；自然生成只有房主跑，
+-- 用 RandInt 会让房主多走游标、客户端停在原位，后面所有共享随机全部错位。
+-- 这里只用"共同帧 + 本地递增计数"做一个确定性的轮转，不产生共享随机流。
+local function HostPick(box, lo, hi, salt)
+    lo = math.floor(tonumber(lo) or 0)
+    hi = math.floor(tonumber(hi) or lo)
+    if hi <= lo then return lo end
+    local n = math.floor(tonumber(box and box.pick) or 0) + 1
+    if type(box) == "table" then box.pick = n end
+    local f = math.floor(tonumber(data and data.mcfFrame) or 0)
+    local seed = (f * 37 + n * 17 + (salt or 0) * 7) % 104729
+    return lo + (seed % (hi - lo + 1))
+end
+
 -- 地形探针一律在主世界跑：客户端可能正看着别的维度
 local function WithDim0(fn)
     if type(Blocks) ~= "table" or type(Blocks.SetViewDim) ~= "function" then return fn() end
@@ -1958,16 +2110,35 @@ function MON.SpawnPointsAt(frame)
     return SpawnPoints(frame)
 end
 
--- 同一次刷怪别把两只怪叠在一格里
+-- 同一次刷怪别把两只怪叠在一格里。
+-- 还要看"已经发出、还没落地"的自然生成请求：房主只发事件不本地生成，
+-- 同一帧连发 INITIAL 只时，data.mcfMobs 里还看不到它们，不占位就会全叠在一格。
 local function FarFromMonsters(x, unit)
+    local box = (type(data) == "table" and type(data.mcfMonsters) == "table")
+        and data.mcfMonsters or nil
     local list = (type(data) == "table" and type(data.mcfMobs) == "table")
         and data.mcfMobs.list or nil
-    if type(list) ~= "table" then return true end
     local minGap = MON.MIN_GAP * unit
-    for _, rec in pairs(list) do
-        if type(rec) == "table" and rec.alive == true then
-            local rx = tonumber(rec.x)
-            if rx ~= nil and math.abs(rx - x) < minGap then return false end
+    if type(list) == "table" then
+        for _, rec in pairs(list) do
+            if type(rec) == "table" and rec.alive == true then
+                local rx = tonumber(rec.x)
+                if rx ~= nil and math.abs(rx - x) < minGap then return false end
+            end
+        end
+    end
+    local pending = type(box) == "table" and box.pending or nil
+    if type(pending) == "table" then
+        local nowF = math.floor(tonumber(data.mcfFrame) or 0)
+        for i = #pending, 1, -1 do
+            local p = pending[i]
+            local pf = type(p) == "table" and tonumber(p.f) or nil
+            if type(p) ~= "table" or pf == nil or nowF < pf or (nowF - pf) > 60 then
+                table.remove(pending, i)
+            else
+                local px = tonumber(p.x)
+                if px ~= nil and math.abs(px - x) < minGap then return false end
+            end
         end
     end
     return true
@@ -1997,7 +2168,8 @@ local function FarFromPlayers(x, y, unit)
 end
 MON.FarFromPlayersForTest = FarFromPlayers
 
--- 只有房主抽签与生成：data 由引擎同步给各端，避免多端各生一只
+-- 抽签只在房主端做：data 不是实时同步的，各端各抽会各生一只、编号还会错开。
+-- 房主把抽好的完整参数发共同事件，所有端（含房主自己）在事件里生成同一只。
 local function IsHost()
     if type(GetLocalClientIndex) ~= "function" then return true end
     local ok, value = MCF_Invoke(GetLocalClientIndex)
@@ -2029,8 +2201,9 @@ local function SpawnOnSurface(frame)
     if nKind == 0 then return nil end
     local unit = CellSize()
     local why = "none"
+    local box = data.mcfMonsters
     for _ = 1, 10 do
-        local cell = cells[RandInt(1, n)]
+        local cell = cells[HostPick(box, 1, n, 1)]
         if cell == nil then
             why = "nil-cell"
         elseif not FarFromMonsters(cell.x, unit) then
@@ -2038,17 +2211,15 @@ local function SpawnOnSurface(frame)
         elseif not FarFromPlayers(cell.x, cell.y, unit) then
             why = "near-player"
         else
-            local kind = pool[RandInt(1, nKind)] or "zombie"
-            local dir = (RandInt(1, 2) == 1) and 1 or -1
-            local rec = MON.SpawnAt(kind, cell.x, cell.y, { facing = dir })
-            if rec ~= nil then
-                rec.dir = dir
-                LogLine("spawn " .. tostring(kind) .. " id=" .. tostring(rec.id)
+            local kind = pool[HostPick(box, 1, nKind, 2)] or "zombie"
+            local dir = (HostPick(box, 1, 2, 3) == 1) and 1 or -1
+            if SendNaturalSpawn(kind, cell.x, cell.y, dir, 0) then
+                LogLine("spawn request " .. tostring(kind)
                     .. " x=" .. string.format("%.0f", cell.x)
                     .. " y=" .. string.format("%.0f", cell.y))
-                return rec
+                return true
             end
-            why = "spawn-at-failed(kind=" .. tostring(kind) .. ")"
+            why = "spawn-request-failed(kind=" .. tostring(kind) .. ")"
         end
     end
 --  抽了 10 次都没落下：把原因写出来（落点表空 / 玩家 6 格内 / 贴着别的怪 / SpawnAt 失败）
@@ -2068,15 +2239,41 @@ function MON.Update(frame)
     end
     local f = math.floor(Num(frame, 0))
     local host = IsHost()
-    if host and f % 100 == 0 then MON.Sweep(f) end
-    -- 玩家出生位置放测试怪：与自然生成同口径，只由房主写入共享 data
+    if box.diagFirst ~= true then
+        box.diagFirst = true
+        LogLine(string.format("first update f=%d host=%s grid=%s next=%s",
+            f, tostring(host),
+            tostring(type(Grid) == "table" and type(Grid.Grid) == "table"
+                and Grid.Grid.ready == true),
+            tostring(box.nextFrame)))
+    end
+    -- 死亡记录清理必须在所有端跑：各端都在同一共同帧收到 alive=false，
+    -- diedFrame 也按同一个物理帧记，谁都不清会越积越多。
+    if f % 100 == 0 then MON.Sweep(f) end
+    -- 玩家出生位置放测试怪：房主抽签后走共同事件，各端生成同一只
     if host then MON.SpawnTestOnPlayers(f) end
-    if f < Num(box.nextFrame, 0) then return end
+    local nextF = Num(box.nextFrame, 0)
+    if nextF < 0 or nextF > f + MON.GAP_FRAMES * 8 then
+        LogLine(string.format("reset stale nextFrame old=%s f=%d", tostring(box.nextFrame), f))
+        box.nextFrame = 0
+        nextF = 0
+    end
+    if f < nextF then return end
     if not host then return end
     if type(Grid) ~= "table" or type(Grid.Grid) ~= "table" or Grid.Grid.ready ~= true then return end
     box.nextFrame = f + MON.GAP_FRAMES
     local modeId = (Grid.Mode ~= nil and type(Grid.Mode.Current) == "function")
         and Grid.Mode.Current() or "survival"
+    if f % 250 == 0 then
+        local list = (type(MON.SpawnPointsAt) == "function")
+            and MON.SpawnPointsAt(f) or nil
+        LogLine(string.format(
+            "tick f=%d host=%s mode=%s next=%s seeded=%s alive=%d points=%s pending=%d",
+            f, tostring(host), tostring(modeId), tostring(box.nextFrame),
+            tostring(box.seeded), MON.Count(),
+            tostring(type(list) == "table" and #list or "?"),
+            (type(box.pending) == "table") and #box.pending or 0))
+    end
     if modeId == "bedwars" then return end
     local alive = MON.Count()
     if alive >= MON.CAP then return end
@@ -2091,7 +2288,8 @@ function MON.Update(frame)
     end
 end
 
--- 死亡记录回收：表现层播完倒地后删掉，避免共享表里越积越多
+-- 死亡记录回收：表现层播完倒地后删掉，避免共享表里越积越多。
+-- 所有端都跑：alive=false 是共同受击事件写下的，diedFrame 也按同一物理帧记。
 function MON.Sweep(frame)
     local list = (type(data) == "table" and type(data.mcfMobs) == "table")
         and data.mcfMobs.list or nil
@@ -2116,7 +2314,8 @@ function MON.Sweep(frame)
     end
 end
 
-LogLine("module loaded kinds=" .. tostring(#MCFMonsterKinds) .. " cap=" .. tostring(MON.CAP))
+LogLine("module loaded kinds=" .. tostring(#MCFMonsterKinds) .. " cap=" .. tostring(MON.CAP)
+    .. " sync=event-v2")
 
 
 

@@ -343,9 +343,12 @@ function DM.OnHitTerrain(rec, col, row, frame)
 -- 插住的箭（60 秒）
 -- ★ owner 一并传下去：插住的箭要"走近回收"（2026-12-13 需求），
 --   回收裁决放在箭主人那一端（和插住的三叉戟同一套归属判断）。
-    if visualOk and type(S) == "table"
-        and type(S.StickTerrain) == "function" then
+-- ★ 共同记录不受本机视图维度限制：别的维度也要记进 data.mcfRanged.stuck，
+--   否则房主在另一维度时不会写这条记录，重进端拿到的快照就会缺箭。
+--   贴图仍由 08_stuck.SyncShared 只在本机视图维度生成。
+    if type(S) == "table" and type(S.StickTerrain) == "function" then
         MCF_Invoke(S.StickTerrain,
-            x, y, dirX, dirY, col, row, tonumber(rec.owner) or 0)
+            x, y, dirX, dirY, col, row, tonumber(rec.owner) or 0,
+            rec.id, rec.dim)
     end
 end

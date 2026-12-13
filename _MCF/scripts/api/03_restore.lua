@@ -149,6 +149,12 @@ function Grid.Api.OnUpdate(frame)
     if type(MCFMob) == "table" and type(MCFMob.Update) == "function" then
         local modeId = (Grid.Mode ~= nil and type(Grid.Mode.Current) == "function")
             and Grid.Mode.Current() or "survival"
+        if frame == 250 and type(LogToFile) == "function" then
+            MCF_Invoke(LogToFile, "[MCF.Mobs] gate mode=" .. tostring(modeId)
+                .. " animals=" .. tostring(type(MCFAnimals) == "table")
+                .. " monsters=" .. tostring(type(MCFMonsters) == "table")
+                .. " mob=" .. tostring(type(MCFMob) == "table"))
+        end
         if modeId ~= "bedwars" then
             -- 动物与生物同帧推进：先补生成，再让 MCFMob 统一走行为与物理
             if type(MCFAnimals) == "table" and type(MCFAnimals.Update) == "function" then

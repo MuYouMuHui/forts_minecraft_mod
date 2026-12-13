@@ -555,6 +555,12 @@ function Grid.Input.OnKey(key, down)
                 local okBed, consumed = MCF_Invoke(Blocks.BedSpawn.RegisterAtMouse)
                 if okBed and consumed == true then return true end
             end
+-- 奶桶交互：手持空桶右键牛 -> 奶桶。必须在桶逻辑之前：
+-- 牛所在格没有液体，交给桶逻辑只会返回 false，但先判定能明确吃掉这次右键。
+            if type(MCFMilk) == "table" and type(MCFMilk.RightClick) == "function" then
+                local okMilk, consumed = MCF_Invoke(MCFMilk.RightClick)
+                if okMilk and consumed == true then return true end
+            end
 -- 桶：空桶对着液体收集、装满的桶对着空格倾倒（校验失败不吞键）
             if Blocks.Bucket ~= nil and type(Blocks.Bucket.RightClick) == "function" then
                 local okBucket, consumed = MCF_Invoke(Blocks.Bucket.RightClick)

@@ -92,6 +92,13 @@ function MCF_VillagerSound(params)
     local ok, applied = MCF_Invoke(MCFVillagers.OnSound, params)
     return ok and applied == true
 end
+-- 环境动物 / 怪物音效广播（挤奶 / 下蛋等一次性事件）：全端按同一 token 去重播放
+function MCF_EntitySound(params)
+    if type(Grid) ~= "table" or type(Grid.Sound) ~= "table"
+        or type(Grid.Sound.OnEntitySound) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(Grid.Sound.OnEntitySound, params)
+    return ok and applied == true
+end
 -- 手动生成动物共同事件入口：params = "dim|x|y"。引擎只认根脚本的全局函数，
 -- 实现放在 scripts/mobs/animals.lua。
 function MCF_SpawnAnimal(params)
@@ -124,6 +131,12 @@ end
 function MCF_PotionDrink(params)
     if type(MCFPotions) ~= "table" or type(MCFPotions.OnDrink) ~= "function" then return false end
     local ok, applied = MCF_Invoke(MCFPotions.OnDrink, params)
+    return ok and applied == true
+end
+-- 牛奶饮用共同事件：params = "pid|seq|slot"；共同扣奶桶、返空桶并清空全部 BUFF
+function MCF_MilkDrink(params)
+    if type(MCFMilk) ~= "table" or type(MCFMilk.OnDrink) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(MCFMilk.OnDrink, params)
     return ok and applied == true
 end
 -- 药水落点共同事件：params = "pid|base|kind|x|y|frame"
@@ -290,8 +303,9 @@ function MCF_MSFOnSetting(payload)
     return { ok = false }
 end
 -- 插住的箭被捡走（需求 2026-12-13：箭矢靠近后可以回收）
--- params = "x|y|dim"（整数世界坐标 + 维度）。物品由**箭主人那一端**用
--- mcf_players_give 发（自带序号广播），这里各端只负责把同一张插箭贴图收掉。
+-- params = "id|x|y|dim"（射弹 id + 整数世界坐标 + 维度）；旧 "x|y|dim" 也兼容。
+-- 物品由**箭主人那一端**用 mcf_players_give 发（自带序号广播），这里各端
+-- 负责把同一支箭的共同记录和插箭贴图收掉。
 -- 引擎只认根脚本里的全局函数，所以入口必须留在这里；实现放在
 -- scripts/ranged/08_stuck.lua（SE.OnTaken）。
 function MCF_StuckArrowTaken(params)

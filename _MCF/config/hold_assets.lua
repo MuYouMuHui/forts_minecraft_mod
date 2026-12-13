@@ -229,6 +229,9 @@ MCFActors.Settings.HoldAssets = {
     ["tnt"] = true,
     ["totem_of_undying"] = true,
     ["water_bucket"] = true, 
+-- 奶桶 / 鸡蛋：与其它可手持物品同一套特效入口（effects/tool_<name>.lua）
+    ["milk_bucket"] = true,
+    ["egg"] = true,
     ["wheat"] = true,
     ["white_bed"] = true,
     ["white_wool"] = true,

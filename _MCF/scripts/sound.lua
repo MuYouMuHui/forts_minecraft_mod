@@ -1559,9 +1559,201 @@ local function MobDimOf(rec)
     if dim == nil then dim = Num(rec.worldIndex) end
     return math.floor(dim or 0)
 end
+-- ===== 环境动物 / 怪物音效 =====
+-- 共享记录里已有的字段直接转成声音，不再额外发网络事件：
+-- hurtFrame 变化 = 受击，alive true→false = 死亡，fuseStart 新值 = 引燃。
+-- 每个客户端各自记一次，避免同一帧事件回环造成双响。
+local entitySeen = {}       -- 每只实体上一次受击 / 存活 / 引信 / 是否在半径内
+local entitySoundAt = {}    -- 一次性音效 token -> 播放时刻，用于回环去重
+local entityAmbientAt = {}  -- 实体 id -> 下一次待机音时刻（秒）
+-- 实体 id -> 音效配置键；animal_cow -> cow，spider_boss -> spider。
+local function EntityKeyOf(defId)
+    local section = Conf.Entity
+    if type(section) ~= "table" then return nil end
+    local key = tostring(defId or "")
+    if key:sub(1, 7) == "animal_" then key = key:sub(8) end
+    if key:sub(1, 8) == "monster_" then key = key:sub(9) end
+    if key == "spider_boss" then key = "spider" end
+    if type(section[key]) == "table" then return key end
+    return nil
+end
+-- 实体 id -> animal / monster，供距离筛选
+local function EntityKindOf(defId)
+    local key = EntityKeyOf(defId)
+    if key == nil then return nil end
+    local def = Conf.Entity[key]
+    return (type(def) == "table") and def.kind or nil
+end
+-- 在指定实体位置播一条事件音效；token 用于本机去重（本地先播 + 网络回环）
+function S.EntityAt(key, event, x, y, token)
+    if Settings.Enabled == false then return false end
+    local section = Conf.Entity
+    if type(section) ~= "table" or type(key) ~= "string" then return false end
+    local def = section[key]
+    if type(def) ~= "table" then return false end
+    local entry = def[event]
+    if entry == nil then return false end
+    x, y = Num(x), Num(y)
+    if x == nil or y == nil then return false end
+    if token ~= nil then
+        token = tostring(token)
+        if entitySoundAt[token] ~= nil then return false end
+        entitySoundAt[token] = clock
+    end
+    local up = 1
+    if type(mcf_api_GetUpSign) == "function" then
+        local ok, sign = MCF_Invoke(mcf_api_GetUpSign)
+        if ok and Num(sign) == -1 then up = -1 end
+    end
+    local h = (Num(Settings.EntityVoiceHeight) or 0.7) * Unit()
+    return S.PlayAt(entry, x, y + up * h, Settings.Z)
+end
+-- 本机先播，再发共同事件给其它端。token 相同 → 回环/双通道只响一次。
+-- 双通道与自然生成同一口径：目标路径 + 空 filename 广播；两条都失败再直发。
+function S.BroadcastEntity(key, event, x, y, token)
+    if type(key) ~= "string" or type(event) ~= "string" then return false end
+    x, y = Num(x), Num(y)
+    if x == nil or y == nil then return false end
+    if token == nil then
+        token = string.format("%s:%s:%.1f:%.1f:%d", key, event, x, y, math.floor(clock * 1000))
+    end
+    local played = S.EntityAt(key, event, x, y, token)
+    if type(Grid) ~= "table" or type(Grid.Api) ~= "table" then return played end
+    local payload = string.format("%s|%s|%.2f|%.2f|%s", key, event, x, y, token)
+    local target = (type(MCF_Target) == "function") and MCF_Target("_mcf") or nil
+    local sent = false
+    if type(Grid.Api.SendEventLater) == "function" then
+        local ok, ret = pcall(Grid.Api.SendEventLater, "MCF_EntitySound", payload, target)
+        if ok and ret == true then sent = true end
+        -- 目标路径入队成功也不代表一定送达（本地文件夹 / 工坊编号路径可能分叉），
+        -- 与自然生成同口径：始终再走一次空 filename 广播，收端 token 去重。
+        local ok2, ret2 = pcall(Grid.Api.SendEventLater, "MCF_EntitySound", payload, "")
+        if ok2 and ret2 == true then sent = true end
+    end
+    if not sent and type(Grid.Api.SendSyncPacket) == "function" then
+        local ok3, ret3 = pcall(Grid.Api.SendSyncPacket, "MCF_EntitySound", payload, "")
+        sent = ok3 and ret3 == true
+    end
+    return played or sent
+end
+-- 根 script.lua 的 MCF_EntitySound 转进来：params = key|event|x|y|token
+function S.OnEntitySound(params)
+    local text = tostring(params or "")
+    local key, event, xs, ys, token =
+        text:match("^([%w_]+)|([%w_]+)|([^|]+)|([^|]+)|([%w_:%-]+)$")
+    if key == nil then
+        key, event, xs, ys = text:match("^([%w_]+)|([%w_]+)|([^|]+)|([^|]+)$")
+        token = nil
+    end
+    if key == nil then return false end
+    return S.EntityAt(key, event, tonumber(xs), tonumber(ys), token)
+end
+-- 每帧：受击 / 死亡 / 引燃；每只实体到点、且玩家在对应半径内时抽一条待机 say。
+local function StepEntityAudio()
+    if Settings.Enabled == false then return end
+    local list = nil
+    if type(data) == "table" and type(data.mcfMobs) == "table" then
+        list = data.mcfMobs.list
+    end
+    if type(list) == "table" then
+        local base = math.max(2.0, Num(Settings.EntityAmbientInterval) or 7.0) -- 待机音基础间隔
+        local cell = Num(GridGrid ~= nil and GridGrid.cellSize or nil) or 128 -- 一格尺寸
+        local viewDim = math.floor(Num(Blocks ~= nil and Blocks.viewDim or nil) or 0) -- 当前视图维度
+        local px, py = nil, nil -- 本机人物位置
+        if type(mcf_player_pos) == "function" then
+            local okP, pos = MCF_Invoke(mcf_player_pos)
+            if okP and type(pos) == "table" and pos.ok == true then
+                px, py = Num(pos.x), Num(pos.y)
+            end
+        end
+        local id, rec
+        for id, rec in pairs(list) do
+            if type(rec) == "table" then
+                local key = EntityKeyOf(rec.def)
+                if key ~= nil then
+                    local st = entitySeen[id]
+                    if st == nil then
+                        st = {
+                            hurtFrame = tonumber(rec.hurtFrame),
+                            wasAlive = rec.alive == true,
+                            fuseStart = tonumber(rec.fuseStart),
+                            near = true,
+                        }
+                        entitySeen[id] = st
+                    else
+                        local hf = tonumber(rec.hurtFrame)
+                        if hf ~= nil and hf ~= st.hurtFrame then
+                            st.hurtFrame = hf
+                            if rec.alive == true then
+                                S.EntityAt(key, "hurt", rec.x, rec.y)
+                            end
+                        end
+                        if rec.alive == true then
+                            st.wasAlive = true
+                        elseif st.wasAlive == true then
+                            st.wasAlive = false
+                            S.EntityAt(key, "death", rec.x, rec.y)
+                        end
+                        local fs = tonumber(rec.fuseStart)
+                        if fs ~= st.fuseStart then
+                            st.fuseStart = fs
+                            if fs ~= nil then S.EntityAt(key, "fuse", rec.x, rec.y) end
+                        end
+                    end
+-- 待机音：每只实体独立计时，进入半径的第一帧先叫一声，之后随机间隔重复
+                    if rec.alive == true and px ~= nil and py ~= nil then
+                        local kind = EntityKindOf(rec.def)
+                        local rx, ry = Num(rec.x), Num(rec.y)
+                        if kind ~= nil and rx ~= nil and ry ~= nil
+                            and MobDimOf(rec) == viewDim then
+                            local radius = (kind == "animal")
+                                and (Num(Settings.EntityAnimalRadius) or 2.0)
+                                or (Num(Settings.EntityMonsterRadius) or 6.0)
+                            radius = radius * cell
+                            local dx, dy = rx - px, ry - py
+                            local near = (dx * dx + dy * dy) <= radius * radius
+                            local due = entityAmbientAt[id]
+                            local said = false
+                            if due == nil then
+                                entityAmbientAt[id] = clock + base * (0.4 + Rand() * 0.7)
+                            elseif clock >= due then
+                                entityAmbientAt[id] = clock + base * (0.75 + Rand() * 0.5)
+                                if near then
+                                    S.EntityAt(key, "ambient", rx, ry)
+                                    said = true
+                                end
+                            end
+                            if near and st.near ~= true and not said then
+                                S.EntityAt(key, "ambient", rx, ry)
+                            end
+                            st.near = near
+                        end
+                    else
+                        st.near = false
+                    end
+                end
+            end
+        end
+    end
+-- 实体记录删掉后清掉表现记账；token 去重表保留 30 秒足够覆盖回环延迟
+    if frameCounter % 250 == 0 then
+        local id
+        for id in pairs(entitySeen) do
+            if type(list) ~= "table" or list[id] == nil then entitySeen[id] = nil end
+        end
+        local token, at
+        for token, at in pairs(entitySoundAt) do
+            if clock - (tonumber(at) or 0) > 30 then entitySoundAt[token] = nil end
+        end
+        local id2
+        for id2 in pairs(entityAmbientAt) do
+            if type(list) ~= "table" or list[id2] == nil then entityAmbientAt[id2] = nil end
+        end
+    end
+end
+
 local function NearestVillager(x, y)
     if type(data) ~= "table" or type(data.mcfMobs) ~= "table" then return nil end
-    local list = data.mcfMobs.list
     if type(list) ~= "table" then return nil end
     local dim = math.floor(Num(Blocks ~= nil and Blocks.viewDim or nil) or 0)
     local cell = Num(GridGrid ~= nil and GridGrid.cellSize or nil) or 128
@@ -1623,6 +1815,7 @@ function S.Update(frame)
     StepLavaAmbient()
     StepPortal()
     StepVillager()
+    StepEntityAudio()
     if frameCounter % 25 == 0 then
         S.EnsureSubscribed()
         Prune()
@@ -1645,6 +1838,9 @@ function S.Reset()
     portalInsideAt = -1000
     portalInside = false
     villagerAmbientAt = 0
+    entitySeen = {}
+    entitySoundAt = {}
+    entityAmbientAt = {}
     clock = 0
     frameCounter = 0
     lastFrame = nil
@@ -1668,6 +1864,9 @@ function S.ResetMotion()
     portalInsideAt = -1000
     portalInside = false
     villagerAmbientAt = 0
+    entitySeen = {}
+    entitySoundAt = {}
+    entityAmbientAt = {}
 end
 -- 调试/自检：注册状态、类型表大小、当前跟踪人数
 function S.Status()

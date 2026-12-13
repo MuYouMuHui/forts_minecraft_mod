@@ -92,6 +92,8 @@ MCFItems.Config.ItemsEn = {
     bucket = { label = "Bucket", description = "3 iron ingots; collects water or lava." },
     water_bucket = { label = "Water Bucket", description = "Filled with water; right-click to pour." },
     lava_bucket = { label = "Lava Bucket", description = "Filled with lava; furnace fuel, returns empty bucket." },
+    milk_bucket = { label = "Milk Bucket", description = "Use an empty bucket on a cow. Drink to clear all buffs and debuffs." },
+    egg = { label = "Egg", description = "Laid by chickens. Not used in crafting yet." },
     charcoal = { label = "Charcoal", description = "Fuel smelted from logs in a furnace." },
     iron_ingot = { label = "Iron Ingot", description = "Smelted from iron ore. 9 make a block." },
     gold_ingot = { label = "Gold Ingot", description = "Smelted from gold ore. 9 make a block." },

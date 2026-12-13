@@ -885,6 +885,50 @@ function M.StepBurn(rec, def, f, unit)
 --  quiet = true：灼烧不掉击退、不给受击僵直，只掉血 + 闪一下
     M.RequestHit(rec.id, math.max(1, math.floor(dps + 0.5)), (rec.facing == -1) and 1 or -1, true)
 end
+--  岩浆接触伤害：泡在岩浆里每 lavaBurnFrames 帧掉一次血（与玩家同一组配置）。
+--  生物没有 actor.inLava，只能按身体上的两个点查液体；只让房主发共同受击事件。
+local lavaTick = {}
+local function LavaAtPoint(x, y)
+    if type(Grid) ~= "table" or type(Grid.Grid) ~= "table"
+        or type(Grid.Grid.CellFromWorld) ~= "function"
+        or type(Blocks) ~= "table" or type(Blocks.At) ~= "function" then
+        return false
+    end
+    local col, row = Grid.Grid.CellFromWorld(x, y)
+    if col == nil or row == nil then return false end
+    local id = Blocks.At(col, row)
+    if id == nil or id == 0 then return false end
+    local def = (type(Blocks.byId) == "table") and Blocks.byId[id] or nil
+    return type(def) == "table" and def.liquid == "lava"
+end
+function M.StepLava(rec, def, f, unit)
+    if type(rec) ~= "table" or rec.alive ~= true then
+        if type(rec) == "table" then lavaTick[rec.id] = nil end
+        return
+    end
+    if rec.tag ~= "animal" and rec.tag ~= "monster" then return end
+    local VT = (type(MCFActors) == "table" and type(MCFActors.Settings) == "table")
+        and MCFActors.Settings.Vitals or nil
+    local every = math.max(1, math.floor(Num(VT and VT.lavaBurnFrames, 25)))
+    local dmg = math.floor(Num(VT and VT.lavaBurnDamage, 2))
+    if dmg <= 0 then return end
+    local up = UpSign()
+    local wet = LavaAtPoint(rec.x, rec.y + up * 0.2 * unit)
+        or LavaAtPoint(rec.x, rec.y + up * 0.7 * unit)
+    if not wet then
+        lavaTick[rec.id] = nil
+        return
+    end
+    local nextAt = tonumber(lavaTick[rec.id])
+    if nextAt == nil then
+        lavaTick[rec.id] = f + every
+        return
+    end
+    if f < nextAt then return end
+    lavaTick[rec.id] = f + every
+    if not IsHostClient() then return end
+    M.RequestHit(rec.id, dmg, (rec.facing == -1) and 1 or -1, true)
+end
 M.RegisterBehavior("wander", M.WanderBehavior)
 M.RegisterBehavior("hostile", M.HostileBehavior)
 --  行为错误的限频日志：同一个行为只留一条，避免每帧刷屏
@@ -961,6 +1005,11 @@ local function UpdateOne(rec, def, f, unit, physicsOn)
     if not okBurn then
         MobLogLimited("burn:" .. tostring(rec.id), "mob burn step failed id=" .. tostring(rec.id)
             .. " err=" .. tostring(errBurn))
+    end
+    local okLava, errLava = pcall(M.StepLava, rec, def, f, unit)
+    if not okLava then
+        MobLogLimited("lava:" .. tostring(rec.id), "mob lava step failed id=" .. tostring(rec.id)
+            .. " err=" .. tostring(errLava))
     end
     if OutOfWorld(rec) then
         rec.alive = false

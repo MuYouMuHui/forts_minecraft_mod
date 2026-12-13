@@ -386,6 +386,13 @@ end
 function PH.Step(frame)
     local stats = { alive = 0, terrain = 0, player = 0, out = 0, expired = 0 }
     if not PJ.Enabled() then return stats end
+-- ★ 重进端的 SY.shotSeq 是空的，必须在处理任何活动射弹**之前**从 data 重建；
+--   否则第一帧捡起三叉戟时 onStep 把 lifeFrames 归零，StepOne 当场销毁，
+--   PJ.Destroy 找不到发射键，各端收不到 MCF_ArrowGone，画面上会留一把假戟。
+    local SY = __MCF_SCOPE.Sync
+    if type(SY) == "table" and type(SY.RebuildShotIndex) == "function" then
+        MCF_Invoke(SY.RebuildShotIndex)
+    end
     local dt = 1 / PH.FPS
     local ids = PJ.LiveIds()
     for i = 1, #ids do
@@ -401,7 +408,6 @@ function PH.Step(frame)
         end
     end
 -- ★ 发射端随附字段的兜底回收（长时间没建成记录时清掉本机残留）。
-    local SY = __MCF_SCOPE.Sync
     if type(SY) == "table" and type(SY.Step) == "function" then
         MCF_Invoke(SY.Step, frame)
     end

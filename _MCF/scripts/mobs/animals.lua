@@ -27,6 +27,8 @@ A.INITIAL = 4
 A.GAP_FRAMES = 250
 A.MIN_GAP = 3
 A.SCAN_TTL = 400
+-- 鸡下蛋：固定 25 秒一枚（25 帧 / 秒）；不引入共享随机，避免各端随机游标错位
+A.EGG_FRAMES = 625
 
 -- 部件几何，全部按 MC 模型像素写：
 -- cx = 侧视图里的水平中心（屏幕 x = -Z），bottom = 部件下边缘的 y，
@@ -360,7 +362,11 @@ function A.SpawnAt(kind, x, y, opts)
     local name = tostring(kind or "")
     local key = string.gsub(name, "^animal_", "")
     if SPECS[key] == nil then return nil end
-    A.Ensure()
+    -- 注册表可能在运行期被重载；Ensure 失败不应把整次生成直接打断
+    local okEnsure, errEnsure = pcall(A.Ensure)
+    if not okEnsure then
+        LogLine("ensure failed key=" .. tostring(key) .. " err=" .. tostring(errEnsure))
+    end
     local call = {}
     if type(opts) == "table" then
         for k, v in pairs(opts) do call[k] = v end
@@ -449,20 +455,60 @@ function A.ManualSpawnFromMouse()
     return true
 end
 
--- 共同事件入口（根 script.lua 的 MCF_SpawnAnimal 转进来）：params = "dim|x|y"
--- 各端同帧执行，抽签走共享随机池，写同一份 data。
+-- 共同事件入口（根 script.lua 的 MCF_SpawnAnimal 转进来）。
+-- 手动 T 键：params = "dim|x|y"，抽签交给共享随机池，各端同帧取值相同。
+-- 自然生成：params = "dim|x|y|kind|facing|n"，参数已由房主算好，收端不再抽签。
 function A.OnSpawnEvent(packet)
     if type(data) ~= "table" then return false end
-    local ds, xs, ys = tostring(packet or ""):match("^(%d+)|(%-?%d+)|(%-?%d+)$")
-    if ds == nil or xs == nil or ys == nil then return false end
-    local dim = math.floor(tonumber(ds) or 0)
-    local x = math.floor(tonumber(xs) or 0)
-    local y = math.floor(tonumber(ys) or 0)
+    local fields = {}
+    -- 拆分必须用 + 而不是 *：Lua 5.1 的 gmatch 会在每个分隔符处再吐一个空串，
+    -- 用 * 会让字段整体后移一位，x 读成空串后直接 return false（无任何日志）
+    for part in string.gmatch(tostring(packet or ""), "([^|]+)") do
+        fields[#fields + 1] = part
+    end
+    if #fields < 3 then return false end
+    local dim = math.floor(tonumber(fields[1]) or 0)
+    local x = tonumber(fields[2])
+    local y = tonumber(fields[3])
+    if x == nil or y == nil or x ~= x or y ~= y then return false end
     local box = data.mcfAnimals
     if type(box) ~= "table" then
         box = { nextFrame = 0 }
         data.mcfAnimals = box
     end
+-- 自然生成：房主已经把种类 / 朝向 / 落点定死，收端只负责写同一份记录。
+    if #fields >= 6 and fields[6] == "n" then
+        local kind = tostring(fields[4] or "")
+        local key = string.gsub(kind, "^animal_", "")
+        if SPECS[key] == nil then return false end
+        local dir = (tonumber(fields[5]) == -1) and -1 or 1
+        local token = tostring(fields[7] or "")
+        if token ~= "" then
+            box.tokens = box.tokens or {}
+            if box.tokens[token] == true then return true end
+        end
+        box.seeded = true
+        local rec = A.SpawnAt(kind, x, y, {
+            facing = dir,
+            dim = dim,
+            srcKey = (token ~= "") and token or nil,
+        })
+        if rec == nil then
+            LogLine("event spawn failed kind=" .. tostring(kind)
+                .. " dim=" .. tostring(dim)
+                .. " x=" .. string.format("%.0f", x)
+                .. " y=" .. string.format("%.0f", y))
+            return false
+        end
+        if token ~= "" then box.tokens[token] = true end
+        rec.dir = dir
+        LogLine("spawn " .. tostring(kind) .. " id=" .. tostring(rec.id)
+            .. " dim=" .. tostring(dim)
+            .. " x=" .. string.format("%.0f", x) .. " y=" .. string.format("%.0f", y))
+        return true
+    end
+-- 手动生成：落点取整，抽签走共享随机池，写同一份 data。
+    x, y = math.floor(x), math.floor(y)
     -- 节流挂在共同帧上：连按 T 不会一按一串，两端读的是同一个帧号
     local f = math.floor(tonumber(data.mcfFrame) or 0)
     if box.manualFrame ~= nil
@@ -639,27 +685,96 @@ local function GrassCells(frame)
     return grassCache.list
 end
 
--- 离已有动物太近就不选，避免几只叠在同一块草上
+-- 离已有动物太近就不选，避免几只叠在同一块草上。
+-- 还要看"已经发出、还没落地"的自然生成请求：房主现在只发事件不本地生成，
+-- 同一帧连发 INITIAL 只时，data.mcfMobs 里还看不到它们，不占位就会全叠在一格。
 local function FarFromAnimals(x, unit)
+    local box = (type(data) == "table" and type(data.mcfAnimals) == "table")
+        and data.mcfAnimals or nil
     local list = (type(data) == "table" and type(data.mcfMobs) == "table")
         and data.mcfMobs.list or nil
-    if type(list) ~= "table" then return true end
     local minGap = A.MIN_GAP * unit
-    for _, rec in pairs(list) do
-        if type(rec) == "table" and rec.tag == "animal" and rec.alive == true then
-            local rx = tonumber(rec.x)
-            if rx ~= nil and math.abs(rx - x) < minGap then return false end
+    if type(list) == "table" then
+        for _, rec in pairs(list) do
+            if type(rec) == "table" and rec.tag == "animal" and rec.alive == true then
+                local rx = tonumber(rec.x)
+                if rx ~= nil and math.abs(rx - x) < minGap then return false end
+            end
+        end
+    end
+    local pending = type(box) == "table" and box.pending or nil
+    if type(pending) == "table" then
+        local nowF = math.floor(tonumber(data.mcfFrame) or 0)
+        for i = #pending, 1, -1 do
+            local p = pending[i]
+            local pf = type(p) == "table" and tonumber(p.f) or nil
+            if type(p) ~= "table" or pf == nil or nowF < pf or (nowF - pf) > 60 then
+                table.remove(pending, i)
+            else
+                local px = tonumber(p.x)
+                if px ~= nil and math.abs(px - x) < minGap then return false end
+            end
         end
     end
     return true
 end
 
--- 只有房主抽签与生成：data 由引擎同步给各端，避免多端各生一只
+-- 抽签只在房主端做：data 不是实时同步的，各端各抽会各生一只、编号还会错开。
+-- 房主把抽好的完整参数发共同事件，所有端（含房主自己）在事件里生成同一只。
 local function IsHost()
     if type(GetLocalClientIndex) ~= "function" then return true end
     local ok, value = MCF_Invoke(GetLocalClientIndex)
     if not ok or tonumber(value) == nil then return true end
     return math.floor(tonumber(value)) == 0
+end
+
+-- 鸡下蛋：房主权威计时，掉落与音效都走共同事件。
+-- 固定 25 秒一枚；不用共享随机，避免随机游标只在房主端推进。
+local function StepChickenEggs(f, host)
+    if not host or type(data) ~= "table" or type(data.mcfMobs) ~= "table" then return end
+    local list = data.mcfMobs.list
+    if type(list) ~= "table" then return end
+    local unit, up = CellSize(), 1
+    if type(mcf_api_GetUpSign) == "function" then
+        local okSign, sign = MCF_Invoke(mcf_api_GetUpSign)
+        if okSign and tonumber(sign) == -1 then up = -1 end
+    end
+    local _, rec
+    for _, rec in pairs(list) do
+        if type(rec) == "table" and rec.alive == true
+            and (rec.def == "animal_chicken" or rec.def == "chicken") then
+            local due = tonumber(rec.eggAt)
+            -- 旧局 / 异常快照留下的过期或超大计时器直接重排
+            if due == nil or due < f - A.EGG_FRAMES or due > f + A.EGG_FRAMES * 4 then
+                rec.eggAt = f + A.EGG_FRAMES
+            elseif f >= due then
+                rec.eggAt = f + A.EGG_FRAMES
+                local x, y = tonumber(rec.x), tonumber(rec.y)
+                if x ~= nil and y ~= nil then
+                    local dim = 0
+                    if type(MCFMob) == "table" and type(MCFMob.DimOf) == "function" then
+                        local okD, got = MCF_Invoke(MCFMob.DimOf, rec)
+                        if okD and tonumber(got) ~= nil then dim = math.floor(tonumber(got)) end
+                    end
+                    -- 蛋落在鸡脚边，略向面朝方向偏一点，不跟鸡重叠
+                    local ex = x + (tonumber(rec.facing) or 1) * 0.18 * unit
+                    local ey = y + up * 0.05 * unit
+                    local key = "egg:" .. tostring(rec.id) .. ":" .. tostring(f)
+                    local spawned = false
+                    if type(MCFItems) == "table" and type(MCFItems.SpawnBroadcast) == "function" then
+                        local okS, got = MCF_Invoke(MCFItems.SpawnBroadcast, "egg", 1, ex, ey, key,
+                            0, 0, 0.5, 0.85, dim, nil, nil)
+                        spawned = okS and got == true
+                    end
+                    if spawned and type(Grid.Sound) == "table"
+                        and type(Grid.Sound.BroadcastEntity) == "function" then
+                        MCF_Invoke(Grid.Sound.BroadcastEntity, "chicken", "plop", ex, ey,
+                            "eggplop:" .. tostring(rec.id) .. ":" .. tostring(f))
+                    end
+                end
+            end
+        end
+    end
 end
 
 function RandInt(lo, hi)
@@ -670,24 +785,107 @@ function RandInt(lo, hi)
     return math.floor((lo + hi) * 0.5)
 end
 
+-- 房主独占的自然生成选点：绝不能碰 MCFRandPool。
+-- 共享池游标在 data 里、要求所有端抽取次数一致；自然生成只有房主跑，
+-- 用 RandInt 会让房主多走游标、客户端停在原位，后面所有共享随机全部错位。
+-- 这里只用"共同帧 + 本地递增计数"做一个确定性的轮转，不产生共享随机流。
+local function HostPick(box, lo, hi, salt)
+    lo = math.floor(tonumber(lo) or 0)
+    hi = math.floor(tonumber(hi) or lo)
+    if hi <= lo then return lo end
+    local n = math.floor(tonumber(box and box.pick) or 0) + 1
+    if type(box) == "table" then box.pick = n end
+    local f = math.floor(tonumber(data and data.mcfFrame) or 0)
+    local seed = (f * 37 + n * 17 + (salt or 0) * 7) % 104729
+    return lo + (seed % (hi - lo + 1))
+end
+
+-- 自然生成的共同事件：载荷 "dim|x|y|kind|facing|n"。
+-- 落点、种类、朝向都由房主算好，收端不再抽签/扫地形，避免各端差半帧生成到别处。
+local function SendNaturalSpawn(kind, x, y, dir, dim)
+    local d = math.floor(tonumber(dim) or 0)
+    if type(Grid) ~= "table" or type(Grid.Api) ~= "table"
+        or type(Grid.Api.SendEventLater) ~= "function" then
+        -- 单机 / 同步层未就绪：退回本地直接生成
+        local rec = A.SpawnAt(kind, x, y, { facing = dir, dim = d })
+        if rec == nil then return false end
+        rec.dir = dir
+        LogLine("spawn local fallback kind=" .. tostring(kind)
+            .. " id=" .. tostring(rec.id))
+        return true
+    end
+    local box = data.mcfAnimals
+    if type(box) ~= "table" then
+        box = { nextFrame = 0 }
+        data.mcfAnimals = box
+    end
+    box.natSeq = math.floor(tonumber(box.natSeq) or 0) + 1
+    local token = string.format("%d-%d-%s",
+        math.floor(tonumber(data.mcfFrame) or 0), box.natSeq, tostring(kind))
+    local packet = string.format("%d|%.2f|%.2f|%s|%d|n|%s",
+        d, x, y, tostring(kind), dir, token)
+    -- 双通道：目标路径 + 空 filename 广播。联机时房主与客机的模组路径可能
+    -- 不同（本地文件夹 / 工坊编号），任一路径死信时另一路仍能到；收端 token 去重。
+    local target = MCF_Target("_mcf")
+    local sent = Grid.Api.SendEventLater("MCF_SpawnAnimal", packet, target) == true
+    if Grid.Api.SendEventLater("MCF_SpawnAnimal", packet, "") == true then sent = true end
+    -- 队列满 / 目标解析失败时，直接走一次同步发送；不能再等 250 帧，
+    -- 否则整局可能一只都刷不出来，而且日志里没有任何线索。
+    if not sent and type(Grid.Api.SendSyncPacket) == "function" then
+        local okDirect, direct = pcall(Grid.Api.SendSyncPacket,
+            "MCF_SpawnAnimal", packet, "")
+        sent = okDirect and direct == true
+    end
+    if not sent then
+        LogLine("spawn request refused kind=" .. tostring(kind)
+            .. " target=" .. tostring(target)
+            .. " frame=" .. tostring(data and data.mcfFrame))
+        return false
+    end
+    -- 占位：事件落地前 FarFromAnimals 也要能看到这只，否则开局 4 只会叠在同一格
+    -- box 已在上方取到并确保是表；这里不能再次 local，否则新局部变量是 nil
+    if type(box) ~= "table" then
+        box = { nextFrame = 0 }
+        data.mcfAnimals = box
+    end
+    box.pending = box.pending or {}
+    box.pending[#box.pending + 1] = {
+        x = x,
+        f = math.floor(tonumber(data.mcfFrame) or 0),
+    }
+    -- 房主本机也立即落一只：SendScriptEvent 不会保证回环到发送端；
+    -- 收端用 token 去重，事件以后真回来了也不会生成第二只。
+    local okApply, applied = pcall(A.OnSpawnEvent, packet)
+    if not okApply then
+        LogLine("spawn apply error kind=" .. tostring(kind)
+            .. " err=" .. tostring(applied))
+        return false
+    end
+    if applied ~= true then
+        LogLine("spawn apply failed kind=" .. tostring(kind)
+            .. " packet=" .. tostring(packet))
+        return false
+    end
+    return true
+end
+
 -- 在草方块上放一只；没有合适落点返回 nil
 local function SpawnOnGrass(frame)
     local cells = GrassCells(frame)
     local n = #cells
     if n == 0 then return nil end
     local unit = CellSize()
+    local box = data.mcfAnimals
     for _ = 1, 8 do
-        local cell = cells[RandInt(1, n)]
+        local cell = cells[HostPick(box, 1, n, 1)]
         if cell ~= nil and FarFromAnimals(cell.x, unit) then
-            local kind = A.kinds[RandInt(1, #A.kinds)] or "cow"
-            local dir = (RandInt(1, 2) == 1) and 1 or -1
-            local rec = A.SpawnAt(kind, cell.x, cell.y, { facing = dir })
-            if rec ~= nil then
-                rec.dir = dir
-                LogLine("spawn " .. tostring(kind) .. " id=" .. tostring(rec.id)
+            local kind = A.kinds[HostPick(box, 1, #A.kinds, 2)] or "cow"
+            local dir = (HostPick(box, 1, 2, 3) == 1) and 1 or -1
+            if SendNaturalSpawn(kind, cell.x, cell.y, dir) then
+                LogLine("spawn request " .. tostring(kind)
                     .. " x=" .. string.format("%.0f", cell.x)
                     .. " y=" .. string.format("%.0f", cell.y))
-                return rec
+                return true
             end
         end
     end
@@ -695,7 +893,7 @@ local function SpawnOnGrass(frame)
 end
 
 -- 物理帧：全图任意草方块上补生成，数量到上限就停。
--- 只有房主抽签与生成，data 由引擎同步给各端，避免多端各生一只。
+-- 抽签只在房主端做；生成通过共同事件下发到所有端，各端写同一份 data。
 function A.Update(frame)
     if not A.Ensure() then return end
     if type(data) ~= "table" then return end
@@ -706,11 +904,39 @@ function A.Update(frame)
     end
     local f = math.floor(Num(frame, 0))
     local host = IsHost()
-    if host and f % 100 == 0 then A.Sweep(f) end
-    if f < Num(box.nextFrame, 0) then return end
+    if box.diagFirst ~= true then
+        box.diagFirst = true
+        LogLine(string.format("first update f=%d host=%s grid=%s next=%s",
+            f, tostring(host),
+            tostring(type(Grid) == "table" and type(Grid.Grid) == "table"
+                and Grid.Grid.ready == true),
+            tostring(box.nextFrame)))
+    end
+    -- 死亡记录清理必须在所有端跑：各端都在同一共同帧收到 alive=false，
+    -- diedFrame 也按同一个物理帧记，谁都不清会越积越多。
+    if f % 100 == 0 then A.Sweep(f) end
+    -- 鸡下蛋独立于自然生成计时器：每帧只检查 eggAt，房主到点生成。
+    StepChickenEggs(f, host)
+    local nextF = Num(box.nextFrame, 0)
+    if nextF < 0 or nextF > f + A.GAP_FRAMES * 8 then
+        -- 旧局 / 异常快照留下的超大计时器会让本局永远等不到生成；
+        -- 超出 8 个补生成间隔就当作脏数据，重新起算。
+        LogLine(string.format("reset stale nextFrame old=%s f=%d", tostring(box.nextFrame), f))
+        box.nextFrame = 0
+        nextF = 0
+    end
+    if f < nextF then return end
     if not host then return end
     -- 地形还没就绪就下一帧再看：计时不为空等买单
     if type(Grid) ~= "table" or type(Grid.Grid) ~= "table" or Grid.Grid.ready ~= true then return end
+    if f % 250 == 0 then
+        local cells = GrassCells(f)
+        LogLine(string.format(
+            "tick f=%d host=%s next=%s seeded=%s alive=%d cells=%d pending=%d",
+            f, tostring(host), tostring(box.nextFrame), tostring(box.seeded),
+            A.Count(), #cells,
+            (type(box.pending) == "table") and #box.pending or 0))
+    end
     -- 排下一帧，之后任何一步不成立都不会每帧重试
     box.nextFrame = f + A.GAP_FRAMES
     local alive = A.Count()
@@ -727,7 +953,8 @@ function A.Update(frame)
     end
 end
 
--- 死亡记录回收：表现层播完倒地位移后删掉，避免共享表里越积越多
+-- 死亡记录回收：表现层播完倒地位移后删掉，避免共享表里越积越多。
+-- 所有端都跑：alive=false 是共同受击事件写下的，diedFrame 也按同一物理帧记。
 function A.Sweep(frame)
     local list = (type(data) == "table" and type(data.mcfMobs) == "table")
         and data.mcfMobs.list or nil
@@ -752,4 +979,5 @@ function A.Sweep(frame)
     end
 end
 
-LogLine("module loaded kinds=" .. tostring(#A.kinds) .. " cap=" .. tostring(A.CAP))
+LogLine("module loaded kinds=" .. tostring(#A.kinds) .. " cap=" .. tostring(A.CAP)
+    .. " sync=event-v2")
