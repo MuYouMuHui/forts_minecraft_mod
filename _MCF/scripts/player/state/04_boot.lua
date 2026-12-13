@@ -53,6 +53,9 @@ function B.EnsureDataRoot()
     if type(ranged.liveIds) ~= "table" then ranged.liveIds = {} end
     if tonumber(ranged.nextId) == nil then ranged.nextId = 1 end
     if type(ranged.shots) ~= "table" then ranged.shots = {} end
+-- 插住的地形箭 / 三叉戟随附字段：重进端靠这份共同 data 快照重建。
+    if type(ranged.stuck) ~= "table" then ranged.stuck = {} end
+    if type(ranged.tridentMeta) ~= "table" then ranged.tridentMeta = {} end
     return true
 end
 -- §2 + §3 规整所有玩家记录并补标记

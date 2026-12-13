@@ -463,6 +463,14 @@ PT.UsePotion = UsePotion
 -- 冷却 / 序号 / 广播 / 空瓶返还全部在这里，与"立即喝"（读条时长配成 0）共用。
 function PT.UsePotionNow(item, slot)
     if type(item) ~= "string" or item == "" then return false end
+    -- 奶桶也走同一条读条：DrinkHoldStep 统一调这里结算
+    if item == "milk_bucket" then
+        if type(MCFMilk) == "table" and type(MCFMilk.UseNow) == "function" then
+            local okMilk, doneMilk = MCF_Invoke(MCFMilk.UseNow, slot)
+            return okMilk == true and doneMilk == true
+        end
+        return false
+    end
     local actor = LocalActor()
     if type(actor) ~= "table" then return false end
     local pid = tonumber(actor.playerId or actor.id)

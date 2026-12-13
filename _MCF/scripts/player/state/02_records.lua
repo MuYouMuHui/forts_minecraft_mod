@@ -528,7 +528,14 @@ function __MCF_SCOPE.P.Save(actor, frame)
     if sx == nil or sy == nil or sx ~= sx or sy ~= sy then
         sx, sy = tonumber(actor.safeX), tonumber(actor.safeY)
     end
-    if sx ~= nil and sy ~= nil and sx == sx and sy == sy then
+-- 姿态包刚写过坐标时不要再写本机精确值：所有端必须拿同一个量化坐标做怪物索敌，
+-- 只有本机每隔 10 帧写一次精确值，会让同一只怪在两端选中不同目标 / 出刀帧错开。
+-- 姿态中断超过 6 帧才回退到本机坐标，避免网络停了以后记录永远停在旧位置。
+    local nowF = tonumber(type(data) == "table" and data.mcfFrame or nil)
+    local poseF = tonumber(rec.poseFrame)
+    local poseFresh = actor.isTestDummy ~= true and nowF ~= nil and poseF ~= nil
+        and nowF >= poseF and (nowF - poseF) <= 6
+    if not poseFresh and sx ~= nil and sy ~= nil and sx == sx and sy == sy then
         rec.x, rec.y = sx, sy
     end
     rec.facing = actor.facing or rec.facing or 1

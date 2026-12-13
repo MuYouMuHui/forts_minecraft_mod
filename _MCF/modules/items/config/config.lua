@@ -415,6 +415,18 @@ MCFItems.Config = {
             sprite = "MCF_ICON_LAVA_BUCKET",
             description = "装满岩浆的桶，可作燃料，烧完返空桶。",
         },
+        -- 奶桶：手持空桶右键牛获得；右键饮用，清除自身全部 BUFF。
+        milk_bucket = {
+            label = "奶桶", maxStack = 1, category = "item",
+            sprite = "MCF_ICON_MILK_BUCKET",
+            description = "对牛使用空桶获得。饮用后清除自身全部增益与减益。",
+        },
+        -- 鸡蛋：鸡定时下蛋，作为独立掉落物存在。
+        egg = {
+            label = "鸡蛋", maxStack = 16, category = "item",
+            sprite = "MCF_ICON_EGG",
+            description = "鸡下蛋时掉落；暂不用于合成。",
+        },
         charcoal = {
             label = "木炭", maxStack = 64, category = "item",
             sprite = "MCF_ICON_CHARCOAL",
@@ -634,6 +646,28 @@ do
             description = string.format("近战武器，基础伤害 %d。", w[3]),
         }
     end
+-- 三叉戟：近战走剑链路（weapon = "sword"），右键投掷由 scripts/throwables.lua
+-- 的 item.use 绑定接管（投出去是一支 length 1.5 的射弹，插在方块上等主人捡）。
+-- ★ 这件物品原先**只在 _MCF_enchant 里注册**（scripts/02_register.lua 的
+--   RegisterTrident）。没装附魔拓展时物品根本不存在 —— 用户报的
+--   "JEI 不显示三叉戟" 就是这个原因：图鉴只画真实存在的物品，注册都没发生
+--   自然一格都没有。投掷、贴图、手持件、耐久都已经是核心模组自己的东西，
+--   物品定义也应该留在核心模组，拓展只负责往上叠附魔词条（忠诚 / 穿刺 / 引雷）。
+-- ★ 物品字段只认**配置表**：有配置条目时，外部模组 spec 里的 weapon / damage /
+--   durability / sprite 会被忽略（见 01_definitions 的 "if type(cfg) ~= 'table'"），
+--   所以这里的数值必须与 _MCF_enchant/config/enchants.lua 的 Trident 保持一致。
+    Items.trident = {
+        label = "三叉戟",
+        maxStack = 1,
+        category = "weapon",
+        weapon = "sword",
+        damage = 8,
+        durability = 250,
+        -- 附魔闪光遮罩（与 01_definitions 的 GearGlintSeries 同一套命名）
+        glint = "MCF_GLINT_TRIDENT",
+        -- 图标：MCF_ICON_TRIDENT -> ui/item/trident.png（db/sprites.lua 登记）
+        description = "近战 8 点伤害；右键投掷：命中造成伤害并插在方块上，走近可捡回。",
+    }
 -- 锄头：7 种材质
 -- 数据照 Minecraft 原版 wiki：
 -- 伤害 —— 锄头是「1 点」，所有材质都一样（不是靠伤害，靠攻击距离）

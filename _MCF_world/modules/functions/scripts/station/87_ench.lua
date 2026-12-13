@@ -23,6 +23,9 @@ local MakeColour = E.MakeColour
 -- 买得起 = 纯白；买不起 = 深褐（MC 的 0x685E4A，深色底上偏暗、一眼能看出"点不了"）
 local COL_ENCH_ON = E.COL_WHITE
 local COL_ENCH_OFF = MakeColour(104, 94, 74, 255)
+-- 符文恒为深褐（原版附魔台的口径）：浅褐底上符文本来就是暗色刻痕，
+-- 不随"买不买得起"变化 —— 能不能点由按钮底色 + 可读名那一行表达。
+local COL_RUNE = COL_ENCH_OFF
 local MaxStackFor = E.MaxStackFor
 local ResetSetterCache = E.ResetSetterCache
 local ST = E.ST
@@ -134,6 +137,25 @@ local BOOK_SPRITES = {
 }
 local HINT_CTL = PREFIX .. "HINT"
 local CLOSE_CTL = PREFIX .. "CLOSE"
+-- 附魔台词条名：标准银河字母（SGA）逐字精灵控件名前缀。
+-- 档位每行拆成上下两段：上面一行符文（深褐，原版观感），下面一行可读附魔名。
+local SGA_PREFIX = PREFIX .. "SGA_"
+local SGA_SPRITE = "MCFE_SGA_"
+-- 字形贴图是 12x16 像素 = MC 字格 6x8 的 2 倍放大（本模组贴图统一按 2 倍画）。
+-- 与等级符文同一口径：控件尺寸给**原版像素 × E.Unit**，不是贴图像素，
+-- 这样换 UI 缩放时符文才跟着一起缩放。
+local SGA_CELL_W, SGA_CELL_H = 6, 8
+-- 字距就是 MC 的 6px：和 nameX / 按钮宽同一坐标系，摆放时统一乘 E.Unit。
+local SGA_ADVANCE = SGA_CELL_W
+-- 一行符文最多几个字：按钮宽 112、符文起点 nameX(22)、右留 6
+local SGA_MAX_CHARS = 14
+-- 上下两段的纵向排布（原版像素，相对行精灵左上角）：
+-- 行高 19 要塞下 8px 的符文 + 一行小字，符文在上、可读名压在底部。
+local SGA_RUNE_Y = 2
+local NAME_TEXT_Y = 11
+-- 可读附魔名那一行用 "Readout"（字号 8、无阴影）——比 "Normal"(12) 小一档，
+-- 才能和 16px 的符文挤在同一行里而不压到外侧边框。
+local NAME_TEXT_STYLE = "Readout"
 -- 记录上限：按玩家分桶后每个方块可能有多份，设备被大量放置时不能无限增长
 local MAX_RECORDS = 1024
 local MAX_OFFERS = 3
@@ -956,13 +978,24 @@ local function AddButtons(g)
             "MCFE_LEVEL" .. tostring(i), ANCHOR_TL,
             { x = E.ICON, y = E.ICON, z = 2 },
             { x = E.X + b.lx * E.Unit, y = E.Y + b.ly * E.Unit, z = 2 }, false)
-        -- 一行文字必须挂在行精灵下面（HUD 根节点的纯文本会被面板贴图盖住），
-        -- 坐标相对行精灵左上角。只画名称，不再建"花费"那行文字控件。
+        -- 两行都挂在行精灵下面（HUD 根节点的纯文本会被面板贴图盖住），
+        -- 坐标相对行精灵左上角。
+        -- 下行：可读附魔名（"耐久 III"）。字形贴图缺失时这里就是唯一的信息。
         MCF_Invoke(AddTextControl, BTN_PREFIX .. tostring(i),
             BTN_PREFIX .. tostring(i) .. NAME_SUFFIX, "",
-            ANCHOR_TL, { x = (g.nameX or 20) * E.Unit,
-                y = (g.nameY or 5) * E.Unit, z = 3 },
-            false, "Normal")
+            ANCHOR_TL, { x = (g.nameX or 22) * E.Unit,
+                y = NAME_TEXT_Y * E.Unit, z = 4 },
+            false, NAME_TEXT_STYLE)
+        -- 上行：银河字母符文，每个字一个精灵，先全部建好，绘制时只改贴图 / 显隐
+        local c
+        for c = 1, SGA_MAX_CHARS do
+            MCF_Invoke(AddSpriteControl, BTN_PREFIX .. tostring(i),
+                SGA_PREFIX .. tostring(i) .. "_" .. tostring(c),
+                SGA_SPRITE .. "A", ANCHOR_TL,
+                { x = SGA_CELL_W * E.Unit, y = SGA_CELL_H * E.Unit, z = 3 },
+                { x = ((g.nameX or 22) + (c - 1) * SGA_ADVANCE) * E.Unit,
+                    y = SGA_RUNE_Y * E.Unit, z = 3 }, false)
+        end
     end
 end
 -- 铁砧：名称框 + 错误斜纹 + 结果说明
@@ -1201,6 +1234,45 @@ local function PaintSlot(key)
     end
     ST.EnchGlintUpdate(name, stack)
 end
+-- 把词条名画成标准银河字母：逐字取 MCFE_SGA_<字母> 精灵，空格留白，
+-- 非字母（数字 / 标点）按空格处理 —— 原版附魔台本来就不显示可读文字。
+-- 贴图缺失（没装附魔拓展资源）时回退成可读文字，不至于三档全空。
+local function RuneChars(text)
+    local out = {}
+    if type(text) ~= "string" then return out end
+    local i
+    for i = 1, #text do
+        local ch = string.upper(string.sub(text, i, i))
+        if ch >= "A" and ch <= "Z" then
+            out[#out + 1] = ch
+        elseif ch == " " or ch == "-" or ch == "_" then
+            out[#out + 1] = " "
+        end
+        if #out >= SGA_MAX_CHARS then break end
+    end
+    return out
+end
+local function PaintRunes(rowCtl, index, text, colour)
+    local chars = RuneChars(text)
+    local hasRunes = #chars > 0 and HasControl(rowCtl, SGA_PREFIX .. tostring(index) .. "_1")
+    local c
+    for c = 1, SGA_MAX_CHARS do
+        local ctl = SGA_PREFIX .. tostring(index) .. "_" .. tostring(c)
+        if not HasControl(rowCtl, ctl) then
+            hasRunes = false
+            break
+        end
+        local ch = chars[c]
+        if hasRunes and ch ~= nil and ch ~= " " then
+            SetSprite(rowCtl, ctl, SGA_SPRITE .. ch)
+            SetColour(rowCtl, ctl, colour)
+            if type(ShowControl) == "function" then MCF_Invoke(ShowControl, rowCtl, ctl, true) end
+        elseif type(ShowControl) == "function" then
+            MCF_Invoke(ShowControl, rowCtl, ctl, false)
+        end
+    end
+    return hasRunes
+end
 -- 三档：悬停优先（淡紫 _HL，买不买得起都要亮）；不可支付 -> _OFF；否则常态
 local function PaintButtons(g, rec, level, lapis)
     local hover = ST.enchHoverBtn
@@ -1231,15 +1303,21 @@ local function PaintButtons(g, rec, level, lapis)
         end
         local name = BTN_PREFIX .. tostring(i) .. NAME_SUFFIX
         local rowCtl = BTN_PREFIX .. tostring(i)
-        -- 需求 2026-12-01：悬停行不再把文字染黑（淡紫底上照样用白字 / 深褐字），
-        -- 仍按原版口径分两档：买得起 = 白、买不起 = 深褐
-        local colour = ok and COL_ENCH_ON or COL_ENCH_OFF
+        -- 两行分工：
+        --   上行 = 银河字母符文，恒深褐（原版刻痕，不随买不买得起变色）
+        --   下行 = 可读附魔名，买得起白 / 买不起深褐
+        local textColour = ok and COL_ENCH_ON or COL_ENCH_OFF
         if type(pick) == "table" then
-            -- 只写词条名（高档可能并列两条）；"花费 N 青金石 + N 级"那一行已删，
-            -- 买不买得起靠按钮底色深浅 + 文字色分辨，不再占一行字
-            SetText(rowCtl, name, Truncate(MCF_ENCH.Line(pick.id, pick.level) or pick.id, math.floor(13 * E.Unit)))
-            SetColour(rowCtl, name, colour)
+            -- 符文一律取英文名：原版附魔台不翻译词条，中文名里没有 A-Z 可切。
+            local label = MCF_ENCH.Label(pick.id, "en") or pick.id
+            local roman = MCF_ENCH.ToRoman(pick.level) or ""
+            PaintRunes(rowCtl, i, label .. " " .. roman, COL_RUNE)
+            SetText(rowCtl, name, Truncate(
+                MCF_ENCH.Line(pick.id, pick.level) or pick.id,
+                math.floor(13 * E.Unit)))
+            SetColour(rowCtl, name, textColour)
         else
+            PaintRunes(rowCtl, i, nil, COL_RUNE)
             SetText(rowCtl, name, "")
         end
     end

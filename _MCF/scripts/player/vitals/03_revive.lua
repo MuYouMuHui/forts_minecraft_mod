@@ -657,6 +657,30 @@ function __MCF_SCOPE.V.MeleeTarget(actor)  -- 身前最近的可打击目标（�
             end
         end
     end
+-- 动物也算"这一下是攻击"：点在动物身上时不能被当成挖脚下那块方块。
+-- 判定与打人同一套（身前 / reach / 视线），鼠标离谁近就算谁。
+    if type(MCFMob) == "table" and type(MCFMob.HitCandidates) == "function" then
+        local okMob, mobList = MCF_Invoke(MCFMob.HitCandidates, ax, ay, reach, face, unit)
+        if okMob and type(mobList) == "table" then
+            for i = 1, #mobList do
+                local c = mobList[i]
+                local blocked = nil
+                if MCFPlayers ~= nil and type(MCFPlayers.AttackBlocked) == "function" then
+                    blocked = MCFPlayers.AttackBlocked(ax, ay, c.x, c.y)
+                end
+                if blocked == nil then
+                    local score = c.dist
+                    if mx ~= nil and my ~= nil then
+                        local tx, ty = c.x - mx, c.y - my
+                        score = tx * tx + ty * ty
+                    end
+                    if bestScore == nil or score < bestScore then
+                        best, bestScore = c.id, score
+                    end
+                end
+            end
+        end
+    end
     return best
 end
 -- 战斗特效 / 攻击音效分发

@@ -117,6 +117,14 @@ do
 -- 0.18 ≈ 23 世界单位，接近一支箭的视觉粗细
 -- hit radius in cells
     R.HitRadius = 0.18
+-- 地图边界反弹（需求 2026-12-13）：射弹飞出地图边缘时不再凭空消失，
+-- 而是像撞到一堵看不见的墙那样弹回来（箭矢 / 三叉戟 / 珍珠 / 火焰弹都算）。
+-- bound bounce: reflect at the map edge instead of being destroyed
+    R.BoundBounceEnabled = true
+-- 每次撞边界保留的速度比例（0.6 = 每次剩六成，逐次变慢）
+    R.BoundBounceDamp = 0.6
+-- 最多连弹几次，超过就按"卡在边上"收掉：防止贴着边一直小幅抖动
+    R.BoundBounceMax = 6
 -- 伤害与击退
 -- 基础伤害随速度的缩放（参考 Minecraft：伤害 = 速度 × 常数）
 -- damage is derived from the arrow's impact speed (Minecraft-like)
@@ -239,4 +247,14 @@ do
 -- 贴图本身的斜角补偿（度）。nil = 自动沿用 Ranged.ProjectileAngleOffset（90），
 -- 也就是让扎在身上的箭与飞行时的朝向一致；填 0 = 不补偿（箭会歪着插）。
     R.StuckAngleOffsetTexture = nil
+-- ★ 插住的箭"走近就能回收"（需求 2026-12-13：箭矢靠近后可以改为回收）
+-- 实现见 scripts/ranged/08_stuck.lua 的 SE.StepStuck / SE.OnTaken。
+-- 总开关：false = 插住的箭只当表现，60 秒后自己消失（旧行为）
+    R.ArrowPickupEnabled = true
+-- 回收半径（格）：玩家身体中心离那支箭多近就自动收进背包
+    R.ArrowPickupRadius = 1.4
+-- 插住后多久才能捡（物理帧，25 帧 = 1 秒）：留一点时间，别刚射出去就贴脸收回
+    R.ArrowPickupDelayFrames = 13
+-- 回收进背包的物品名（弓 / 弩的弹药）
+    R.ArrowPickupItem = "arrow"
 end

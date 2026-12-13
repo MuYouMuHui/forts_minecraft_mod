@@ -553,6 +553,11 @@ end
 local function BuyTeamEnchant(rec, d, sku, price)
     local info = sku.teamEnchant
     if type(info) ~= "table" then return false end
+-- 缺附魔拓展时不可购买：目录侧已下架，这里再兜一次权威判定（防旧订单 / 事件重放）
+    if type(MCFItems) == "table" and type(MCFItems.EnchantAddonActive) == "function" then
+        local okAddon, addon = MCF_Invoke(MCFItems.EnchantAddonActive)
+        if okAddon and addon == false then return false end
+    end
     local kind, level = info.kind, math.floor(tonumber(info.level) or 0)
     if TEAM_ENCH_KIND[kind] ~= true or level < 1 or level > 3 then return false end
     local side = TeamSideOf(rec.teamId)

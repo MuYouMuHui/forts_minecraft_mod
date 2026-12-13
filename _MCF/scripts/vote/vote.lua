@@ -2,7 +2,7 @@
 -- 两段式投票的第一段。流程：
 -- 流水线 StepGeneration 停下等结果 → 房主发 MCF_ModeVoteOpen（带资格位图）
 -- → 各端建同一份状态（起止帧 + 资格名单 + 全局种子）
--- → 玩家点模式卡只发 MCF_ModeVoteCast → 30 秒到点或全员投完各自确定性结算
+-- → 玩家点模式卡只发 MCF_ModeVoteCast → 到点或全员投完各自确定性结算
 -- → data.mcfMode 写入胜出模式，data.mcfDetailVote 清空，进入详情投票。
 -- 同步铁律（与全项目一致）：
 -- · 投票状态写在共同 data（data.mcfModeVote），本地一个字段都不改；
@@ -68,12 +68,12 @@ local function OptionValid(id)  -- 选项必须来自配置白名单，且未禁
 end
 local function FramesFor(seconds)  -- 秒 → 物理帧（至少 1 帧）
     local fps = tonumber(Config.FramesPerSecond) or 25
-    local sec = tonumber(seconds) or 30
+    local sec = tonumber(seconds) or 15
     return math.max(1, math.floor(sec * fps))
 end
 function Vote.ModeSeconds()  -- 本轮模式投票时长（秒，界面倒计时用）
     local sec = tonumber(ModeCfg and ModeCfg.VoteSeconds)
-        or tonumber(Config.ModeTimeoutSeconds) or 30
+        or tonumber(Config.ModeTimeoutSeconds) or 15
     if sec < 1 then sec = 1 end
     return sec
 end

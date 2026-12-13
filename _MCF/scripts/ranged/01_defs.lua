@@ -26,6 +26,7 @@ local ARROW_DEFAULTS = {
     pierce = false,          -- 是否穿透（保留字段，默认不穿透）
     rotateToVelocity = true, -- 贴图是否随速度转向（箭要转；TNT 这类方块贴图不转 ——
                              -- 引擎把特效方向解释为"贴图顶端朝哪"，随速度转就歪/倒）
+    angleOffset = 0,         -- 单支箭的贴图朝向补偿（度）：叠加在全局 ProjectileAngleOffset 上
     dropItem = nil,          -- 命中后掉落的物品名（nil = 不掉）
 }
 local WEAPON_DEFAULTS = {
@@ -91,15 +92,22 @@ function D.RegisterArrow(id, def)
         critScale = Num(def.critScale, ARROW_DEFAULTS.critScale, 1, 100),
         pierce = Bool(def.pierce, ARROW_DEFAULTS.pierce),
         rotateToVelocity = Bool(def.rotateToVelocity, ARROW_DEFAULTS.rotateToVelocity),
+        angleOffset = Num(def.angleOffset, ARROW_DEFAULTS.angleOffset, -360, 360),
         dropItem = type(def.dropItem) == "string" and def.dropItem or nil,
 -- 飞行特效名：effects/proj_<effect>.lua；nil = 用全局配置的 ProjectileEffect（箭）
         effect = Str(def.effect, nil),
 -- 命中钩子（可选，函数）：返回 true = 已处理，跳过默认的火花/插住/伤害结算。
 -- onHitTerrain(rec, col, row) 地形命中（03_physics 碰撞分支）
 -- onHitPlayer(rec, hit, frame) 人物命中（同上；hit = { pid=, x=, y= }）
+-- onHitMob(rec, hit, frame) 动物 / 怪物命中（同上；hit = { mob=, t=, x=, y= }）。
+-- 返回 true = 已处理（物理层不再补默认伤害）；返回 false = 只做额外表现
+-- （三叉戟反弹），默认伤害照常结算。
+-- ★ 白名单漏字段的历史：onStep（钓鱼竿）与本字段（三叉戟反弹）都曾因为
+--   没写进这份 spec 被静默丢弃，表现为"钩子写了但游戏里完全不生效"。
 -- onExpire(rec, frame) 寿命到点销毁前（扔出 TNT 的"引信到点即爆"用）
         onHitTerrain = type(def.onHitTerrain) == "function" and def.onHitTerrain or nil,
         onHitPlayer = type(def.onHitPlayer) == "function" and def.onHitPlayer or nil,
+        onHitMob = type(def.onHitMob) == "function" and def.onHitMob or nil,
         onExpire = type(def.onExpire) == "function" and def.onExpire or nil,
 -- onStep(rec, frame) 每帧钩子（resting 态也跑；03_physics.StepOne 开头调用）。
 -- 钓鱼竿的射弹勾取扫描用：上一版 spec 白名单漏了这个字段，BobberStep 被

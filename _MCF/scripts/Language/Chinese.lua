@@ -69,6 +69,7 @@ MCF_Language.Add("Chinese", {
 -- 第二段：详情分组
     detail_group_terrain = "地形",
     detail_group_terrain_hint = "本局地面怎么来（用原图 / 按种子重新生成）",
+    detail_group_terrain_hint_regen = "本局地面按种子重新生成（不再使用原图地形）",
     detail_group_protect = "发育保护",
     detail_group_protect_hint = "开局这段时间内双方不能互相攻击",
     detail_group_respawn = "复活时间",
@@ -297,6 +298,8 @@ MCF_Language.Add("Chinese", {
     hotkeys_row_skin = "皮肤面板",
     hotkeys_row_spawn = "生成 / 复活",
     hotkeys_row_dummy = "测试假人（生成/移除）",
+    hotkeys_row_spawn_animal = "生成动物（鼠标 X 位置，随机一种）",
+    hotkeys_row_spawn_monster = "生成怪物（鼠标 X 位置，随机一种）",
     hotkeys_row_suicide = "自杀",
     hotkeys_row_camlock = "锁定 / 解锁游戏操控（默认锁定）",
 -- HUD 提示（快捷键开关 / 权限不足）：Ctrl+W 胜利检查、Ctrl+J JEI 作弊模式
@@ -468,6 +471,7 @@ MCF_Language.Add("Chinese", {
     mcf_shop_deny_stock = "本店该商品已售完（上限 %d）",
     mcf_shop_stock_left = "剩余 %d",
     mcf_shop_invalid_item = "商品未上架（物品未注册）",
+    mcf_shop_need_enchant = "需要附魔拓展（_MCF_enchant）才能购买",
     mcf_shop_price = "经验购买 %d 级",
     mcf_shop_empty_page = "本页暂无商品",
     mcf_shop_count = "数量 x%d",

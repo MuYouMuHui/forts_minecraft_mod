@@ -5,7 +5,7 @@
 -- 需求：
 -- · 后续所有投票轮次整合在同一个界面内（地形 / 保护 / 复活 / 掉落 / 空间遮罩）；
 -- · 玩家可以一次性投多个项目，投完即可结算；
--- · 30 秒内完成（模式结算后再给 30 秒）。
+-- · 15 秒内完成（模式结算后再给 15 秒）。
 -- 因此本模块与旧的"一轮一个投票文件"不同：
 -- · 一份 data.mcfDetailVote 同时装下所有组的票（votes[client][group] = optionId）；
 -- · 每组一个网络包（MCF_DetailVoteCast 载荷 "round|client|group|option"），
@@ -44,6 +44,26 @@ local function CurrentMode()  -- 本局模式（第一轮的结果）
     local cfg = ModeCfg()
     if cfg ~= nil and type(cfg.DefaultOption) == "string" then return cfg.DefaultOption end
     return "survival"
+end
+-- 生存对抗地形组是否保留「地图地形」（原图）这一档：
+-- Mode.config.Survival.TerrainMapOption，只在明确写 false 时剔除，缺配置按保留处理。
+local function TerrainMapOptionEnabled()
+    local cfg = ModeCfg()
+    local survival = (cfg ~= nil and type(cfg.Survival) == "table") and cfg.Survival or nil
+    if survival == nil then return true end
+    return survival.TerrainMapOption ~= false
+end
+-- 地形档位过滤：剔掉 value == "map" 的那一档，其余原样保留
+-- （顺序仍是"没人投时取第一个"的默认值顺序，因此默认档变成丘陵·小）。
+local function TerrainOptions(group)
+    local options = (type(group) == "table" and type(group.options) == "table")
+        and group.options or {}
+    if TerrainMapOptionEnabled() then return options end
+    local out = {}
+    for i = 1, #options do
+        if options[i].value ~= "map" then out[#out + 1] = options[i] end
+    end
+    return out
 end
 -- 这一局要不要开详情投票。
 -- 起床战争暂时关闭：模式投票照常跑（要先选出玩法），但保护 / 复活这轮不再弹，
@@ -126,6 +146,15 @@ function DV.ResolvedGroups()
             if #options >= 2 then
                 out[#out + 1] = { id = group.id, label_key = group.label_key,
                     hint_key = group.hint_key, thumb = group.thumb, options = options }
+            end
+        elseif group.id == "terrain" and CurrentMode() == "survival"
+            and not TerrainMapOptionEnabled() then
+            -- 不再提供「地图地形」：只留丘陵三档，提示改成"按种子重新生成"
+            local options = TerrainOptions(group)
+            if #options >= 1 then
+                out[#out + 1] = { id = group.id, label_key = group.label_key,
+                    hint_key = "detail_group_terrain_hint_regen", thumb = group.thumb,
+                    options = options }
             end
         else
             out[#out + 1] = group
@@ -212,7 +241,7 @@ function DV.VoteSeconds()  -- 本轮详情投票时长（秒）
     local cfg = ModeCfg()
     local sec = tonumber(cfg and cfg.DetailVoteSeconds)
     local voteCfg = (type(Vote) == "table") and Vote.config or nil
-    if sec == nil then sec = tonumber(voteCfg and voteCfg.DetailTimeoutSeconds) or 30 end
+    if sec == nil then sec = tonumber(voteCfg and voteCfg.DetailTimeoutSeconds) or 15 end
     if sec < 1 then sec = 1 end
     return sec
 end

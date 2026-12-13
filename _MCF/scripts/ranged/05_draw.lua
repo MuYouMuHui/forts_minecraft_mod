@@ -145,7 +145,23 @@ function DR.Frame(timeDelta)
         if type(def) == "table" and def.rotateToVelocity == false then
             return nil, nil
         end
-        return AimDir(vx, vy)
+        local dx, dy
+--  插住的三叉戟：速度已清零，按落地瞬间记下的方向摆（否则会突然转回水平）
+        if type(rec) == "table" and rec.landed == true
+            and tonumber(rec.landDirX) ~= nil then
+            dx, dy = AimDir(tonumber(rec.landDirX) or 1, tonumber(rec.landDirY) or 0)
+        else
+            dx, dy = AimDir(vx, vy)
+        end
+--  单支箭的贴图朝向补偿：全局偏移是按"贴图里箭头朝左"标定的，
+--  贴图里尖头朝右的（三叉戟）差半圈，靠这个字段在全局偏移之上再补一次。
+        local extra = (type(def) == "table") and tonumber(def.angleOffset) or nil
+        if extra ~= nil and extra ~= 0 and dx ~= nil then
+            local rad = math.rad(extra)
+            local ec, es = math.cos(rad), math.sin(rad)
+            dx, dy = dx * ec - dy * es, dx * es + dy * ec
+        end
+        return dx, dy
     end
     for i = 1, #ids do
         local id = ids[i]

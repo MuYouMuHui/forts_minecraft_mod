@@ -122,11 +122,26 @@ local function AirHidden(col, row)
     return sprite ~= nil
 end
 -- 这一格四面有没有露天空气（矿贴图露在外面）
+-- ★ 地图外的格子**不是空气**（需求 2026-12-13："矿物在地图边界时会被主动揭示"）：
+--   Blocks.At 对越界格返回 0（内部走 IndexSafe -> nil -> 0），
+--   直接当"露天"用会让贴在最后一列 / 最底行的矿永远算暴露 —— 透视模式 1
+--   于是永远不把它盖回岩层，看上去就是"边界上的矿被主动揭示"。
+--   越界当实心，边界矿和别的埋矿一样被盖住。
+local function InMap(col, row)
+    if type(GridGrid) ~= "table" then return true end
+    local cols = tonumber(GridGrid.columns)
+    local rows = tonumber(GridGrid.rows)
+    if cols == nil or rows == nil then return true end
+    if col < 0 or row < 0 or col >= cols or row >= rows then return false end
+    return true
+end
 local function IsExposed(col, row)
     for i = 1, 4 do
         local dir = NEIGHBOURS[i]
         local c, r = col + dir[1], row + dir[2]
-        if Blocks.At(c, r) == 0 and not AirHidden(c, r) then return true end
+        if InMap(c, r) and Blocks.At(c, r) == 0 and not AirHidden(c, r) then
+            return true
+        end
     end
     return false
 end

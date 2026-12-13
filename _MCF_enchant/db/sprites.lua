@@ -98,12 +98,22 @@ for i = 1, 3 do
         "/ui/table/level_" .. tostring(i) .. "_off.png")
 end
 -- 铁砧名称框（原版重命名输入的视觉位置）与"过于昂贵"斜纹
-RegisterSprite("MCFE_FIELD", "/ui/table/field.png")
-RegisterSprite("MCFE_FIELD_OFF", "/ui/table/field_off.png")
+RegisterSprite("MCFE_FIELD", "/ui/table/field.png")RegisterSprite("MCFE_FIELD_OFF", "/ui/table/field_off.png")
 RegisterSprite("MCFE_FIELD_ERR", "/ui/table/anvil_error.png")
 -- 附魔台左上角的书本插图：未放物品（合着）/ 已放物品（摊开、符文格书页）两态
 RegisterSprite("MCFE_UI_BOOK_IDLE", "/ui/table/book_idle.png")
 RegisterSprite("MCFE_UI_BOOK_GRID", "/ui/table/book_grid.png")
+-- 标准银河字母 A-Z：附魔台三档的词条名按原版画成符文。
+-- 每个字母一张 12x16 的纯白切片，颜色由 SetControlColour 决定
+-- （买得起 = 白、买不起 = 深褐，与原版附魔台同一口径）。
+-- 由 AI_WORK/_MCF/tools/build_sga_glyphs.py 从客户端 font/ascii_sga.png 切出。
+local sgaOk = 0
+for code = string.byte("A"), string.byte("Z") do
+    local ch = string.char(code)
+    if RegisterSprite("MCFE_SGA_" .. ch, "/ui/table/sga/" .. ch .. ".png") then
+        sgaOk = sgaOk + 1
+    end
+end
 -- 附魔闪光遮罩帧：核心模组的槽位绘制按 "<系列>_F01".."_F30" 取帧，
 -- 系列名必须与物品定义 def.glint 逐字一致，否则那件装备只是不闪，不报错。
 local GLINT_FRAMES = 30
@@ -135,7 +145,7 @@ for i = 1, #GLINT_TYPES do
         "MCF_GLINT_" .. GLINT_TYPES[i])
 end
 DbLog("MCFE: sprites registered " .. registered .. " failed " .. failed
-    .. " glint " .. glintOk)
+    .. " glint " .. glintOk .. " sga " .. sgaOk)
 -- db 阶段之后的脚本（根 script.lua / scripts/*）不能可靠地 dofile 配置：
 -- 引擎只允许在"初始化阶段"调 dofile，晚于它的调用会被拒绝并返回 nil。
 -- 这里把 db 阶段唯一能拿到的静态信息（附魔书清单）挂到全局，供注册模块读取。

@@ -51,7 +51,8 @@ local RESERVED_KEYS = {
 -- native = append 模式的原生键（引擎键名）
 -- group  = append 模式的翻译分组："grid"（网格一路翻译）/ "player"（人物一路翻译）
 KB.ORDER = {
-    "grid_lines", "grid_nearby", "hud", "terrain", "xray", "select",
+    "grid_lines", "grid_nearby", "hud", "terrain", "xray", "select", "spawn_animal",
+    "spawn_monster",
     "jei_cheat", "dump", "rules", "hotkeys_open",
     "jump", "crouch", "move_left", "move_right",
     "bag", "drop", "skin", "camlock", "dummy", "suicide", "wheel_mode",
@@ -179,6 +180,11 @@ Spec("preset_bedwars", "hotkeys_row_preset_bedwars", { default = "alt+d" })
 -- 也不触发连锁）。矿石必须镐子；原木空手或斧头。
 -- 裸键绑定：KB.Match 会精确比对修饰键状态，只按 F 本身才命中。
 Spec("chain_mine", "hotkeys_row_chain_mine", { default = "f" })
+-- 裸 T：在鼠标 X 那一列生成一只随机动物；Ctrl+T 仍是地形调试绘制，互不误触。
+Spec("spawn_animal", "hotkeys_row_spawn_animal", { default = GridCfg("SpawnAnimalKey", "t") })
+-- 裸 Y：在鼠标 X 那一列生成一只随机怪物（僵尸 / 骷髅 / 苦力怕 / 蜘蛛 / 猪灵）。
+-- 与 T 生成动物成对，键位可各自改；Ctrl+Y 不会被这里吃掉（KB.Match 精确比修饰键）。
+Spec("spawn_monster", "hotkeys_row_spawn_monster", { default = GridCfg("SpawnMonsterKey", "y") })
 -- 快捷栏 / 缩放没有"等价的单个原生键"：
 --   hotbar → 按一次切换到下一格；zoom → 按住拉近，松开还原。
 -- native 留空（调用方翻译时就知道要自己处理），nativeChip 只用于面板展示：

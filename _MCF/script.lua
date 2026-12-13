@@ -92,6 +92,34 @@ function MCF_VillagerSound(params)
     local ok, applied = MCF_Invoke(MCFVillagers.OnSound, params)
     return ok and applied == true
 end
+-- 环境动物 / 怪物音效广播（挤奶 / 下蛋等一次性事件）：全端按同一 token 去重播放
+function MCF_EntitySound(params)
+    if type(Grid) ~= "table" or type(Grid.Sound) ~= "table"
+        or type(Grid.Sound.OnEntitySound) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(Grid.Sound.OnEntitySound, params)
+    return ok and applied == true
+end
+-- 手动生成动物共同事件入口：params = "dim|x|y"。引擎只认根脚本的全局函数，
+-- 实现放在 scripts/mobs/animals.lua。
+function MCF_SpawnAnimal(params)
+    if type(MCFAnimals) ~= "table" or type(MCFAnimals.OnSpawnEvent) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(MCFAnimals.OnSpawnEvent, params)
+    return ok and applied == true
+end
+-- 生物受击共同事件入口：params = "mob_id|伤害|击退方向"。
+-- 扣血写在共同 data 上，各端读同一份记录，所以不会互相打脸也不会重复结算。
+function MCF_MobHit(params)
+    if type(MCFMob) ~= "table" or type(MCFMob.OnHitEvent) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(MCFMob.OnHitEvent, params)
+    return ok and applied == true
+end
+-- 怪物手动生成共同事件入口：params = "维度|世界x|世界y"（Y 键只发落点）。
+-- 与动物分开一个事件名，避免两套生成的载荷格式互相干扰。
+function MCF_SpawnMonster(params)
+    if type(MCFMonsters) ~= "table" or type(MCFMonsters.OnSpawnEvent) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(MCFMonsters.OnSpawnEvent, params)
+    return ok and applied == true
+end
 -- 自然结构落成回调（_MCF_world 经 CallScript 调）：参数是 houses 表
 function mcf_villagers_house(spec)
     if type(MCFVillagers) ~= "table" or type(MCFVillagers.OnHouseSpec) ~= "function" then return false end
@@ -103,6 +131,12 @@ end
 function MCF_PotionDrink(params)
     if type(MCFPotions) ~= "table" or type(MCFPotions.OnDrink) ~= "function" then return false end
     local ok, applied = MCF_Invoke(MCFPotions.OnDrink, params)
+    return ok and applied == true
+end
+-- 牛奶饮用共同事件：params = "pid|seq|slot"；共同扣奶桶、返空桶并清空全部 BUFF
+function MCF_MilkDrink(params)
+    if type(MCFMilk) ~= "table" or type(MCFMilk.OnDrink) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(MCFMilk.OnDrink, params)
     return ok and applied == true
 end
 -- 药水落点共同事件：params = "pid|base|kind|x|y|frame"
@@ -267,4 +301,19 @@ function MCF_MSFOnSetting(payload)
     local ok, result = MCF_Invoke(MCF_MSF.OnSetting, payload)
     if ok and type(result) == "table" then return result end
     return { ok = false }
+end
+-- 插住的箭被捡走（需求 2026-12-13：箭矢靠近后可以回收）
+-- params = "id|x|y|dim"（射弹 id + 整数世界坐标 + 维度）；旧 "x|y|dim" 也兼容。
+-- 物品由**箭主人那一端**用 mcf_players_give 发（自带序号广播），这里各端
+-- 负责把同一支箭的共同记录和插箭贴图收掉。
+-- 引擎只认根脚本里的全局函数，所以入口必须留在这里；实现放在
+-- scripts/ranged/08_stuck.lua（SE.OnTaken）。
+function MCF_StuckArrowTaken(params)
+    if type(MCFModules) ~= "table" or type(MCFModules.ranged) ~= "table" then
+        return false
+    end
+    local S = MCFModules.ranged.Stuck
+    if type(S) ~= "table" or type(S.OnTaken) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(S.OnTaken, params)
+    return ok and applied == true
 end

@@ -687,7 +687,9 @@ for i = 1, #BED_COLORS do
             name = name,
             sprite = sprite,
             hardness = 0.2,
-            material = "dirt",
+-- 床是木制家具：material 决定踩踏 / 挖掘 / 破坏的音效分组（config/sound.lua 的
+-- C.MaterialTypes）。写成 dirt 会让床沿用泥土的沙砾声。
+            material = "wood",
             category = "functional",
             tool = nil,
             tier = 0,

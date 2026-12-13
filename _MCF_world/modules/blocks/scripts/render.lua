@@ -318,10 +318,16 @@ local function Masked(col, row, blockType)
     end
 -- 模式 1：四面有没有"露天"空气（和框架 ore/xray.lua 的 IsExposed 一致）
 -- 被遮罩盖住的洞内空气不算露天：那格画的是岩石，矿点不能从假岩壁上透出来
+-- ★ 地图外的格子**不算露天**（需求 2026-12-13"矿物在地图边界时会被主动揭示"）：
+--   Store.At 对越界返回 0（store.lua 里先查 Grid.InRange，越界直接 0），
+--   直接当空气用会让最后一列 / 最底行的矿永远算暴露 —— 模式 1 于是永远不盖它，
+--   看上去就是地图边界一整条矿被主动揭示。越界当实心岩层。
     for i = 1, 4 do
         local dir = NEIGHBOURS[i]
         local nc, nr = col + dir[1], row + dir[2]
-        if Store.At(nc, nr) == 0 and not AirHidden(nc, nr) then return false end
+        if Grid.InRange(nc, nr) and Store.At(nc, nr) == 0 and not AirHidden(nc, nr) then
+            return false
+        end
     end
     return true
 end

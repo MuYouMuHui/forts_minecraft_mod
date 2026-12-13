@@ -19,6 +19,13 @@ local function EnsureShared()
     if type(s.liveIds) ~= "table" then s.liveIds = {} end
     if type(s.nextId) ~= "number" then s.nextId = 1 end
     if type(s.shots) ~= "table" then s.shots = {} end
+-- ★ 插住的地形箭（需求 2026-12-13：退出重进后仍要看得见、捡得回）。
+-- 不放在 08_stuck 的本机表里：本机表会随客户端重载清空，重进端只拿到
+-- 房主的 data 快照，必须有共同记录才能重建。值是纯数据，特效句柄另存本机。
+    if type(s.stuck) ~= "table" then s.stuck = {} end
+-- ★ 三叉戟的耐久 / 附魔（发射端才知道，但要随 data 快照过给重进端）。
+-- key = 发射键 "pid:seq"，与 data.mcfRanged.shots 同一套键。
+    if type(s.tridentMeta) ~= "table" then s.tridentMeta = {} end
     return s
 end
 P.EnsureShared = EnsureShared
@@ -252,6 +259,8 @@ function P.ClearAll()
     s.active = {}
     s.liveIds = {}
     s.shots = {}
+    s.stuck = {}
+    s.tridentMeta = {}
     P.Local.fx = {}
     P.Local.lastPos = {}
     if type(__MCF_SCOPE.Draw) == "table" and type(__MCF_SCOPE.Draw.CancelAll) == "function" then

@@ -480,8 +480,36 @@ local DEATH_SOURCE_TEXT = {
         mob = "существо", buff = "эффект",
     },
 }
--- 死亡文案的语言判定：语言表归一名（Chinese / Russian / English）优先，
--- 未就绪时退回 IsChinese 二分（中文环境 → 中文，其它 → 英语）
+-- 生物死因：伤害源写成 mob:<def>，死亡提示显示具体生物名而不是“生物”
+local MOB_SOURCE_TEXT = {
+    Chinese = {
+        zombie = "僵尸", skeleton = "骷髅", creeper = "苦力怕",
+        spider = "蜘蛛", piglin = "猪灵", spider_boss = "蜘蛛Boss",
+    },
+    English = {
+        zombie = "a zombie", skeleton = "a skeleton", creeper = "a creeper",
+        spider = "a spider", piglin = "a piglin", spider_boss = "a spider boss",
+    },
+    Russian = {
+        zombie = "зомби", skeleton = "скелет", creeper = "крипер",
+        spider = "паук", piglin = "пиглин", spider_boss = "паук-босс",
+    },
+}
+local function SourceLabel(source, lang)
+    local key = tostring(source or "")
+    if key:sub(1, 4) == "mob:" then
+        local mob = key:sub(5)
+        -- 注册名是 monster_<key>（见 monsters.RegisterMob），死因表按短名登记
+        mob = mob:gsub("^monster_", "")
+        local map = MOB_SOURCE_TEXT[lang] or MOB_SOURCE_TEXT.English
+        if map[mob] ~= nil then return map[mob] end
+        if lang == "Chinese" then return "生物" end
+        if lang == "Russian" then return "существо" end
+        return "a mob"
+    end
+    local map = DEATH_SOURCE_TEXT[lang] or DEATH_SOURCE_TEXT.English
+    return (type(map) == "table") and map[key] or nil
+end
 local function DeathLang()
     if type(MCF_Language) == "table" then
         local cur = MCF_Language.current
@@ -496,9 +524,8 @@ local function DeathLang()
 end
 -- 死因短标签（死亡播报用）：zh / en 按 IsChinese 判定，认不出的原样返回
 function V.DeathCauseLabel(source)
-    local map = DEATH_SOURCE_TEXT[DeathLang()] or DEATH_SOURCE_TEXT.English
-    local what = (type(map) == "table") and map[tostring(source or "")] or nil
-    if what == nil then what = tostring(source or "") end
+    local what = SourceLabel(source, DeathLang())
+    if what == nil or what == "" then what = tostring(source or "") end
     return what
 end
 local function DeathToastText(byPlayer, source, weapon)
@@ -513,9 +540,8 @@ local function DeathToastText(byPlayer, source, weapon)
         if lang == "Russian" then return "Вас убил соперник" end
         return "Killed by an opponent"
     end
-    local map = DEATH_SOURCE_TEXT[lang] or DEATH_SOURCE_TEXT.English
-    local what = (type(map) == "table") and map[source] or nil
-    if what == nil then what = tostring(source) end
+    local what = SourceLabel(source, lang)
+    if what == nil or what == "" then what = tostring(source) end
     if lang == "Chinese" then return "你死于" .. what end
     if lang == "Russian" then return "Вы погибли: " .. what end
     return "Killed by " .. what
@@ -531,7 +557,9 @@ function V.DeathToastForCause(pid)
     local cause = rec.vitals.deathCause
     if type(cause) ~= "string" or cause == "" then return false end
     local map = DEATH_SOURCE_TEXT[DeathLang()] or DEATH_SOURCE_TEXT.English
-    if (type(map) == "table") and map[cause] == nil then return false end
+    if SourceLabel(cause, DeathLang()) == nil and not (type(map) == "table" and map[cause] ~= nil) then
+        return false
+    end
     MCF_Invoke(MCF_DynamicUI_Show, "HUD", "mcf_death_cause",
         DeathToastText(false, cause, nil), 4.0, nil)
     return true
@@ -547,10 +575,10 @@ function V.OnHit(params, frame)  -- 在共同结算前阻止死亡攻击和不�
 -- kb 段两种口径：整数（±1 水平）或 "x:y" 小数向量（360° 击退，爆炸系统）
 -- 末段可选 = 攻击者手持背包槽（1..36，扣武器耐久用；旧 7 段包没有这一段）
     local as, gs, ps, ss, ds, source, ks, slotText =
-        params:match("^(%d+)|(%d+)|(%d+)|(%d+)|(%d+)|([%w_]+)|([%-%.%d:]+)|(%d+)$")  -- 新命中协议字段
+        params:match("^(%d+)|(%d+)|(%d+)|(%d+)|(%d+)|([^|]+)|([%-%.%d:]+)|(%d+)$")  -- 新命中协议字段
     if slotText == nil then
         as, gs, ps, ss, ds, source, ks =
-            params:match("^(%d+)|(%d+)|(%d+)|(%d+)|(%d+)|([%w_]+)|([%-%.%d:]+)$")  -- 7 段旧格式
+            params:match("^(%d+)|(%d+)|(%d+)|(%d+)|(%d+)|([^|]+)|([%-%.%d:]+)$")  -- 7 段旧格式
     end
 -- ★ 保护门必须在解析出 source **之后**再判：旧代码在解析前就 return false，
 -- 把"毒圈伤害"这类环境伤害也一起挡了 —— 表现就是"玩家在毒圈外不掉血"。
@@ -1176,3 +1204,4 @@ function mcf_players_shared_refund(pid, slot, item)  -- 共同放置失败时返
     MCFNet.BumpInventory(record)
     return true
 end
+

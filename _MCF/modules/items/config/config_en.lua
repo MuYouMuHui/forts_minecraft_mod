@@ -92,6 +92,8 @@ MCFItems.Config.ItemsEn = {
     bucket = { label = "Bucket", description = "3 iron ingots; collects water or lava." },
     water_bucket = { label = "Water Bucket", description = "Filled with water; right-click to pour." },
     lava_bucket = { label = "Lava Bucket", description = "Filled with lava; furnace fuel, returns empty bucket." },
+    milk_bucket = { label = "Milk Bucket", description = "Use an empty bucket on a cow. Drink to clear all buffs and debuffs." },
+    egg = { label = "Egg", description = "Laid by chickens. Not used in crafting yet." },
     charcoal = { label = "Charcoal", description = "Fuel smelted from logs in a furnace." },
     iron_ingot = { label = "Iron Ingot", description = "Smelted from iron ore. 9 make a block." },
     gold_ingot = { label = "Gold Ingot", description = "Smelted from gold ore. 9 make a block." },
@@ -201,6 +203,12 @@ do
             description = string.format("Melee weapon, %d base damage.", w[3]),
         }
     end
+-- 三叉戟（物品定义在 config.lua：核心模组自己注册，不再依赖附魔拓展）
+    EN.trident = {
+        label = "Trident",
+        description = "Melee, 8 damage. Right-click to throw: it damages on hit and"
+            .. " sticks into the block; walk up to it to pick it back up.",
+    }
 -- 锄头：材质 / 等级 / 伤害 / 攻击距离（与 config.lua HOES 同序同数值）
     local HOES = {
         { "wooden", "Wooden", 1, 1, 4.4 },

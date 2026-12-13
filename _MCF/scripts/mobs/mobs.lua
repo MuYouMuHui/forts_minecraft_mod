@@ -145,7 +145,19 @@ function M.Register(id, def)
             run = anims.run or "run",
             attack = anims.attack or "swing",
             die = anims.die or "die",
+-- 骷髅专用：bowdraw = 抬手到满弓并保持（拉弓期间播它），
+-- bowrelease = 放箭后收臂。缺省 nil，行为层自己回落 attack。
+            bowdraw = anims.bowdraw,
+            bowrelease = anims.bowrelease,
         },
+        --  掉落表：{ { item =, min =, max = }, ... }。
+        --  只由 Update 末尾的掉落轮读；数量按 rec.seq 确定性取，
+        --  绝不用 math.random（各端必须掉出一模一样的东西）。
+        loot = (type(def.loot) == "table") and def.loot or nil,
+        --  能爬墙（蜘蛛）：StepPhysicsIn 贴着墙时改给持续向上的速度
+        climb = def.climb == true,
+        --  爬墙速度（格/秒）：缺省 1.2，比走路慢，看得出在"爬"
+        climbSpeed = tonumber(def.climbSpeed),
     }
     M.defs[id] = out
     return out
@@ -289,13 +301,44 @@ local function SameTeam(a, b)
     if a == nil or b == nil then return false end
     return tonumber(a) == tonumber(b)
 end
+--  尸体名单：共享玩家记录（data.mcfPlayers.byId）里没有存活字段 —— 死人和活人
+--  用的是同一条记录（死亡状态存在玩家的 vitals 里），所以只能问花名册。
+--  MCFPlayers.Roster() 的条目才有 alive(1/0)，这是全模块唯一可靠的"谁还活着"。
+--  每帧最多算一次：所有生物的索敌共用同一份名单，不按只数重复遍历。
+local function CollectDead()
+    local set = {}
+    if type(MCFPlayers) == "table" and type(MCFPlayers.Roster) == "function" then
+        local ok, list = MCF_Invoke(MCFPlayers.Roster)
+        if ok and type(list) == "table" then
+            for i = 1, #list do
+                local e = list[i]
+--  只认"明确写着死"的：alive 为 nil 的条目（假人 / 未同步）仍按活人算，
+--  否则测试用的假人会突然变成不可索敌。
+                if type(e) == "table" and (e.alive == 0 or e.alive == false) then
+                    local pid = tonumber(e.playerId)
+                    if pid ~= nil then set[pid] = true end
+                end
+            end
+        end
+    end
+    return set
+end
+local deadFrame, deadSet = -1, nil
+local function DeadThisFrame(frame)
+    if frame == nil then return CollectDead() end
+    local f = math.floor(Num(frame, 0))
+    if deadSet ~= nil and deadFrame == f then return deadSet end
+    deadFrame, deadSet = f, CollectDead()
+    return deadSet
+end
 --  找最近的玩家（读共享玩家记录里的坐标），返回 pid, x, y
 --  ignoreTeam = true 时不看队伍：村民转向只看"谁离得近"，
 --  否则同队玩家（也就是来买东西的那位）永远选不中。
-local function NearestPlayerOf(rec, def, ignoreTeam)
+local function NearestPlayerOf(rec, def, ignoreTeam, frame)
     if type(data) ~= "table" or type(data.mcfPlayers) ~= "table" then return nil end
     local byId = data.mcfPlayers.byId
     if type(byId) ~= "table" then return nil end
+    local dead = DeadThisFrame(frame)
     local unit = CellSize()
     local reach = (def.aggroRange > 0) and (def.aggroRange * unit) or math.huge
     local bestPid, bestX, bestY, bestD = nil, nil, nil, reach * reach
@@ -305,7 +348,9 @@ local function NearestPlayerOf(rec, def, ignoreTeam)
     table.sort(keys)
     for i = 1, #keys do
         local p = byId[keys[i]]
+        local pid = (type(p) == "table") and (tonumber(p.id) or tonumber(keys[i])) or nil
         if type(p) == "table" and p.online == true and p.dead ~= true
+            and pid ~= nil and dead[pid] ~= true
             and (tonumber(p.worldIndex) or 0) == M.DimOf(rec) then
             local px, py = tonumber(p.x), tonumber(p.y)
             if px ~= nil and py ~= nil
@@ -313,20 +358,20 @@ local function NearestPlayerOf(rec, def, ignoreTeam)
                 local dx, dy = px - rec.x, py - rec.y
                 local d2 = dx * dx + dy * dy
                 if d2 <= bestD then
-                    bestPid, bestX, bestY, bestD = tonumber(p.id) or tonumber(keys[i]), px, py, d2
+                    bestPid, bestX, bestY, bestD = pid, px, py, d2
                 end
             end
         end
     end
     return bestPid, bestX, bestY
 end
-local function NearestPlayer(rec, def)
-    return NearestPlayerOf(rec, def, false)
+local function NearestPlayer(rec, def, frame)
+    return NearestPlayerOf(rec, def, false, frame)
 end
 M.NearestPlayer = NearestPlayer
 --  不分队伍的最近玩家（村民转向用）
-function M.NearestAnyPlayer(rec, def)
-    return NearestPlayerOf(rec, def, true)
+function M.NearestAnyPlayer(rec, def, frame)
+    return NearestPlayerOf(rec, def, true, frame)
 end
 --  攻击行为：播放挥砍动画并写出刀帧（伤害由受击端 ApplyLocalHit 结算）
 --  targetX = 目标世界 x（用于朝向）；返回 true = 本帧出刀
@@ -493,10 +538,20 @@ end
 --    会落回原地甚至掉进台阶内部。一格台阶由 MoveHorizontalStepped 的抬脚处理，
 --    跳跃只用于"贴住仍上不去"的少数情况。
 --  Return: true, movedHoriz, hopped
---  stepDownCells = 这只生物允许主动迈下去的最大落差（格）；由 UpdateOne 从 def 传进来
-local function StepPhysicsIn(rec, unit, xBefore, xAfter, stepDownCells)
+--  def = 这只生物的注册属性表（读 stepDownCells / climb / climbSpeed）
+local function StepPhysicsIn(rec, unit, xBefore, xAfter, def)
     local C = MCFActors.Control
     local cfg = PhysConfig()
+    local stepDownCells = (type(def) == "table") and def.stepDownCells or nil
+--  受击击退：水平速度按 8/秒衰减，逐帧折进本帧位移（等价的位移总量约 0.6 格）
+    local kbVX = tonumber(rec.kbVX)
+    if kbVX ~= nil and kbVX ~= 0 then
+        local dt = 1 / 25
+        xAfter = (tonumber(xAfter) or xBefore) + kbVX * dt
+        kbVX = kbVX * math.exp(-dt * 8)
+        if math.abs(kbVX) < unit * 0.5 then kbVX = nil end
+        rec.kbVX = kbVX
+    end
     local stepX = (tonumber(xAfter) or xBefore) - xBefore
     local body = {
         x = xBefore,
@@ -513,18 +568,55 @@ local function StepPhysicsIn(rec, unit, xBefore, xAfter, stepDownCells)
         },
     }
     local movedHoriz = false
+--  竖直冲量：只在命中后的第一帧注入，之后交给重力（落地时物理会把 grounded 复位）
+    local kbUp = tonumber(rec.kbUp)
+    if kbUp ~= nil then
+        rec.kbUp = nil
+        body.moveState.vy = UpSign() * kbUp * unit
+        body.grounded = false
+        body.moveState.grounded = false
+    end
     if stepX ~= 0 then
         movedHoriz = C.MoveHorizontalStepped(body, cfg, stepX,
             cfg.bodyHalfWidth, cfg.bodyHeight) == true
     end
 --  贴住上不去（台阶上方有天花板 / 边缘卡住）才起跳，跳过之后同样要再推一次
+--  ★ 会爬墙的（蜘蛛）不走起跳：改成每帧把身体抬上去（持续爬），
+--    到墙顶 MoveHorizontalStepped 能过去了就自然收脚 —— 起跳是一次性冲量，
+--    撞到两格以上的墙只会原地弹，爬不上去。
+--  ★ 两种触发：
+--    ① 想走但被挡住（stepX ≠ 0 且没走动）—— 贴墙就是墙，不需要再往前探；
+--    ② 水平位移被攻击距离削成 0、但目标在高度带外 —— 只能用贴墙探针确认。
     local hopped = false
-    if not movedHoriz and stepX ~= 0 and C.Hop ~= nil then
-        local dir = (stepX > 0) and 1 or -1
-        if C.Hop(body, cfg, dir) then
-            hopped = true
-            movedHoriz = C.MoveHorizontalStepped(body, cfg, stepX,
-                cfg.bodyHalfWidth, cfg.bodyHeight) == true
+    local canClimb = (type(def) == "table") and def.climb == true   -- 这只生物是否会爬墙
+    local climbDir = (stepX > 0 and 1) or ((stepX < 0 and -1) or ((body.facing == -1) and -1 or 1))
+    local climbing = false
+    if canClimb and type(C.ClimbStep) == "function" and not movedHoriz then
+        local dir = climbDir
+        local allowed = (stepX ~= 0)
+        if not allowed and rec.climbWanted == true and type(C.WallAhead) == "function" then
+--  目标在这一侧头顶：这一侧没墙就翻个方向再探一次（站在目标正下方时朝向可能背对墙面）
+            allowed = C.WallAhead(body, cfg, dir) == true
+            if not allowed and C.WallAhead(body, cfg, -dir) == true then
+                dir = -dir
+                allowed = true
+            end
+        end
+        if allowed then
+            local dt = 1 / 25
+            local climbSpeed = tonumber(def.climbSpeed) or 1.5
+            climbing = C.ClimbStep(body, cfg, dir, climbSpeed, dt) == true
+            if climbing then hopped = true end
+        end
+    end
+    if not climbing and not movedHoriz and stepX ~= 0 then
+        if C.Hop ~= nil then
+            local dir = (stepX > 0) and 1 or -1
+            if C.Hop(body, cfg, dir) then
+                hopped = true
+                movedHoriz = C.MoveHorizontalStepped(body, cfg, stepX,
+                    cfg.bodyHalfWidth, cfg.bodyHeight) == true
+            end
         end
     end
 --  主动下坡：走到台阶边缘时先松开地面，让重力把人带下去。
@@ -534,7 +626,7 @@ local function StepPhysicsIn(rec, unit, xBefore, xAfter, stepDownCells)
         local dir = (stepX > 0) and 1 or -1
         C.StepDown(body, cfg, dir, stepDownCells)
     end
-    C.StepBody(body, 1 / 25, cfg, movedHoriz, false)
+    C.StepBody(body, 1 / 25, cfg, movedHoriz, false, climbing)
     rec.x, rec.y = body.x, body.y
     rec.vy = body.moveState.vy
     rec.grounded = body.grounded == true
@@ -545,9 +637,8 @@ end
 --  单只生物的物理（自带环境切换，给外部调用方用；批量请走 Update 的分组路径）
 function M.StepPhysics(rec, def, unit, xBefore, xAfter)
     if not PhysicsReady() then return false end
-    local limit = (type(def) == "table") and def.stepDownCells or nil
     local ok, err = WithPhysicsEnv(M.DimOf(rec), function()
-        return StepPhysicsIn(rec, unit, xBefore, xAfter, limit)
+        return StepPhysicsIn(rec, unit, xBefore, xAfter, def)
     end)
     if not ok then
         MobLogLimited("phys:" .. tostring(rec.id), "mob physics failed id=" .. tostring(rec.id)
@@ -665,6 +756,7 @@ end
 --  敌对行为：索敌 -> 追击 -> 贴身攻击（攻击帧写进共享记录，由受击端结算）
 function M.HostileBehavior(rec, def, env)
     local unit = env.unit
+    rec.climbWanted = nil    -- 爬墙意图：每帧重算，够得着就清掉
     if def.attackDamage <= 0 then
         rec.anim = def.anims.idle
         return
@@ -678,15 +770,29 @@ function M.HostileBehavior(rec, def, env)
     local dx = px - rec.x
     local dist = math.abs(dx)
     local attackPx = def.attackRange * unit
+--  高度带：只算水平差的话，人站在两层台阶上也会被"隔空挠到"
+    local dy = math.abs((tonumber(py) or rec.y) - rec.y)
+    local inBand = dy <= unit * 1.6
     if math.abs(dx) > unit * 0.05 then
         rec.facing = (dx > 0) and 1 or -1
     end
-    if dist > attackPx then
+--  人在高度带之外（站在墙上 / 台上）：会爬墙的给物理层一个"想往上"的意图
+    rec.climbWanted = (def.climb == true and not inBand) or nil
+    if dist > attackPx or not inBand then
         if def.speed > 0 then
             local step = def.speed * unit / 25
-            if step > dist - attackPx then step = dist - attackPx end
+--  正上方时水平差≈0，朝向取当前面向，避免左右来回抖
+            local dir = (dist > unit * 0.02) and ((dx > 0) and 1 or -1)
+                or ((rec.facing == -1) and -1 or 1)
+            if inBand then
+                if step > dist - attackPx then step = dist - attackPx end
+            else
+                --  够不着时不按攻击距离收步：要一直顶到墙根，物理层才有墙可爬
+                if step > dist and dist > unit * 0.05 then step = dist end
+                if step < unit * 0.06 then step = unit * 0.06 end
+            end
             if step > 0 then
-                rec.wantX = rec.x + ((dx > 0) and step or -step)
+                rec.wantX = rec.x + dir * step
                 rec.anim = def.anims.walk
             end
         else
@@ -709,6 +815,120 @@ function M.IdleBehavior(rec, def, env)
     rec.anim = def.anims.idle
 end
 M.RegisterBehavior("idle", M.IdleBehavior)
+-- = 露天灼烧 =================================================================
+--  亡灵（僵尸 / 骷髅）头顶往上 10 格没有方块 = 直接暴晒，被点上火慢慢掉血。
+--  ★ 掉血只能由客户端 0 发包：每端都发一次，同一 tick 就扣 N 次血。
+local function IsHostClient()
+    if type(GetLocalClientIndex) == "function" then
+        local ok, v = MCF_Invoke(GetLocalClientIndex)
+        if ok and type(v) == "number" then return math.floor(v) == 0 end
+    end
+    return true
+end
+--  头顶往上数 height 格全空才算露天；走出地图上边界也算（上面就是天）
+local function SkyOpen(col, row, up, height)
+    if type(Grid) ~= "table" or type(Grid.Grid) ~= "table" or type(Blocks) ~= "table" then
+        return false
+    end
+    local gg = Grid.Grid
+    for i = 1, height do
+        local r = row + up * i
+        if gg.InRange ~= nil and gg.InRange(col, r) ~= true then return true end
+        if Blocks.SolidHeight(col, r) > 0 then return false end
+    end
+    return true
+end
+--  每帧一次：续火 / 熄火 + 到点掉血。状态只留本机（各端各算一份，只有 0 号端真结算）
+function M.StepBurn(rec, def, f, unit)
+    local cfg = MCFSkyBurn
+    if type(cfg) ~= "table" then return end
+    if M.burn == nil then M.burn = {} end
+    if rec.alive ~= true then
+        M.burn[rec.id] = nil
+        return
+    end
+    if type(cfg.ids) ~= "table" then return end
+--  config 里写的是短名（zombie / skeleton），实体 id 实际是 monster_zombie：
+--  两种形态都要认，否则这条灼烧永远不会生效（表现就是"亡灵顶着大太阳一点事没有"）。
+    local key = tostring(def.id or "")
+    local short = string.match(key, "^monster_(.+)$") or key
+    if cfg.ids[key] ~= true and cfg.ids[short] ~= true then return end
+    if type(Grid) ~= "table" or type(Grid.Grid) ~= "table" then return end
+    local h = tonumber(def.height)
+--  Register 只留白名单字段，身高实际存在皮肤里（与 BarLift 同一口径）
+    if h == nil and type(MCFActors) == "table" and type(MCFActors.Skin) == "table"
+        and type(MCFActors.Skin.Get) == "function" then
+        local sid = M.SkinFor(rec)
+        if sid ~= nil then
+            local ok, sd = MCF_Invoke(MCFActors.Skin.Get, sid)
+            if ok and type(sd) == "table" then h = tonumber(sd.height) end
+        end
+    end
+    if h == nil or h <= 0 or h > 8 then h = 1.9 end
+    local up = UpSign()
+    local col, row = Grid.Grid.CellFromWorld(rec.x, rec.y + up * h * unit)
+    if col == nil then return end
+    local st = M.burn[rec.id]
+    if st == nil then
+        st = {}
+        M.burn[rec.id] = st
+    end
+    if SkyOpen(col, row, up, math.floor(tonumber(cfg.height) or 10)) then
+        local hold = math.floor((tonumber(cfg.seconds) or 3) * 25)
+        if f + hold > (tonumber(st.untilF) or 0) then st.untilF = f + hold end
+    end
+    if f >= (tonumber(st.untilF) or 0) then return end
+    local dps = tonumber(cfg.damagePerSecond) or 0
+    if dps <= 0 or f < (tonumber(st.tickAt) or 0) then return end
+    st.tickAt = f + 25
+    if not IsHostClient() then return end
+--  quiet = true：灼烧不掉击退、不给受击僵直，只掉血 + 闪一下
+    M.RequestHit(rec.id, math.max(1, math.floor(dps + 0.5)), (rec.facing == -1) and 1 or -1, true)
+end
+--  岩浆接触伤害：泡在岩浆里每 lavaBurnFrames 帧掉一次血（与玩家同一组配置）。
+--  生物没有 actor.inLava，只能按身体上的两个点查液体；只让房主发共同受击事件。
+local lavaTick = {}
+local function LavaAtPoint(x, y)
+    if type(Grid) ~= "table" or type(Grid.Grid) ~= "table"
+        or type(Grid.Grid.CellFromWorld) ~= "function"
+        or type(Blocks) ~= "table" or type(Blocks.At) ~= "function" then
+        return false
+    end
+    local col, row = Grid.Grid.CellFromWorld(x, y)
+    if col == nil or row == nil then return false end
+    local id = Blocks.At(col, row)
+    if id == nil or id == 0 then return false end
+    local def = (type(Blocks.byId) == "table") and Blocks.byId[id] or nil
+    return type(def) == "table" and def.liquid == "lava"
+end
+function M.StepLava(rec, def, f, unit)
+    if type(rec) ~= "table" or rec.alive ~= true then
+        if type(rec) == "table" then lavaTick[rec.id] = nil end
+        return
+    end
+    if rec.tag ~= "animal" and rec.tag ~= "monster" then return end
+    local VT = (type(MCFActors) == "table" and type(MCFActors.Settings) == "table")
+        and MCFActors.Settings.Vitals or nil
+    local every = math.max(1, math.floor(Num(VT and VT.lavaBurnFrames, 25)))
+    local dmg = math.floor(Num(VT and VT.lavaBurnDamage, 2))
+    if dmg <= 0 then return end
+    local up = UpSign()
+    local wet = LavaAtPoint(rec.x, rec.y + up * 0.2 * unit)
+        or LavaAtPoint(rec.x, rec.y + up * 0.7 * unit)
+    if not wet then
+        lavaTick[rec.id] = nil
+        return
+    end
+    local nextAt = tonumber(lavaTick[rec.id])
+    if nextAt == nil then
+        lavaTick[rec.id] = f + every
+        return
+    end
+    if f < nextAt then return end
+    lavaTick[rec.id] = f + every
+    if not IsHostClient() then return end
+    M.RequestHit(rec.id, dmg, (rec.facing == -1) and 1 or -1, true)
+end
 M.RegisterBehavior("wander", M.WanderBehavior)
 M.RegisterBehavior("hostile", M.HostileBehavior)
 --  行为错误的限频日志：同一个行为只留一条，避免每帧刷屏
@@ -723,9 +943,9 @@ local function UpdateOne(rec, def, f, unit, physicsOn)
     local env = {
         frame = f,
         unit = unit,
-        nearest = function() return NearestPlayer(rec, def) end,
+        nearest = function() return NearestPlayer(rec, def, f) end,
         --  不分队伍的最近玩家：村民转向 / 转头看人用（不受敌我判定影响）
-        nearestAny = function() return NearestPlayerOf(rec, def, true) end,
+        nearestAny = function() return NearestPlayerOf(rec, def, true, f) end,
     }
     local ok, err = pcall(behavior, rec, def, env)
     if not ok and behaviorErrors[behaviorName] ~= true then
@@ -746,7 +966,7 @@ local function UpdateOne(rec, def, f, unit, physicsOn)
     if physicsOn then
         rec.x = xBefore
         local okStep, okPhys, moved, hop = pcall(StepPhysicsIn, rec, unit, xBefore, wantX,
-            def.stepDownCells)
+            def)
         if not okStep or okPhys ~= true then
 --  物理不可用（模块未载入 / 无地形 / 抛错）：退回直接落位
             rec.x = wantX
@@ -781,6 +1001,16 @@ local function UpdateOne(rec, def, f, unit, physicsOn)
         rec.stuck = 0
     end
     M.ClampHome(rec, def, unit)
+    local okBurn, errBurn = pcall(M.StepBurn, rec, def, f, unit)
+    if not okBurn then
+        MobLogLimited("burn:" .. tostring(rec.id), "mob burn step failed id=" .. tostring(rec.id)
+            .. " err=" .. tostring(errBurn))
+    end
+    local okLava, errLava = pcall(M.StepLava, rec, def, f, unit)
+    if not okLava then
+        MobLogLimited("lava:" .. tostring(rec.id), "mob lava step failed id=" .. tostring(rec.id)
+            .. " err=" .. tostring(errLava))
+    end
     if OutOfWorld(rec) then
         rec.alive = false
         MobLogLimited("void:" .. tostring(rec.id), "mob fell out of world: id=" .. tostring(rec.id)
@@ -837,7 +1067,298 @@ function M.Update(frame)
             RunBucket()
         end
     end
+--  掉落轮放在物理之后：同一帧刚被打死的生物也来得及掉东西
+    M.LootStep(f, unit)
 end
+-- = 掉落 =====================================================================
+--  确定性掉落：数量 = min + hash(seq, 序号) % (max - min + 1)。
+--  ★ 为什么不用 math.random：死亡在每一端都会结算（共同事件），
+--    用随机数会让各端掉出不同的东西，共享表 data.mcfItems 立刻打架。
+--  ★ 为什么直接调 MCFItems.Spawn 而不是 SpawnBroadcast：同一次死亡各端都会
+--    跑这一轮，广播会变成"每端各发一次 = 掉 N 份"；直接写共享表只多一次
+--    同 key 判重（CanSpawn 按 key 去重），数量与位置完全一致。
+local LOOT_KEY_OFFSET = { 0.0, -0.18, 0.18, -0.09, 0.09 }
+local function LootHash(seq, i)
+    local s = math.floor(math.abs(tonumber(seq) or 0))
+    local h = (s * 1103515245 + (i or 1) * 12345) % 2147483648
+    return math.floor(h / 65536) % 100000
+end
+--  掉落物的生成点：从脚底沿"上"方向抬 lift 格，再和脚下地表对齐取更高的一侧。
+--  ★ 以前是 ry + 0.35*格，可本作 up = -1（世界 +y 朝下），那一抬其实扎进地面方块里，
+--    物品被方块压住，物理每帧只从缝里挪一点 —— 看起来就是"卡在方块里慢慢降"。
+local function DropSpawnY(rx, ry, u, up)
+    local cfg = (type(MCFMobLootDrop) == "table") and MCFMobLootDrop or nil
+    local lift = tonumber(cfg and cfg.lift) or 0.65
+    local y = ry + up * lift * u
+    if type(mcf_api_SurfaceAtWorld) == "function" then
+        local ok, surface = MCF_Invoke(mcf_api_SurfaceAtWorld, rx, ry, 3)
+--  地表顶面再往上留出物品半个厚度（掉落物 32 像素高，即 0.125 格）
+        if ok and tonumber(surface) ~= nil then
+            local above = tonumber(surface) + up * 0.15 * u
+            if (above - y) * up > 0 then y = above end
+        end
+    end
+    return y
+end
+--  击杀经验球：点数按 config/experience.lua 的 KillXP 区间 + LootHash 确定性取，
+--  各端对同一只得出同一个值；key 用实体 id 去重，同一只不会掉第二颗。
+--  经验球本身是共同 data（Grid.ExperienceOrbs），所以这里不需要发包。
+local function SpawnKillXP(rec, rx, ry, u, up)
+    if type(Grid) ~= "table" or type(Grid.ExpConfig) ~= "table" then return false end
+    local orbs = Grid.ExperienceOrbs
+    if type(orbs) ~= "table" or type(orbs.Spawn) ~= "function" then return false end
+    local table_ = Grid.ExpConfig.KillXP
+    if type(table_) ~= "table" then return false end
+    local range = table_[tostring(rec.def or "")]
+    if type(range) ~= "table" then return false end
+    local lo = math.max(0, math.floor(Num(range[1], 0)))
+    local hi = math.max(lo, math.floor(Num(range[2], lo)))
+    if hi <= 0 then return false end
+    local amount = lo
+    if hi > lo then amount = lo + (LootHash(tonumber(rec.seq) or 0, 97) % (hi - lo + 1)) end
+    if amount <= 0 then return false end
+    local key = "killxp:" .. tostring(rec.id)
+    return MCF_Invoke(orbs.Spawn, amount, rx, DropSpawnY(rx, ry, u, up), M.DimOf(rec), key) == true
+end
+function M.LootStep(frame, unit)
+    local box = Shared(false)
+    if box == nil then return end
+    local u = tonumber(unit) or CellSize()
+    local up = UpSign()
+    local items = (type(MCFItems) == "table") and MCFItems.Spawn or nil
+    local ids = M.Sorted()
+    local spawned = 0
+    for i = 1, #ids do
+        local rec = box.list[ids[i]]
+        if type(rec) == "table" and rec.alive ~= true and rec.lootDone ~= true
+            and (rec.tag == "animal" or rec.tag == "monster") then
+--  先落标记再掉东西：万一 Spawn 抛错，也只是这一只少掉一次，不会每帧重试刷物品
+            rec.lootDone = true
+            local def = M.Def(rec.def)
+            local loot = (def ~= nil) and def.loot or nil
+            local rx, ry = tonumber(rec.x), tonumber(rec.y)
+            if rx ~= nil and ry ~= nil then
+                local dropY = DropSpawnY(rx, ry, u, up)
+                if type(items) == "function" and type(loot) == "table" then
+                    local seq = tonumber(rec.seq) or 0
+                    for k = 1, #loot do
+                        local row = loot[k]
+                        local item = (type(row) == "table") and row.item or nil
+                        local lo = math.max(0, math.floor(Num(row and row.min, 0)))
+                        local hi = math.max(lo, math.floor(Num(row and row.max, lo)))
+                        if type(item) == "string" and item ~= "" and hi > 0 then
+                            local count = lo
+                            if hi > lo then count = lo + (LootHash(seq, k) % (hi - lo + 1)) end
+                            if count > 0 then
+                                local ox = LOOT_KEY_OFFSET[1 + ((k - 1) % #LOOT_KEY_OFFSET)] * u
+                                local key = "loot:" .. tostring(rec.id) .. ":" .. tostring(k)
+                                local ok = MCF_Invoke(items, item, count,
+                                    rx + ox, dropY, key, 0, 0, 6, 0.85, M.DimOf(rec))
+                                if ok then spawned = spawned + 1 end
+                            end
+                        end
+                    end
+                end
+--  经验球与掉落物分开判：没有物品模块 / 没有掉落表时照样给经验
+                if SpawnKillXP(rec, rx, ry, u, up) then spawned = spawned + 1 end
+            end
+        end
+    end
+    if spawned > 0 then
+        MobLogLimited("loot:" .. tostring(frame), "mob loot drops=" .. tostring(spawned)
+            .. " frame=" .. tostring(frame))
+    end
+end
+--  受伤"心"：与玩家受伤特效同一份 effects/fx_hurt.lua（红色心形粒子），
+--  掉几点血就冒几颗（1~10 颗封顶，别糊屏）。位置取 actor 的脚底 + 胸口高度，
+--  每颗再抖一点偏移，看起来是散开的。纯本机表现，各端各自播。
+local HURT_FX_FILE = nil
+local function HurtFxFile()
+    if HURT_FX_FILE == nil then
+        local ok, joined = pcall(function()
+            if type(MCF_SID) == "table" and type(MCF_SID.Join) == "function" then
+                return MCF_SID.Join("effects/fx_hurt.lua")
+            end
+            return nil
+        end)
+        HURT_FX_FILE = (ok and type(joined) == "string" and joined ~= "") and joined or false
+    end
+    return HURT_FX_FILE or nil
+end
+
+--  受伤心的散开偏移：纯本机表现，随机值只能取自引擎 Local 随机接口
+local function HeartRand(lo, hi)
+    if type(GetRandomFloatLocal) == "function" then
+        local ok, v = MCF_Invoke(GetRandomFloatLocal, lo, hi)
+        if ok and type(v) == "number" and v == v then return v end
+    end
+    if type(GetRandomIntegerLocal) == "function" then
+        local ok, v = MCF_Invoke(GetRandomIntegerLocal, math.floor(lo * 100), math.ceil(hi * 100))
+        if ok and type(v) == "number" then return v / 100 end
+    end
+    return lo + (hi - lo) * 0.5
+end
+local function SpawnHurtHearts(view, rec, amount)
+    if type(SpawnEffectEx) ~= "function" then return false end
+    local file = HurtFxFile()
+    if file == nil then return false end
+    local actor = type(view) == "table" and view.actor or nil
+    if type(actor) ~= "table" then return false end
+    local x, y = tonumber(actor.x), tonumber(actor.y)
+    if x == nil or y == nil then return false end
+    local unit = CellSize()
+    local up = (tonumber(actor.upSign) == -1) and -1 or 1
+    local n = math.floor((tonumber(amount) or 1) + 0.5)
+    if n < 1 then n = 1 end
+    if n > 10 then n = 10 end
+--  胸口高度：按身体高度的一半算（鸡 ~0.5 格，僵尸 ~0.95 格），不会飘在头顶
+    local def = (type(rec) == "table") and M.Def(rec.def) or nil
+    local lift = 0.9
+    local h = (def ~= nil and tonumber(def.height)) or nil
+    if h ~= nil and h > 0.3 then lift = h * 0.55 end
+    for i = 1, n do
+        local ox = HeartRand(-0.26, 0.26) * unit
+        local oy = HeartRand(0.02, 0.42) * unit
+        MCF_Invoke(SpawnEffectEx, file,
+            { x = x + ox, y = y + up * (lift * unit + oy), z = 0 },
+            { x = 0, y = up, z = 0 })
+    end
+    return true
+end
+
+M.SpawnHurtHeartsForTest = SpawnHurtHearts
+
+--  着火叠加层：和玩家身上那团火**完全同一套画法**（用户需求"复用玩家的"）
+--  ★ 以前这里走的是 effects/ 特效实体（SpawnEffectEx + effects/mobfx_fire.lua），
+--    引擎按特效自己的尺寸 / 混合规则渲染，看着就是比玩家身上那块暗一档、边缘也不对。
+--    玩家的火其实是 scripts/player/buffbar.lua 的 DrawFire：世界坐标控件 +
+--    db/actors_sprites.lua 的 MCF_FX_FIRE_0..7 八帧像素火焰，每 8 个显示帧换一帧。
+--    这里照抄同一套：同一批贴图、同样 0.90 x 2.20 格、同一个 z(-190)、同样的换帧节奏，
+--    只是每只怪各占一块控件（名字按记录 id 走），熄灭 / 消失时删掉那块控件。
+local FIRE_SPRITES = {
+    "MCF_FX_FIRE_0", "MCF_FX_FIRE_1", "MCF_FX_FIRE_2", "MCF_FX_FIRE_3",
+    "MCF_FX_FIRE_4", "MCF_FX_FIRE_5", "MCF_FX_FIRE_6", "MCF_FX_FIRE_7",
+}
+local FIRE_ANCHOR_TL = ANCHOR_TOP_LEFT or 0
+--  控件坐标系是全局状态（0 = 屏幕 / 1 = 世界），进出都要还原
+local function WorldFrame(fn)
+    if type(fn) ~= "function" or type(SetControlFrame) ~= "function" then return nil end
+    local previous = nil
+    if type(GetControlFrame) == "function" then
+        local ok, value = MCF_Invoke(GetControlFrame)
+        if ok and value ~= nil then previous = value end
+    end
+    MCF_Invoke(SetControlFrame, (FRAME_WORLD ~= nil) and FRAME_WORLD or 1)
+    local results = { MCF_Invoke(fn) }
+    if previous ~= nil then MCF_Invoke(SetControlFrame, previous) end
+    if not results[1] then return nil end
+--  引擎这一侧是 Lua 5.x：Lua 5.2+ 没有全局 unpack，只有 table.unpack
+    local unpackFn = (type(table) == "table" and type(table.unpack) == "function")
+        and table.unpack or unpack
+    if unpackFn == nil then return results[2] end
+    return unpackFn(results, 2)
+end
+--  尺寸 / 抬升 / 换帧间隔 / 层级：全部和玩家 buffbar 的 fire* 同口径（config/monsters.lua）
+local function FireCfg()
+    local c = (type(MCFMobFire) == "table") and MCFMobFire or {}
+    local function n(v, d, lo, hi)
+        local x = tonumber(v)
+        if x == nil or x ~= x then x = d end
+        if lo ~= nil and x < lo then x = lo end
+        if hi ~= nil and x > hi then x = hi end
+        return x
+    end
+    return n(c.width, 0.90, 0.1, 8), n(c.height, 2.20, 0.1, 16),
+        n(c.lift, 0, -8, 8), math.floor(n(c.swapFrames, 8, 1, 120)),
+        n(c.z, -190, -100000, 100000), (c.additive == true)
+end
+--  当前该用第几帧火：和玩家一样"每 swapFrames 个显示帧换一张"（M.fireFxFrame 在 Draw 里 +1）
+local function FireSprite()
+    local _, _, _, swap = FireCfg()
+    local count = #FIRE_SPRITES
+    local i = math.floor((tonumber(M.fireFxFrame) or 0) / swap) % count
+    return FIRE_SPRITES[i + 1]
+end
+local function FireControlName(view)
+    local key = tostring((type(view) == "table" and view.uid) or "view")
+    key = key:gsub("[^%w]", "_")
+    return "MCFM_BURN_" .. key
+end
+local function CtlExists(parent, name)
+    if type(ControlExists) ~= "function" then return false end
+    local ok, exists = MCF_Invoke(ControlExists, parent, name)
+    return ok and exists == true
+end
+local function KillMobFire(view)
+    if type(view) ~= "table" then return false end
+    local name = view.fireName
+    view.fireName, view.fireOn, view.fireSprite = nil, false, nil
+    view.fireW, view.fireH, view.fireX, view.fireY, view.fireZ = nil, nil, nil, nil, nil
+    if name == nil then return false end
+    if type(DeleteControl) ~= "function" then return false end
+    WorldFrame(function() MCF_Invoke(DeleteControl, "", name) end)
+    return true
+end
+--  on = 这一显示帧是否在烧；返回是否仍挂着火
+local function BurnOverlay(view, on, unit, up, frameDt)
+    if on ~= true then
+        if type(view) == "table" and view.fireName ~= nil then KillMobFire(view) end
+        return false
+    end
+    local actor = (type(view) == "table") and view.actor or nil
+    if type(actor) ~= "table" then return false end
+    if type(AddSpriteControl) ~= "function" then return false end
+    local x, y = tonumber(actor.x), tonumber(actor.y)
+    if x == nil or y == nil then return false end
+    if up ~= 1 and up ~= -1 then up = -1 end
+    local u = tonumber(unit)
+    if u == nil or u <= 0 then u = CellSize() end
+    local fw, fh, lift, _, fz, additive = FireCfg()
+    local w, h = u * fw, u * fh
+    local px = x - w * 0.5
+    local base = y + up * lift * u
+--  和玩家一致（位置一律按"左上角"算）：
+--    up = -1：火从脚底往上长 -> 左上角 y = 脚底 - 高度
+--    up = +1：生物倒挂，火从脚底往世界 +y 长 -> 左上角 y = 脚底
+    local py = (up == 1) and base or (base - h)
+    local sprite = FireSprite()
+    if view.fireName == nil then view.fireName = FireControlName(view) end
+    local name = view.fireName
+--  尺寸 / 位置 / 贴图变化才写引擎：每帧都 Delete+Add 会闪
+    local rebuild = (view.fireOn ~= true) or view.fireW ~= w or view.fireH ~= h
+    WorldFrame(function()
+        if rebuild then
+--  同名残留先删（只在真的存在时删，免得平白多一次引擎调用）
+            if type(DeleteControl) == "function" and CtlExists("", name) then
+                MCF_Invoke(DeleteControl, "", name)
+            end
+            MCF_Invoke(AddSpriteControl, "", name, sprite, FIRE_ANCHOR_TL,
+                { x = w, y = h, z = 0 }, { x = px, y = py, z = fz }, true)
+            if additive and type(SetSpriteAdditive) == "function" then
+                MCF_Invoke(SetSpriteAdditive, "", name, true)
+            end
+            view.fireW, view.fireH, view.fireSprite = w, h, sprite
+            view.fireX, view.fireY, view.fireZ = px, py, fz
+        else
+            if view.fireX ~= px or view.fireY ~= py or view.fireZ ~= fz then
+                if type(SetControlRelativePos) == "function" then
+                    local pos = (type(Vec3) == "function") and Vec3(px, py, fz) or { x = px, y = py, z = fz }
+                    MCF_Invoke(SetControlRelativePos, "", name, pos)
+                end
+                view.fireX, view.fireY, view.fireZ = px, py, fz
+            end
+            if view.fireSprite ~= sprite and type(SetControlSpriteByParent) == "function" then
+                local ok, res = MCF_Invoke(SetControlSpriteByParent, "", name, sprite)
+                if ok and res ~= false then view.fireSprite = sprite end
+            end
+        end
+    end)
+    view.fireOn = true
+    return true
+end
+M.BurnOverlayForTest = BurnOverlay
+
+
 --  本机表现层：建 / 更 / 拆特效
 local function NewView(rec)
     if type(MCFActors) ~= "table" or type(MCFActors.Actor) ~= "table" then return nil end
@@ -849,6 +1370,25 @@ local function NewView(rec)
         skin = skin, x = rec.x, y = rec.y, unit = CellSize(), upSign = UpSign(),
     })
     if not ok or type(actor) ~= "table" then return nil end
+--  ★ 每只怪一份自己的 skin.parts：骷髅的弓要按拉弓进度换贴图（tool_mcf_bow_pulling_*）。
+--    Actor.New 把 skin 当 **id 字符串** 走 Skin.Get()，拿回来的是全局共享模型；
+--    直接改 Skin.models[id].parts 会让所有骷髅同时换同一张弓。
+--    所以建完 actor 后把 skin 换成"浅拷贝 + 深一层 parts / parts.hold"。
+    if type(actor.skin) == "table" and type(actor.skin.parts) == "table"
+        and type(actor.skin.parts.hold) == "table"
+        and type(actor.skin.parts.hold.stageEffects) == "table" then
+        local partsCopy = {}
+        for k, v in pairs(actor.skin.parts) do partsCopy[k] = v end
+        if type(partsCopy.hold) == "table" then
+            local holdCopy = {}
+            for k, v in pairs(partsCopy.hold) do holdCopy[k] = v end
+            partsCopy.hold = holdCopy
+        end
+        local skinCopy = {}
+        for k, v in pairs(actor.skin) do skinCopy[k] = v end
+        skinCopy.parts = partsCopy
+        actor.skin = skinCopy
+    end
     actor.facingManual = true
     actor.facing = (rec.facing == -1) and -1 or 1
     actor.aimEnabled = false
@@ -861,6 +1401,48 @@ local function NewView(rec)
     return { actor = actor, anim = def ~= nil and def.anims.idle or "idle",
         armorKey = (type(rec.armor) == "table") and "on" or "" }
 end
+--  手持贴图分级（骷髅拉弓）：rec.drawProgress 是行为层写的 0~1 进度，
+--  0 = 收弓（原贴图），>0 按三段换成 pulling_0/1/2。
+--  ★ 改名不会立刻建特效：03_animation 的 PlacePart 会用同一个槽位"先建新的再删旧的"，
+--    所以这里只改 part 上的 effect 字段，换图发生在同帧的 ApplyPose 里。
+local function ApplyHoldStage(rec, view)
+--  ★ 皮肤挂在 actor 上（view = { actor, anim, armorKey }，没有 view.skin）：
+--    这里原来读 view.skin 永远是 nil → 直接 return，分级贴图一次都没换过
+--    （用户反馈"拉弓时弓的纹理不变"的真正原因）。
+    local skin = nil
+    local actor = (type(view) == "table") and view.actor or nil
+    if type(actor) == "table" then skin = actor.skin end
+    if type(skin) ~= "table" and type(view) == "table" then skin = view.skin end
+    local part = (type(skin) == "table" and type(skin.parts) == "table")
+        and skin.parts.hold or nil
+    if type(part) ~= "table" or type(part.stageEffects) ~= "table"
+        or #part.stageEffects < 1 then
+        return
+    end
+    local p = tonumber(rec.drawProgress) or 0
+    local idx = 0
+    if p > 0 then
+        if p < 0.34 then idx = 1
+        elseif p < 0.67 then idx = 2
+        else idx = 3 end
+    end
+    if idx > #part.stageEffects then idx = #part.stageEffects end
+    local mainEff = part.baseEffect or part.effect
+    local mirEff = part.baseMirror or part.mirrorEffect
+    if idx > 0 and type(part.stageEffects[idx]) == "string" then
+        mainEff = part.stageEffects[idx]
+        mirEff = (type(part.stageMirror) == "table" and part.stageMirror[idx]) or mainEff
+    end
+    if part.effect ~= mainEff then
+        part.effect = mainEff
+        part.mirrorEffect = mirEff
+        part.hurtEffect = mainEff
+        part.hurtMirrorEffect = mirEff
+    end
+end
+-- 给离线用例留一个入口（harness 里验"分级贴图真的换了"）
+M.ApplyHoldStageForTest = ApplyHoldStage
+
 --  攻击结算（本机）：生物每次"出手"都会在共享记录上写一个 attackFrame，
 --  各端看到这个帧号变化时各自判断"挨打的是不是我"——只有受害者那一端真的扣血。
 --  这样既不需要额外的网络事件，也不会出现多端重复扣血。
@@ -887,7 +1469,7 @@ local function ApplyLocalHit(rec, view)
     if type(actor) ~= "table" then return end
     local vitals = MCFPlayers.Vitals
     if type(vitals) ~= "table" or type(vitals.HurtLocal) ~= "function" then return end
-    MCF_Invoke(vitals.HurtLocal, actor, def.attackDamage, "mob", tonumber(data.mcfFrame) or 0)
+    MCF_Invoke(vitals.HurtLocal, actor, def.attackDamage, "mob:" .. tostring(rec.def or "mob"), tonumber(data.mcfFrame) or 0)
 end
 --  村民死亡音效：按 mobId 记账，每只只播一次（Reset 清表）。
 --  记账不能挂在 view 上：view 会随维度切换 / 播完被销毁。
@@ -906,6 +1488,30 @@ end
 --  注意 dt 必须自己按 GetRealTime 求：本函数挂在 OnDraw 上，而引擎并没有
 --  把 timeDelta 传进 OnDraw（文档里只有 OnUpdate）。这里若信形参，dt 恒为 0，
 --  Tick 永远推不动时钟 —— 表现就是"村民腿不摆、只有手臂在动"。
+--  苦力怕引信闪白（用户需求："跟 TNT 一样，一会变白一会恢复，间隔 0.5 秒"）：
+--  每隔 fuseFlashSeconds 秒白一下（白 fuseFlashSecondsHold 秒就恢复），不是常亮也不是 3 帧脉冲。
+--  复用受击那条通道（苦力怕的 hurtEffect 本来就是白闪贴图），渲染层一行都不用改。
+--  返回：本显示帧要闪白就返回"白多久（秒）"，不闪返回 nil。抽成函数便于离线用例直接用帧号验节奏。
+local function FuseFlashHold(rec, ff)
+    if type(rec) ~= "table" then return nil end
+    local fuseAt = tonumber(rec.fuseAt)
+    if fuseAt == nil or ff >= fuseAt then return nil end
+    local cc = nil
+    if type(MCFMonsterConfig) == "table" then cc = MCFMonsterConfig.creeper end
+    local flashSec, holdSec = 0.5, 0.08
+    if type(cc) == "table" then
+        local v = tonumber(cc.fuseFlashSeconds)
+        if v ~= nil and v > 0.05 then flashSec = v end
+        local h = tonumber(cc.fuseFlashSecondsHold)
+        if h ~= nil and h > 0 then holdSec = h end
+    end
+--  ff 是物理帧（25Hz）：0.5 秒 ≈ 13 帧，只在每段的第一帧闪一次
+    local every = math.max(1, math.floor(flashSec * 25 + 0.5))
+    local fuseStart = math.floor(tonumber(rec.fuseStart) or ff)
+    if (ff - fuseStart) % every ~= 0 then return nil end
+    return holdSec
+end
+M.FuseFlashForTest = FuseFlashHold
 function M.Draw(nowSec, dt)
     local box = Shared(false)
     if box == nil then
@@ -933,6 +1539,8 @@ function M.Draw(nowSec, dt)
     if frameDt < 0 then frameDt = 0 end
     if frameDt > 0.1 then frameDt = 0.1 end
     if frameDt <= 0 then frameDt = tonumber(dt) or 0 end
+--  火焰动画时钟：整帧 +1，单位 = 显示帧（和玩家 buffbar 的 BB.frame 同口径）
+    M.fireFxFrame = (tonumber(M.fireFxFrame) or 0) + 1
     local live = {}
     local myDim = M.ViewDim()
     local ids = M.Sorted()
@@ -950,8 +1558,16 @@ function M.Draw(nowSec, dt)
             live[ids[i]] = true
             local view = M.views[ids[i]]
             if rec.alive ~= true then
+                --  自爆（苦力怕）：整只炸没了，不播倒地，当帧就收掉
+                if rec.poof == true then
+                    if view ~= nil then
+                        KillMobFire(view)
+                        MCF_Invoke(view.actor.Destroy, view.actor)
+                        M.views[ids[i]] = nil
+                        live[ids[i]] = nil
+                    end
                 --  死亡：播一次 die 就收掉
-                if view ~= nil and view.dying ~= true then
+                elseif view ~= nil and view.dying ~= true then
                     view.dying = true
                     local def = M.Def(rec.def)
                     if def ~= nil then MCF_Invoke(view.actor.Play, view.actor, def.anims.die) end
@@ -962,6 +1578,7 @@ function M.Draw(nowSec, dt)
                     MCF_Invoke(view.actor.ApplyPose, view.actor, now, frameDt)
                     if view.diedAt == nil then view.diedAt = now end
                     if now - (view.diedAt or now) > 2.5 then
+                        KillMobFire(view)
                         MCF_Invoke(view.actor.Destroy, view.actor)
                         M.views[ids[i]] = nil
                         live[ids[i]] = nil
@@ -973,8 +1590,10 @@ function M.Draw(nowSec, dt)
                     M.views[ids[i]] = view
                 end
                 if view ~= nil then
+--  火焰控件按记录 id 命名（FireControlName），别让几只怪共用同一块
+                    view.uid = ids[i]
                     local actor = view.actor
-                    local prevX = actor.x
+                    local prevX, prevY = actor.x, actor.y
                     actor.x, actor.y = rec.x, rec.y
                     actor.facing = (rec.facing == -1) and -1 or 1
 --  水平速度（格/秒，与玩家 actor.speedX 同一单位）：供共用播放速度公式判断 idle / walk
@@ -991,13 +1610,51 @@ function M.Draw(nowSec, dt)
 --  只有当前播的就是该生物的 walk 动作时才按走路口径算播放速度。
                     local def = M.Def(rec.def)
                     local moving = (def ~= nil) and (want == def.anims.walk)
-                    if type(actor.DriveAnim) == "function" then
+                    -- 仅指定步幅的皮肤按渲染位置推进。物理帧之间重复绘制时脚不空转，
+                    -- 横向被墙挡住时按攀爬距离推进。这里不改共享位置和物理速度。
+                    local stride = moving and actor.skin and actor.skin.walkStride
+                    if stride and stride > 0 then
+                        if actor.animName ~= want then MCF_Invoke(actor.Play, actor, want) end
+                        local distance = math.abs(actor.x - prevX)
+                        if distance == 0 and def.climb then
+                            distance = math.max(0, (actor.y - prevY) * actor.upSign)
+                        end
+                        if actor.comp then
+                            local cycles = (distance / (actor.unit * stride)) % 1
+                            actor.speed = 1
+                            MCF_Invoke(actor.Tick, actor, cycles * actor.comp.T / MCFActors.ActorSettings.ANIM_FPS, now)
+                        end
+                    elseif type(actor.DriveAnim) == "function" then
                         MCF_Invoke(actor.DriveAnim, actor, want, frameDt, now, moving)
                     else
                         MCF_Invoke(actor.Play, actor, want)
                         MCF_Invoke(actor.Tick, actor, frameDt, now)
                     end
                     ApplyLocalHit(rec, view)
+--  骷髅拉弓分级贴图：必须在 ApplyPose 之前把 part.effect 换成当前那一段
+                    ApplyHoldStage(rec, view)
+--  受击泛红：hurtFrame 变了就闪一次（各端各自播，只是本机表现）
+                    local hf = tonumber(rec.hurtFrame)
+                    if hf ~= nil and view.hurtFrame ~= hf then
+                        view.hurtFrame = hf
+                        if type(actor.FlashHurt) == "function" then
+                            MCF_Invoke(actor.FlashHurt, actor, now, 0.25)
+                        end
+--  受伤"心"粒子：与玩家受伤同一套（fx_hurt），掉几点血冒几颗
+                        SpawnHurtHearts(view, rec, rec.hurtAmount)
+                    end
+--  露天灼烧：真·着火叠加层（和玩家身上那份火焰同贴图），跟着身体走
+                    local ff = math.floor(tonumber(data.mcfFrame) or 0)
+                    local burnSt = nil
+                    if M.burn ~= nil then burnSt = M.burn[ids[i]] end
+                    local burnOn = (burnSt ~= nil and ff < (tonumber(burnSt.untilF) or 0))
+                    BurnOverlay(view, burnOn, tonumber(actor.unit) or CellSize(), UpSign(), frameDt)
+--  苦力怕引信闪白（用户需求："跟 TNT 一样，一会变白一会恢复，间隔 0.5 秒"）：
+--  节奏由 FuseFlashHold 算（抽出去是为了离线用例能直接拿帧号验）。
+                    local flashHold = FuseFlashHold(rec, ff)
+                    if flashHold ~= nil and type(actor.FlashHurt) == "function" then
+                        MCF_Invoke(actor.FlashHurt, actor, now, flashHold)
+                    end
                     MCF_Invoke(actor.ApplyPose, actor, now, frameDt)
                 end
             end
@@ -1006,6 +1663,7 @@ function M.Draw(nowSec, dt)
     --  共享记录没了的：直接销毁
     for id, view in pairs(M.views) do
         if live[id] ~= true then
+            KillMobFire(view)
             MCF_Invoke(view.actor.Destroy, view.actor)
             M.views[id] = nil
         end
@@ -1015,6 +1673,7 @@ end
 function M.ClearViews(keepShared)
     for id, view in pairs(M.views) do
         if type(view) == "table" and view.actor ~= nil then
+            KillMobFire(view)
             MCF_Invoke(view.actor.Destroy, view.actor)
         end
         M.views[id] = nil
@@ -1030,6 +1689,7 @@ function M.Reset()
     M.views = {}
     M.skinCache = {}
     M.villagerDeaths = {}
+    M.burn = {}
 end
 --  给外部（比如商店交互）用：按 id 取记录
 function M.Get(id)
@@ -1056,4 +1716,233 @@ function M.HitTest(x, y, radius)
         end
     end
     return best, bestD
+end
+--  近战候选：本机视图维度内、活着、在身前 reach 内的可打击生物。
+--  口径与打玩家一致：水平 reach、竖直 1.2 格（同层 / 一格台阶都够）、
+--  只在 face 那一侧；视线检查由调用方补（它才知道攻击者位置）。
+--  只收 tag = "animal"：村民等交互实体保持无敌，免得商店村民被顺手砍掉。
+--  opts.loose = true 是"宽松兜底"：忽略维度、竖直放到 1.6 格、身前容差放到
+--  0.35 格、距离放到 reach×1.15。只用于严格匹配一只都没选中时的第二次尝试，
+--  保证单维度场景里不会因为维度标记对不上而"看得见、砍不到"。
+--  能不能被玩家 / 射弹打到：动物 + 怪物。
+--  村民之类的交互实体保持无敌（不然商店村民会被顺手砍掉），
+--  所以这里必须用白名单，不能写成 tag ~= "villager"。
+local function IsHittable(rec)
+    if type(rec) ~= "table" or rec.alive ~= true then return false end
+    local tag = rec.tag
+    return tag == "animal" or tag == "monster"
+end
+function M.HitCandidates(ax, ay, reach, face, unit, opts)
+    local box = Shared(false)
+    if box == nil then return {} end
+    local px, py = tonumber(ax), tonumber(ay)
+    local r = tonumber(reach)
+    if px == nil or py == nil or r == nil or r <= 0 then return {} end
+    local u = tonumber(unit) or CellSize()
+    if u <= 0 then u = CellSize() end
+    local f = (tonumber(face) == -1) and -1 or 1
+    local loose = (type(opts) == "table" and opts.loose == true)
+    local vert = u * (loose and 1.6 or 1.2)
+    local backSlack = -u * (loose and 0.35 or 0.05)
+    local maxDist = loose and (r * 1.15) or r
+    local out = {}
+    local myDim = M.ViewDim()
+    local ids = M.Sorted()
+    for i = 1, #ids do
+        local rec = box.list[ids[i]]
+        if IsHittable(rec)
+            and (loose or M.DimOf(rec) == myDim) then
+            local rx, ry = tonumber(rec.x), tonumber(rec.y)
+            if rx ~= nil and ry ~= nil then
+                local dx, dy = rx - px, ry - py
+                if dx * f >= backSlack and math.abs(dy) <= vert then
+                    local d = math.sqrt(dx * dx + dy * dy)
+                    if d <= maxDist then
+                        out[#out + 1] = { id = rec.id, x = rx, y = ry, dist = d }
+                    end
+                end
+            end
+        end
+    end
+    return out
+end
+--  所有活着的可命中记录（含 tag / dim / 坐标）：给射弹命中检测遍历用。
+--  收 tag = "animal" 与 "monster"，村民等交互实体不参与。
+function M.ListAlive()
+    local box = Shared(false)
+    local out = {}
+    if box == nil then return out end
+    local ids = M.Sorted()
+    for i = 1, #ids do
+        local rec = box.list[ids[i]]
+        if IsHittable(rec) then
+            out[#out + 1] = rec
+        end
+    end
+    return out
+end
+--  离某点最近的可命中生物（不看维度 / 朝向）：只给诊断日志用，--  用来区分"这一刀附近根本没有生物"和"有生物但候选被筛掉"。
+function M.NearInfo(x, y, radius)
+    local box = Shared(false)
+    if box == nil then return nil end
+    local px, py = tonumber(x), tonumber(y)
+    if px == nil or py == nil then return nil end
+    local maxD = tonumber(radius) or math.huge
+    local ids = M.Sorted()
+    local best, bestD = nil, nil
+    for i = 1, #ids do
+        local rec = box.list[ids[i]]
+        if IsHittable(rec) then
+            local rx, ry = tonumber(rec.x), tonumber(rec.y)
+            if rx ~= nil and ry ~= nil then
+                local dx, dy = rx - px, ry - py
+                local d = math.sqrt(dx * dx + dy * dy)
+                if d <= maxD and (bestD == nil or d < bestD) then
+                    best, bestD = rec, d
+                end
+            end
+        end
+    end
+    if best == nil then return nil end
+    return {
+        id = best.id, dist = bestD,
+        dx = tonumber(best.x) - px, dy = tonumber(best.y) - py,
+        dim = M.DimOf(best), viewDim = M.ViewDim(),
+    }
+end
+--  受击击退：水平初速（格/秒）会被物理帧逐帧衰减；竖直按 80% 给向上初速
+local KB_SPEED_CELLS = 5.0
+local KB_UP_RATIO = 0.8
+--  护甲减伤（只对"打生物"生效；玩家自己的护甲在 vitals 那边单独结算）：
+--  点数 = 材质基数 × 部位占比，四件相加后按 p / (p + 4) 折算 ——
+--  满铁甲约 56%（原版满铁 60%），越堆越接近 100% 但永远到不了，不出无敌怪。
+--  ★ 用固定顺序的数组而不是 pairs 遍历：求和顺序固定，各端算出来的减伤
+--    连小数位都一样，不会出现"主机判定掉 2 血、客户端显示掉 3 血"。
+local ARMOR_MAT_POINTS = {
+    leather = 2.0, chainmail = 2.5, copper = 3.0,
+    iron = 4.0, gold = 2.0, diamond = 5.0, netherite = 6.0,
+}
+local ARMOR_SLOTS = { { "head", 0.35 }, { "chest", 0.45 }, { "legs", 0.30 }, { "feet", 0.20 } }
+local function ArmorReduction(armor)
+    if type(armor) ~= "table" then return 0 end
+    local p = 0
+    for i = 1, #ARMOR_SLOTS do
+        local mat = armor[ARMOR_SLOTS[i][1]]
+        if type(mat) == "string" then
+            local base = ARMOR_MAT_POINTS[mat]
+            if base ~= nil then p = p + base * ARMOR_SLOTS[i][2] end
+        end
+    end
+    if p <= 0 then return 0 end
+    return p / (p + 4)
+end
+--  血条 / 受伤表现要用的数值（表现层 & 玩家血条模块共用）
+--  返回 hp, hpMax, hostile
+function M.Health(rec)
+    if type(rec) ~= "table" then return 0, 0, true end
+    local def = M.Def(rec.def)
+    local max = (def ~= nil and tonumber(def.hp)) or 1
+    if max <= 0 then max = 1 end
+    local hp = tonumber(rec.hp)
+    if hp == nil or hp ~= hp then hp = max end
+    if hp < 0 then hp = 0 elseif hp > max then hp = max end
+    local hostile = true
+    if def ~= nil and def.hostile ~= true then hostile = false end
+    return hp, max, hostile
+end
+
+--  头顶血条的抬升高度（世界单位）：怪物高矮差很多（鸡 1 格 / 牛 1.35 格），
+--  按**皮肤**的身高算（M.Register 不收 height，身高只存在 skin def 里），
+--  再留 40 单位空隙，别让条子压在头上。
+function M.BarLift(rec)
+    local h = nil
+--  ① 皮肤身高（权威）：鸡 ~1.0 格 / 牛 ~1.34 格 / 僵尸 1.9 格
+    if type(MCFActors) == "table" and type(MCFActors.Skin) == "table"
+        and type(MCFActors.Skin.Get) == "function" then
+        local sid = M.SkinFor(rec)
+        if sid ~= nil then
+            local ok, sd = MCF_Invoke(MCFActors.Skin.Get, sid)
+            if ok and type(sd) == "table" then h = tonumber(sd.height) end
+        end
+    end
+--  ② def.height（个别没有皮肤的实体）→ ③ 人形默认 1.9 格
+    if h == nil or h <= 0 then
+        local def = M.Def(rec and rec.def)
+        h = (def ~= nil and tonumber(def.height)) or nil
+    end
+    if h == nil or h <= 0 or h > 8 then h = 1.9 end
+    local unit = CellSize()
+    return h * unit + 40
+end
+
+--  受击结算：只由共同事件 MCF_MobHit 触发，各端读同一份 data 扣同一次血。
+--  dmg = 正整数；dir = ±1，击退方向（指向远离攻击者的一侧）；
+--  quiet = true 时只掉血（灼烧这类持续伤害），不给击退与受击僵直。
+function M.ApplyHit(id, damage, dir, quiet)
+    local rec = M.Get(id)
+    if type(rec) ~= "table" or rec.alive ~= true then return false end
+    local n = math.floor(Num(damage, 0))
+    if n <= 0 then return false end
+    local def = M.Def(rec.def)
+    local f = math.floor(Num(data.mcfFrame, 0))
+--  穿了护甲的怪先过一遍减伤：减完至少留 1 点，否则满甲怪等于无敌
+    local reduce = ArmorReduction(rec.armor)
+    if reduce > 0 then n = math.max(1, math.floor(n * (1 - reduce) + 0.5)) end
+    local hp = Num(rec.hp, nil)
+    if hp == nil then hp = (def ~= nil and def.hp) or 1 end
+    rec.hp = hp - n
+    rec.hurtFrame = f
+--  这一下实际掉了多少血：表现层按它决定"冒几颗心"（和玩家受伤一致）
+    rec.hurtAmount = n
+--  击退：水平给速度冲量（逐帧衰减，吃地形碰撞），竖直同一下给 80% 的向上初速；
+--  一次性挪位会瞬移穿墙，也没法表现"被打得脚离地"。
+    local unit = CellSize()
+    local d = (tonumber(dir) == -1) and -1 or 1
+    if quiet ~= true then
+        rec.kbVX = d * KB_SPEED_CELLS * unit
+        rec.kbUp = KB_SPEED_CELLS * KB_UP_RATIO
+    end
+    if rec.hp <= 0 then
+        rec.hp = 0
+        rec.alive = false
+        rec.diedFrame = nil
+        MobLogLimited("kill:" .. tostring(id), "mob killed id=" .. tostring(id)
+            .. " def=" .. tostring(rec.def) .. " dim=" .. tostring(M.DimOf(rec)))
+        return true
+    end
+--  受击僵直：借动物行为里的 idleUntil 停一拍（10 帧），看得出来被打了一下。
+--  灼烧（quiet）不给僵直，否则每秒被冻 10 帧，等于走不动路。
+    if quiet ~= true and Num(rec.idleUntil, 0) < f then rec.idleUntil = f + 10 end
+    return true
+end
+--  共同事件入口（根 script.lua 的 MCF_MobHit 转进来）：params = "mob_id|dmg|dir[|q]"
+--  末尾的 |q 表示"只掉血不带击退"（灼烧这类持续伤害）。
+function M.OnHitEvent(packet)
+    local packetStr = tostring(packet or "")
+    local quiet = false
+    if packetStr:sub(-2) == "|q" then
+        quiet = true
+        packetStr = packetStr:sub(1, -3)
+    end
+    local id, dmg, dir = packetStr:match("^(mob_%d+)|(%-?%d+)|(%-?%d+)$")
+    if id == nil then return false end
+    return M.ApplyHit(id, tonumber(dmg), tonumber(dir), quiet)
+end
+--  请求结算一次受击：近战 / 远程 / 灼烧共用这一个出口。
+--  包走共同事件 MCF_MobHit，各端读同一份 data 扣同一次血；事件层不可用时
+--  本机直接结算，至少这一下打得到（不会"命中了却没伤害"）。
+function M.RequestHit(id, damage, dir, quiet)
+    if type(id) ~= "string" or id == "" then return false end
+    local n = math.floor(Num(damage, 0))
+    if n <= 0 then return false end
+    local d = (tonumber(dir) == -1) and -1 or 1
+    if type(Grid) == "table" and type(Grid.Api) == "table"
+        and type(Grid.Api.SendEventLater) == "function"
+        and type(MCF_Target) == "function" then
+        local payload = id .. "|" .. tostring(n) .. "|" .. tostring(d)
+            .. ((quiet == true) and "|q" or "")
+        local ok, sent = pcall(Grid.Api.SendEventLater, "MCF_MobHit", payload, MCF_Target("_mcf"))
+        if ok and sent == true then return true end
+    end
+    return M.ApplyHit(id, n, d, quiet)
 end

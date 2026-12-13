@@ -69,6 +69,7 @@ MCF_Language.Add("Russian", {
 -- 第二段：группы
     detail_group_terrain = "Рельеф",
     detail_group_terrain_hint = "откуда берётся рельеф",
+    detail_group_terrain_hint_regen = "рельеф генерируется по сиду (карта отключена)",
     detail_group_protect = "Защита",
     detail_group_protect_hint = "без урона между командами",
     detail_group_respawn = "Возрождение",
@@ -297,6 +298,8 @@ MCF_Language.Add("Russian", {
     hotkeys_row_skin = "панель скинов",
     hotkeys_row_spawn = "появиться / возродиться",
     hotkeys_row_dummy = "тестовый манекен",
+    hotkeys_row_spawn_animal = "случайное животное по X мыши",
+    hotkeys_row_spawn_monster = "случайный монстр по X мыши",
     hotkeys_row_suicide = "самоубийство",
     hotkeys_row_camlock = "блокировка / разблокировка управления (по умолчанию заблокировано)",
 -- HUD-подсказки (переключатели / нет прав): Ctrl+W проверка победы, Ctrl+J чит-режим JEI
@@ -463,6 +466,7 @@ MCF_Language.Add("Russian", {
     mcf_shop_deny_stock = "Распродано в этой лавке (лимит %d)",
     mcf_shop_stock_left = "Осталось %d",
     mcf_shop_invalid_item = "Товар недоступен (не зарегистрирован)",
+    mcf_shop_need_enchant = "Нужно дополнение зачарований для покупки",
 -- Ряд 5: взрывчатка и метательные предметы
     mcf_shop_item_tnt = "ТНТ",
     mcf_shop_item_tnt_desc = "Взрывается при установке: короткий фитиль, ломает слабые блоки, отбрасывает.",

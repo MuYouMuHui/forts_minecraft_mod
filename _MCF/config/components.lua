@@ -18,6 +18,15 @@ do
 -- 取 45 − 45 − 手臂角(≈9) ≈ -9 让手握在杆上的位置不漂。
     C.SpearIdlePitch = 45
     C.HoldAngleSpear = -9
+-- 三叉戟：竖版整戟贴图（28x124，戟尖朝上），握点单独一套
+-- HoldGripTridentY = 贴图中心到握点的位移（格，负 = 往戟尾）。
+--   |值| 就是从手到贴图中心的距离：取 0.50 = 手握在离戟尾 0.40 格处
+--   （1.80/2 − 0.50），和长矛握在柄中下段同一口径。
+-- HoldAngleTrident = 与剑同一个斜持角（贴图竖直，转 -45 度 = 戟尖朝斜前上）
+    C.HoldAngleTrident = -45
+    C.HoldLengthTrident = 1.80
+    C.HoldGripTridentX = 0
+    C.HoldGripTridentY = -0.50
 -- 握持点微调（在自动计算之后再加减）
 -- along : 正 = 往下（远离肩膀），负 = 往上
 -- lateral: 正 = 往身前

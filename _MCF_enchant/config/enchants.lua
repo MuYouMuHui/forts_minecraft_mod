@@ -82,6 +82,10 @@ MCF_ENCHANT_CONFIG = {
         ThrowCooldown = 0.6,    -- 出手冷却（秒）
         ImpalingBonus = 2.5,    -- 穿刺对水生 / 潮湿目标的每级额外伤害
         LoyaltyReturnSpeed = 26,-- 忠诚回飞的接近速度（格/秒）
+        -- 插在地上当实体存在时：多久能被捡 / 多久后还没人捡就变掉落物
+        LandedPickupDelayFrames = 13,   -- 落地后多少物理帧才能捡（约 0.5 秒）
+        LandedPickupRadius = 1.6,       -- 拾取半径（格）
+        LandedLifeFrames = 1500,        -- 插住存在时间（物理帧，约 60 秒）
     },
     -- 经验球拾取半径（格）
     OrbPickupRadius = 0.9,

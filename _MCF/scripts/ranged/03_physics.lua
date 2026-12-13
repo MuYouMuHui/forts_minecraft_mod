@@ -40,6 +40,90 @@ local function CellOf(x, y)
     local c, r = Grid.Grid.CellFromWorld(x, y)
     return c, r, (c == nil)
 end
+-- 地图边界（世界单位）：先问引擎的可见世界范围，拿不到再用格数口径兜底
+-- （players/script/02_world.lua 是同一套取法）。拿不到返回 nil。
+local function WorldBounds()
+    if type(Grid) ~= "table" or type(Grid.Grid) ~= "table" then return nil end
+    local gg = Grid.Grid
+    local minX, maxX, minY, maxY = nil, nil, nil, nil
+    if type(gg.GetWorldExtents) == "function" then
+        local ok, ext = MCF_Invoke(gg.GetWorldExtents)
+        if ok and type(ext) == "table" then
+            minX, maxX = tonumber(ext.MinX), tonumber(ext.MaxX)
+            minY, maxY = tonumber(ext.MinY), tonumber(ext.MaxY)
+        end
+    end
+    if not (minX and maxX and minY and maxY) then
+        local cell = tonumber(gg.cellSize) or 128
+        local cols, rows = tonumber(gg.columns), tonumber(gg.rows)
+        local ox = tonumber(gg.originX) or 0
+        local oy = tonumber(gg.originY) or 0
+        if cell > 0 and cols and rows and cols > 0 and rows > 0 then
+            minX, maxX = ox, ox + cols * cell
+            minY, maxY = oy, oy + rows * cell
+        end
+    end
+    if not (minX and maxX and minY and maxY) then return nil end
+    if maxX <= minX or maxY <= minY then return nil end
+    return minX, maxX, minY, maxY
+end
+--  边界反弹（需求 2026-12-13："碰到边界就反弹"）：位置夹回图内、只反转"还朝外"的
+--  那一轴速度，另一轴保持原样。返回 true = 已弹回（调用方继续推进），
+--  false = 不该弹（配置关掉 / 拿不到边界 / 弹太多次）→ 调用方按旧行为销毁。
+--  ★ 确定性：只用共享射弹字段和世界的固定范围，各端算出同一结果。
+local function BoundBounce(rec)
+    if rec == nil then return false end
+    local cfg = PJ.RangedCfg()
+    if cfg ~= nil and cfg.BoundBounceEnabled == false then return false end
+    local minX, maxX, minY, maxY = WorldBounds()
+    if minX == nil then return false end
+    local damp, maxBounce = 0.6, 6
+    if cfg ~= nil then
+        damp = tonumber(cfg.BoundBounceDamp) or damp
+        maxBounce = math.floor(tonumber(cfg.BoundBounceMax) or maxBounce)
+    end
+    if damp ~= damp then damp = 0.6 end
+    if damp < 0.05 then damp = 0.05 end
+    if damp > 0.95 then damp = 0.95 end
+    if maxBounce < 1 then maxBounce = 1 end
+    local n = math.floor(tonumber(rec.boundBounces) or 0) + 1
+    rec.boundBounces = n
+    if n > maxBounce then return false end
+    local cell = 128
+    if type(Grid) == "table" and type(Grid.Grid) == "table" then
+        cell = tonumber(Grid.Grid.cellSize) or 128
+    end
+    if cell <= 0 then cell = 128 end
+-- 边距 = 命中半径（贴着墙面弹，不是弹到图外再回来）；小图里不能让边距吃掉整张图
+    local padX = math.min((tonumber(rec.hitRadius) or 0.18) * cell, (maxX - minX) * 0.4)
+    local padY = math.min((tonumber(rec.hitRadius) or 0.18) * cell, (maxY - minY) * 0.4)
+    local x, y = tonumber(rec.x), tonumber(rec.y)
+    if x == nil or y == nil then return false end
+    local vx, vy = tonumber(rec.vx) or 0, tonumber(rec.vy) or 0
+    local hit = false
+    if x < minX + padX then
+        x = minX + padX
+        if vx < 0 then vx = -vx * damp end
+        hit = true
+    elseif x > maxX - padX then
+        x = maxX - padX
+        if vx > 0 then vx = -vx * damp end
+        hit = true
+    end
+    if y < minY + padY then
+        y = minY + padY
+        if vy < 0 then vy = -vy * damp end
+        hit = true
+    elseif y > maxY - padY then
+        y = maxY - padY
+        if vy > 0 then vy = -vy * damp end
+        hit = true
+    end
+    if not hit then return false end
+    rec.x, rec.y = x, y
+    rec.vx, rec.vy = vx, vy
+    return true
+end
 -- 纵轴符号：+1 = 世界 +y 朝上
 local function UpSign()
     local up = 1
@@ -110,6 +194,9 @@ local function RestSupport(rec)
 -- 每帧被勾取方贴到目标位置（scripts/fishing_rod.lua 的 BobberStep），
 -- 下方没方块是常态，解除 resting 反而会让鱼饵掉下去
     if rec.hookedPid ~= nil or rec.hookedProjId ~= nil then return end
+-- 插住的三叉戟也是"钉在方块里"：插在竖直墙上时下方本来就没方块，
+-- 走支撑复检会把它当成悬空放下去，所以整段跳过。
+    if rec.landed == true then return end
     local col, row = CellOf(rec.x, rec.y)
     if col == nil then return end
     local up = UpSign()
@@ -157,6 +244,40 @@ local function MoveAndCollide(rec, dt, frame)
                 and type(__MCF_SCOPE.Collision.HitPlayer) == "function" then
                 hit = __MCF_SCOPE.Collision.HitPlayer(rec, prevX, prevY, rec.x, rec.y, frame)
             end
+-- ①b 动物命中：同一段线路上和玩家一起比，线段先撞到谁就算谁。
+-- 只对有伤害的射弹生效：珍珠 / 火焰弹 / 扔出的 TNT 命中动物时保持原行为
+-- （穿过去，交给各自的钩子），否则它们会被动物挡住还什么都不发生。
+            local mobHit = nil
+            if (tonumber(rec.damage) or 0) > 0
+                and type(__MCF_SCOPE.Collision) == "table"
+                and type(__MCF_SCOPE.Collision.HitMob) == "function" then
+                local okM, gotM = MCF_Invoke(__MCF_SCOPE.Collision.HitMob,
+                    rec, prevX, prevY, rec.x, rec.y)
+                if okM and type(gotM) == "table" then mobHit = gotM end
+            end
+            if mobHit ~= nil and (hit == nil or mobHit.t < hit.t) then
+-- 记账只在这里做（真正消费了这次命中）：碰撞查询本身不写已命中表，
+-- 否则同一子步里被判给更近目标的另一方会被永久排除。
+                if type(__MCF_SCOPE.Collision) == "table"
+                    and type(__MCF_SCOPE.Collision.MarkMobHit) == "function" then
+                    __MCF_SCOPE.Collision.MarkMobHit(rec, mobHit.mob)
+                end
+                local mobHandled = false
+                local mobDef = DefOf(rec)
+                if mobDef ~= nil and type(mobDef.onHitMob) == "function" then
+                    local okMh, mh = MCF_Invoke(mobDef.onHitMob, rec, mobHit, frame)
+                    mobHandled = (okMh and mh == true)
+                end
+                if mobHandled ~= true and type(__MCF_SCOPE.Damage) == "table"
+                    and type(__MCF_SCOPE.Damage.OnHitMob) == "function" then
+                    MCF_Invoke(__MCF_SCOPE.Damage.OnHitMob, rec, mobHit, frame)
+                end
+                if rec.pierce ~= true then
+                    PJ.Destroy(rec.id, 2)
+                    return "mob"
+                end
+                hit = nil
+            end
             if hit ~= nil then
 -- 命中钩子优先（末影珍珠 / 火焰弹 / 扔出 TNT 用）：返回 true = 已处理
                 local handled = false
@@ -168,6 +289,10 @@ local function MoveAndCollide(rec, dt, frame)
                 if handled ~= true and type(__MCF_SCOPE.Damage) == "table"
                     and type(__MCF_SCOPE.Damage.OnHitPlayer) == "function" then
                     __MCF_SCOPE.Damage.OnHitPlayer(rec, hit, frame)
+                end
+                if type(__MCF_SCOPE.Collision) == "table"
+                    and type(__MCF_SCOPE.Collision.MarkPlayerHit) == "function" then
+                    __MCF_SCOPE.Collision.MarkPlayerHit(rec, hit.pid)
                 end
                 if rec.pierce ~= true then
                     PJ.Destroy(rec.id, 2)
@@ -181,7 +306,10 @@ local function MoveAndCollide(rec, dt, frame)
                 return "out"
             end
             if clamped then
--- 越界：飞出地图，直接销毁（不夹到边缘再继续飞，那样箭会贴在墙外滑）
+-- 越界：撞到地图边界。需求 2026-12-13：边界当墙 —— 弹回来而不是销毁。
+-- 注意这里不做地形判定：位置已被夹回图内，格号是夹紧后的旧值，
+-- 这一子步就当"撞了一下面"，下一子步再从新位置继续。
+                if BoundBounce(rec) then return nil end
                 PJ.Destroy(rec.id, 3)
                 return "out"
             end
@@ -258,6 +386,13 @@ end
 function PH.Step(frame)
     local stats = { alive = 0, terrain = 0, player = 0, out = 0, expired = 0 }
     if not PJ.Enabled() then return stats end
+-- ★ 重进端的 SY.shotSeq 是空的，必须在处理任何活动射弹**之前**从 data 重建；
+--   否则第一帧捡起三叉戟时 onStep 把 lifeFrames 归零，StepOne 当场销毁，
+--   PJ.Destroy 找不到发射键，各端收不到 MCF_ArrowGone，画面上会留一把假戟。
+    local SY = __MCF_SCOPE.Sync
+    if type(SY) == "table" and type(SY.RebuildShotIndex) == "function" then
+        MCF_Invoke(SY.RebuildShotIndex)
+    end
     local dt = 1 / PH.FPS
     local ids = PJ.LiveIds()
     for i = 1, #ids do
@@ -273,9 +408,16 @@ function PH.Step(frame)
         end
     end
 -- ★ 发射端随附字段的兜底回收（长时间没建成记录时清掉本机残留）。
-    local SY = __MCF_SCOPE.Sync
     if type(SY) == "table" and type(SY.Step) == "function" then
         MCF_Invoke(SY.Step, frame)
+    end
+-- ★ 插住的箭"走近回收"扫描（ranged/08_stuck.SE.StepStuck）：
+-- 放在物理帧里是因为它要**发东西进背包**（共享状态变更），显示帧不能改共同状态；
+-- 各端每帧都跑，但只有箭主人那一端会真的发物品，别的端只看别人发的回收事件。
+-- 08_stuck 比本文件晚装载，所以这里按名字现取，不能缓存。
+    local SE = __MCF_SCOPE.Stuck
+    if type(SE) == "table" and type(SE.StepStuck) == "function" then
+        MCF_Invoke(SE.StepStuck, frame)
     end
     return stats
 end

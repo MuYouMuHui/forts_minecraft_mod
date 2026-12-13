@@ -121,6 +121,28 @@ MCFExplosion.config = {
         ThrowSpeed = 12,       -- 饥饿游戏扔出初速（格/秒）
         ThrowGravity = 10,
     },
+-- 苦力怕自爆（scripts/mobs/monsters.lua 的 Detonate 调用 E.Explode{kind="creeper"}）
+-- ★ 数值取位的理由（2026-12-08 两轮用户反馈"伤害太高、破坏范围太大"后下调）：
+--   · Power 1.8 —— 破坏阈值 = 1.8 × 3.0 = 5.4：泥土（0.5）/ 木板（3）/ 圆石（6→炸不掉）
+--     —— 所以苦力怕只拆泥土、草皮、木板、羊毛这类软方块，石头墙能挡住它；
+--     这是"伤害/范围再往下收"的关键：Power 直接决定哪些方块被删；
+--   · Radius 1.6 格 —— 破坏扫描按 floor(1.6) = 1 圈，实际拆 3×3 格（= 6 方块宽），
+--     但伤害判定收紧到 1.6 格（原来 1.9），站两步外就基本吃不到；
+--   · MaxDamage 9 —— 贴脸 9 点：裸装 20 血剩 11 点，穿甲更稳，
+--     不会再出现"一发带走"（旧 14 点 + 击退补刀就是"瞬秒"）；
+--     边缘按 1 − 0.7 × dist/radius 衰减（同 TNT 公式，见 explosion.lua）；
+--   · BreaksBlocks = true —— 苦力怕仍要能拆软墙。
+    Creeper = {
+        Power = 1.8,
+        MaxDamage = 9,
+        Radius = 1.6,
+        BreaksBlocks = true,
+        -- 击退倍率：整条爆炸击退速度链（(6 + 0.45×伤害) × 4.0）再乘这个值。
+        -- 1.0 = 和 TNT 同一个冲击力，22 点伤害算出来是 ~64 格/秒、位移近 9 格
+        -- （用户反馈"冲击力太强"）。0.3 → 约 19 格/秒、位移 ~2.7 格，与原版
+        -- 苦力怕"被炸飞两三格"的手感对齐。
+        KnockbackScale = 0.3,
+    },
     -- 击退说明：爆炸击退走 V.SendHit 的既定管线。方向 = 爆心 → 玩家身体中心的
     -- 强度随伤害与 vitals 的 knockbackSpeed / knockbackPerDamage 配置走，
     -- 抬升量随方向的竖直分量缩放（爆心在头顶会往下砸），不单独设参。
@@ -131,6 +153,38 @@ MCFExplosion.config = {
         Drag = 0.5,            -- 空气阻力（1/秒，指数衰减）：0 = 无阻力
         Life = 8,
         Cooldown = 1.0,        -- 投掷冷却（秒）；0 = 无冷却
+    },
+-- ★ 三叉戟（投掷 / 插住 / 拾取）：scripts/throwables.lua 的 TridentCfg() 读的就是这张表。
+-- 为什么要有这一段：旧版这里没有 Trident 段，TridentCfg() 永远返回空表，
+-- 于是所有数值都走代码里的硬编码兜底；而 _MCF_enchant/config/enchants.lua 里
+-- 的 Trident 段是**另一个脚本状态**的配置，本模组读不到（也改不动投掷手感）。
+-- 这里的数值与附魔模组那份保持一致，改手感只改这一处即可。
+    Trident = {
+        damage = 8,                  -- 命中伤害（再按命中速度曲线缩放，见 ranged/06_damage）
+        ThrowSpeed = 18,             -- 出手初速（格/秒）
+        ThrowGravity = 12,           -- 飞行重力（格/秒²）
+        ThrowLife = 8,               -- 飞行寿命（秒）
+        ThrowCooldown = 0.6,         -- 出手冷却（秒）
+        ImpalingBonus = 2.5,         -- 穿刺（impaling）每级追加伤害
+        LoyaltyReturnSpeed = 26,     -- 忠诚回飞的接近速度（格/秒）
+        -- 插住（landed）之后：
+        LandedPickupDelayFrames = 13,-- 落地后多少物理帧才能捡（约 0.5 秒）
+        LandedPickupRadius = 1.6,    -- 拾取半径（格）
+        LandedLifeFrames = 1500,     -- 插住存在时间（物理帧，约 60 秒），没人捡才变掉落物
+        -- 插进方块后往外退多少格：贴图以中心为锚、整根 1.5 格长，
+        -- 0.4 = 戟尖扎进去约 0.35 格、外面露着戟身（0 = 半截埋进墙里）。
+        LandedStickOut = 0.4,
+        -- 命中生物（玩家 / 怪物 / 动物）后反弹：不穿过去、也不停在半空。
+        -- BounceDamp = 回弹保留的速度比例（0.45 ≈ 反向四成半）
+        -- BounceLift = 额外上抛（按命中速度的比例，0.35 ≈ 三成半的速度往上撩）
+        -- BounceMax  = 最多弹几次，弹够就地插住（照旧能捡，不会凭空空掉）
+        BounceDamp = 0.45,
+        BounceLift = 0.35,
+        BounceMax = 2,
+        -- 命中**生物**时的反弹力度倍率（需求 2026-12-13：减少 75%）。
+        -- 0.25 = 生物身上的反弹只有撞方块那一套的两成半：戟只是"顿一下"往回弹，
+        -- 不会像撞墙那样整根飚出去。0 = 命中生物不弹（就地插住），1 = 不衰减。
+        MobBounceScale = 0.25,
     },
 -- ★ 冲击波推动附近射弹（需求：爆炸对箭矢 / 火焰弹 / 其他点燃 TNT 造成冲击）：
 -- Radius = 冲击半径（格）；Speed = 爆心初速（格/秒），按 1 − 0.7×dist/radius 衰减

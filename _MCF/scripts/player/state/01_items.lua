@@ -553,10 +553,21 @@ function __MCF_SCOPE.BonusStartItems(inv)  -- 条件开局包判定
     local out = __MCF_SCOPE.NormalizeItemList(list)
 -- 附魔拓展专属物品（铁砧 / 附魔台 / 书架）的方块本体由 _MCF_enchant 注册：
 -- 没装拓展就整条剔掉，否则开局发一个放不出来的空壳物品。
-    if type(MCFItems) == "table" and type(MCFItems.IsAvailable) == "function" then
-        for i = #out, 1, -1 do
-            if MCFItems.IsAvailable(out[i].item) ~= true then table.remove(out, i) end
+-- 带词条的护具同理：没有附魔台与附魔书，词条既补不回来也洗不掉。
+    local addonActive = true  -- 附魔拓展现时可用性（引擎答不上来按可用处理）
+    if type(MCFItems) == "table" and type(MCFItems.EnchantAddonActive) == "function" then
+        addonActive = MCFItems.EnchantAddonActive() == true
+    end
+    for i = #out, 1, -1 do
+        local spec = out[i]  -- 当前检查的开局条目
+        local drop = false  -- 这一条是否要剔除
+        if type(MCFItems) == "table" and type(MCFItems.IsAvailable) == "function"
+            and MCFItems.IsAvailable(spec.item) ~= true then
+            drop = true
+        elseif addonActive ~= true and spec.ench ~= nil then
+            drop = true
         end
+        if drop then table.remove(out, i) end
     end
     return out
 end

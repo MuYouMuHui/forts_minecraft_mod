@@ -441,6 +441,23 @@ function N.Install()
         if primary and primary ~= pid then return false end
         N.SharedCall(P.EnsureRemoteRecord, pid, tonumber(abs), tonumber(xs), tonumber(ys), tonumber(ts), sk)
         N.Refresh()
+-- 重进基线：本机 Lua 重载后，GiveSeq 从 0 开始，而其它端还保留旧序号。
+-- 本机人物第一次生成时广播一次清零，之后死亡复活不再触发。
+        if type(MCFPlayers) == "table" and MCFPlayers.GiveResetSent ~= true then
+            local localClient = 0
+            if type(GetLocalClientIndex) == "function" then
+                local okC, c = MCF_Invoke(GetLocalClientIndex)
+                if okC then localClient = math.floor(tonumber(c) or 0) end
+            end
+            if client == localClient then
+                MCFPlayers.GiveResetSent = true
+                if type(MCFPlayers.ResetGiveSeq) == "function" then
+-- 0 = 全清：重进后无论把箭/三叉戟交给哪个 pid，都从 seq=1 重新对齐，
+-- 不只清自己；否则交给队友时会被队友端的旧序号当成重复包。
+                    MCF_Invoke(MCFPlayers.ResetGiveSeq, 0, true)
+                end
+            end
+        end
         return oldSpawn(params)
     end
     local oldPose = MCF_PlayerPose  -- 原来的远端显示更新函数
@@ -481,7 +498,12 @@ function N.Install()
             rec.online = true
             rec.parked = false
             local nowFrame = tonumber(type(data) == "table" and data.mcfFrame or nil)  -- 共同物理帧
-            if nowFrame ~= nil then rec.updated = nowFrame end
+            if nowFrame ~= nil then
+                rec.updated = nowFrame
+                -- 记录"这一份坐标来自姿态包"：Save 看到它新鲜就不再写本机精确坐标，
+                -- 否则自己端每 10 帧会把量化坐标覆盖成精确值，怪物索敌在两端看到不同位置。
+                rec.poseFrame = nowFrame
+            end
         end
         return oldPose(params)
     end

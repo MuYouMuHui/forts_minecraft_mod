@@ -113,7 +113,21 @@ function __MCF_SCOPE.V.Attack(actor, frame, nowSec, forceSwing)
     local dmgPow = math.max(1, math.min(4, tonumber(s.chargeDamagePower) or 2))
     local scale = dmgMin + (1 - dmgMin) * (charge ^ dmgPow)
     local baseDamage = __MCF_SCOPE.V.HeldDamage(actor)
-    if baseDamage <= 0 then return false end  -- 配置把空手/工具伤害都关了：保持不能攻击
+-- 伤害 <= 0：这一刀连挥击都不会播（点了没反应）。只可能来自物品定义缺 damage
+-- 或配置把这件物品的伤害关掉，留一条限频日志，不要安静地什么都不做。
+    if baseDamage == nil or baseDamage <= 0 then
+        if __MCF_SCOPE.Local.zeroDmgFrame == nil
+            or frame - (tonumber(__MCF_SCOPE.Local.zeroDmgFrame) or -9999) >= 40 then
+            __MCF_SCOPE.Local.zeroDmgFrame = frame
+            local nm = ""
+            if type(MCFActors) == "table" and type(MCFActors.HeldItemName) == "function" then
+                local okN, got = MCF_Invoke(MCFActors.HeldItemName, actor)
+                if okN and type(got) == "string" then nm = got end
+            end
+            __MCF_SCOPE.SubLogFile("atk drop: baseDamage<=0 item=" .. tostring(nm))
+        end
+        return false
+    end
 -- 重锤重击（原版 1.21 口径）：空中且下落 ≥ 1.5 格时触发 —— 基础伤害 ×2，
 -- 超出 1.5 格的部分分档加成（前 3 格 +4/格，再 5 格 +2/格，之后 +1/格）；
 -- 命中成功后免本次摔落伤害（V.ResetFall，与珍珠传送同一机制）。
@@ -297,13 +311,88 @@ function __MCF_SCOPE.V.Attack(actor, frame, nowSec, forceSwing)
             end
         end
     end
+-- 动物：同一刀也砍得到。距离 / 身前 / 视线三条判定和打人完全一样，
+-- 鼠标离谁近就打谁；身前没人时也走这条路，所以打猎不需要另设按键。
+-- 严格一轮（维度 + 竖直 1.2 格）一个都没选中时，再放一轮宽松兜底
+-- （忽略维度、竖直 1.6 格、身前容差 0.35 格、距离 ×1.15）：单维度场景里
+-- 维度标记对不上也不会"看得见、砍不到"。
+    local bestMob, bestMobScore = nil, nil
+    local mobFound, mobBlocked, mobErr = 0, 0, nil
+    local mobLooseHit = false
+    if type(MCFMob) == "table" and type(MCFMob.HitCandidates) == "function" then
+        local function PickMobs(loose)
+            local okMob, mobList = MCF_Invoke(MCFMob.HitCandidates, ax, ay, reach, face, unit,
+                loose and { loose = true } or nil)
+            if not okMob then
+                if mobErr == nil then mobErr = tostring(mobList) end
+                return 0
+            end
+            if type(mobList) ~= "table" then return 0 end
+            local found = 0
+            for i = 1, #mobList do
+                local c = mobList[i]
+                found = found + 1
+                local blocked = nil
+                if MCFPlayers ~= nil and type(MCFPlayers.AttackBlocked) == "function" then
+                    blocked = MCFPlayers.AttackBlocked(ax, ay, c.x, c.y)
+                end
+                if blocked == nil then
+                    local score = c.dist
+                    if mx ~= nil and my ~= nil then
+                        local tx, ty = c.x - mx, c.y - my
+                        score = tx * tx + ty * ty
+                    end
+                    if bestMobScore == nil or score < bestMobScore then
+                        bestMob, bestMobScore = c, score
+                    end
+                else
+                    mobBlocked = mobBlocked + 1
+                end
+            end
+            return found
+        end
+        mobFound = PickMobs(false)
+        if bestMob == nil then
+            local looseFound = PickMobs(true)
+            mobLooseHit = (bestMob ~= nil and looseFound > 0)
+        end
+    end
+    if bestMob ~= nil and (best == nil or bestScore == nil or bestMobScore < bestScore) then
+        local mobKind = "light"
+        if isAxe or charge >= (tonumber(s.heavyChargeThreshold) or 0.90) then
+            mobKind = "heavy"
+        end
+        if crit then mobKind = "crit" end
+        local okHit = __MCF_SCOPE.V.HitMob(actor, bestMob, damage, frame, face, mobKind, maceSmash)
+        if okHit == true then
+            __MCF_SCOPE.SubLogFile(string.format("mob hit id=%s dmg=%d kind=%s loose=%s face=%d",
+                tostring(bestMob.id), math.floor(tonumber(damage) or 1), mobKind,
+                mobLooseHit and "y" or "n", face))
+        end
+        return okHit
+    end
     if best == nil then
         local by = ""
         if lastBlockedCol ~= nil then
             by = string.format(" by=%d:%d", lastBlockedCol, lastBlockedRow)
         end
-        __MCF_SCOPE.SubLogFile(string.format("atk miss list=%d cands=%d blocked=%d behind=%d reach=%.0f face=%d myTeam=%s%s",
-            #list, #cands, blockedCount, behindCount, reach, face, tostring(myTeam), by))
+        -- 动物侧计数：mobs = 严格一轮的候选数，mobBlocked = 被视线挡下的，
+        -- mobNear = 4 格内最近一只（id:距离:dy:维度/视图维度），
+        -- mobErr = 候选扫描报错文本。三样合起来能直接判断"没动物 / 有动物但被筛掉"。
+        local near = ""
+        if type(MCFMob) == "table" and type(MCFMob.NearInfo) == "function" then
+            local okN, info = MCF_Invoke(MCFMob.NearInfo, ax, ay, unit * 4)
+            if okN and type(info) == "table" then
+                near = string.format(" mobNear=%s:%.0f:%.0f:%s/%s", tostring(info.id),
+                    tonumber(info.dist) or 0, tonumber(info.dy) or 0,
+                    tostring(info.dim), tostring(info.viewDim))
+            end
+        end
+        local errText = (mobErr ~= nil) and (" mobErr=" .. tostring(mobErr)) or ""
+        __MCF_SCOPE.SubLogFile(string.format(
+            "atk miss list=%d cands=%d blocked=%d behind=%d reach=%.0f face=%d myTeam=%s mobs=%d mobBlocked=%d looseHit=%s%s%s%s",
+            #list, #cands, blockedCount, behindCount, reach, face, tostring(myTeam),
+            mobFound, mobBlocked, mobLooseHit and "y" or "n", near, errText, by))
         -- [Codex 2026-11-20] A missed attack keeps the swing animation but has no hit effect.
         return true
     end
@@ -542,6 +631,50 @@ function __MCF_SCOPE.V.Attack(actor, frame, nowSec, forceSwing)
     __MCF_SCOPE.V.lastAttackTarget = pid
     __MCF_SCOPE.V.lastAttackFrame = frame
     __MCF_SCOPE.V.lastAttackSweepCount = nil
+    return true
+end
+-- 打生物：扣血不走玩家那条 HurtLocal（生物没有 vitals 记录），
+-- 而是把 "<id>|伤害|击退方向" 丢进共同事件，各端读同一份 data 扣同一次血。
+-- 出刀端只负责广播 + 本地特效，不会重复结算。
+function __MCF_SCOPE.V.SendMobHit(id, damage, dir, frame)
+    if type(id) ~= "string" or id == "" then return false end
+    local dmg = math.floor(tonumber(damage) or 0)
+    if dmg <= 0 then return false end
+-- 结算主体统一在 MCFMob.RequestHit（近战 / 远程同一个出口），这里只做转发
+    if type(MCFMob) == "table" and type(MCFMob.RequestHit) == "function" then
+        local okReq, done = MCF_Invoke(MCFMob.RequestHit, id, dmg, dir)
+        return okReq and done == true
+    end
+    local d = (tonumber(dir) == -1) and -1 or 1
+    local payload = id .. "|" .. tostring(dmg) .. "|" .. tostring(d)
+    if type(Grid) == "table" and type(Grid.Api) == "table"
+        and type(Grid.Api.SendEventLater) == "function"
+        and type(MCF_Target) == "function" then
+        if Grid.Api.SendEventLater("MCF_MobHit", payload, MCF_Target("_mcf")) == true then
+            return true
+        end
+    end
+-- 事件层拿不到（极端情况）：本机直接结算，至少这一下打得到
+    if type(MCFMob) == "table" and type(MCFMob.ApplyHit) == "function" then
+        local ok, applied = MCF_Invoke(MCFMob.ApplyHit, id, dmg, d)
+        return ok and applied == true
+    end
+    return false
+end
+function __MCF_SCOPE.V.HitMob(actor, mob, damage, frame, face, kind, maceSmash)
+    if type(actor) ~= "table" or type(mob) ~= "table" then return false end
+    local dmg = math.floor(tonumber(damage) or 0)
+    if dmg < 1 then dmg = 1 end
+    local dir = (tonumber(face) == -1) and -1 or 1
+    __MCF_SCOPE.V.SendMobHit(mob.id, dmg, dir, frame)
+-- 重锤重击命中：免本次摔落伤害（与打人同一口径）
+    if maceSmash and type(__MCF_SCOPE.V.ResetFall) == "function" then
+        MCF_Invoke(__MCF_SCOPE.V.ResetFall)
+    end
+    if type(__MCF_SCOPE.V.PlayCombatFx) == "function" then
+        MCF_Invoke(__MCF_SCOPE.V.PlayCombatFx, actor, kind or "light", frame, mob)
+    end
+    __MCF_SCOPE.V.lastAttackTarget = mob.id
     return true
 end
 -- 命中目标辅助：存活 / 队伍 / 横扫随机

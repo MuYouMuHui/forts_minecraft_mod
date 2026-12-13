@@ -90,6 +90,19 @@ Grid.ExpConfig = {
         nether_quartz_ore = { 2, 5 },
         nether_gold_ore = { 0, 1 },
     },
+-- 击杀经验（用户需求）：打死生物 / 动物掉经验球，key 是实体 id（def.id），值是点数区间。
+-- 点数由 mobs.LootStep 用确定性哈希取（各端同一只掉同样的点），不写这项就不掉。
+    KillXP = {
+        monster_zombie = { 2, 4 },
+        monster_skeleton = { 2, 4 },
+        monster_creeper = { 2, 4 },
+        monster_spider = { 2, 4 },
+        monster_piglin = { 3, 6 },
+        animal_cow = { 1, 3 },
+        animal_pig = { 1, 3 },
+        animal_sheep = { 1, 3 },
+        animal_chicken = { 1, 2 },
+    },
 -- 生存 / 饥饿经验条开关：等级由《我的世界》公式从 data.mcfXP 推导（下方函数）。
 -- 床战局保持"等级直加 / 商店货币 mcfLevel"口径，两者互不影响。
     SurvivalBar = true,
