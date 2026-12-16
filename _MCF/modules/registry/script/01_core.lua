@@ -81,7 +81,21 @@ function R.Put(kind, spec, raw, source)
     record.source = source or (existing and existing.source) or "unknown"
     if existing ~= nil then
         record.seq = existing.seq
-        store.list[existing.index] = record
+-- 替换后新表也要带 index：否则第二次替换读不到位置，list 写入直接抛 nil 索引
+        local index = existing.index
+        if type(index) ~= "number" or store.list[index] == nil or store.list[index].id ~= id then
+            index = nil
+            local i
+            for i = 1, #store.list do
+                if store.list[i] == existing or store.list[i].id == id then
+                    index = i
+                    break
+                end
+            end
+        end
+        if index == nil then index = #store.list + 1 end
+        store.list[index] = record
+        record.index = index
         store.byId[id] = record
         R.Notify(kind, "replace", id, record)
         return record
