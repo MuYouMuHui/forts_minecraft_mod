@@ -1,7 +1,7 @@
--- 月亮圆缺特效（原版月相 7/7，基准尺寸）（由 gen_night_celestial.py 按 config/night.lua 烘焙）
-local FX_NAME = "mcf_night_moon_07"
+-- 月亮圆缺特效（原版月相 4/7，小档）（由 gen_night_celestial.py 按 config/night.lua 烘焙）
+local FX_NAME = "mcf_night_moon_04_s"
 local frames = {
-    { texture = path .. "/ui/moon_07.png" },
+    { texture = path .. "/ui/moon_04.png" },
 }
 frames.duration = 1
 frames.blendColour = false
@@ -30,7 +30,7 @@ Effects = {
         Additive = true,
         TimeToLive = 86400,
         Angle = 0,
-        InitialSize = 28.000000,
+        InitialSize = 14.000000,
         ExpansionRate = 0,
         AngularVelocity = 0,
         RandomAngularVelocityMagnitude = 0,

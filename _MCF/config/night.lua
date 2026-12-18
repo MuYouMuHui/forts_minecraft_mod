@@ -10,7 +10,7 @@ Grid.config.Night = {
     HourFrames = 300,         -- 1 小时时长（帧）：25 帧=1 秒=5 游戏分钟，300 帧=12 秒 / frames per hour
     StartHour = 8,           -- 锚点时刻显示的小时（0-23）：开局从 08:00 开始 / hour at anchor frame
     Alpha = 205,             -- 新月深夜黑幕透明度上限（0-255）/ max darkness alpha
-    LayerZ = -204,           -- 黑幕世界层深度：数值越大越靠前，盖在方块(-210)与密闭遮罩(-206)之上 / world layer z
+    LayerZ = -215,           -- 黑幕世界层深度：世界层控件 z 数值越小越靠前，需小于方块(-210)与密闭遮罩(-206) / world layer z
     Sprite = "MCF_GRID_TEX", -- 黑色图层用的纯白贴图（乘黑色 = 纯黑）/ white sprite for black rects
     LightRadiusCells = 2,    -- 调试光半径（格）：2 = 以玩家所在格为中心 5x5 格 / debug light radius in cells
     MaxLights = 8,           -- 同时参与镂空的最多调试光数量（性能上限）/ max lights rendered
@@ -43,8 +43,15 @@ Grid.config.Night = {
         LayerZ = -960,           -- 太阳特效 z：在星空(-950)前面、人物(-1000.x)后面 / sun effect z
         MoonLayerZ = -962,       -- 月亮特效 z / moon effect z
         GlowLayerZ = -912,       -- 晨昏霞光 z：在天空底色(-900)前、星星(-950)后 / glow effect z
-        SunSize = 384,           -- 太阳基础世界边长（固定烘焙，无运行时缩放接口）/ fixed sun world size
-        MoonSize = 336,          -- 月亮基础世界边长（固定烘焙）/ fixed moon world size
+        SunSize = 384,           -- 太阳中档世界边长（固定烘焙，无运行时缩放接口）/ medium sun world size
+        MoonSize = 336,          -- 月亮中档世界边长 / medium moon world size
+        SmallSunSize = 192,      -- 太阳小档世界边长 / small sun world size
+        SmallMoonSize = 168,     -- 月亮小档世界边长 / small moon world size
+        LargeSunSize = 576,      -- 太阳大档世界边长 / large sun world size
+        LargeMoonSize = 504,     -- 月亮大档世界边长 / large moon world size
+        SmallMaxSpan = 3000,     -- 相机视野宽度低于此值用小档 / small tier max view span
+        LargeMinSpan = 5500,     -- 相机视野宽度高于此值用大档 / large tier min view span
+        TierHysteresis = 0.10,   -- 档位切换滞回比例（防缩放边界抖动）/ tier switch hysteresis
         GlowWidth = 6144,        -- 霞光贴图世界宽度 / horizon glow world width
         ArcWidth = 0.72,         -- 弧线横向跨度占相机视野宽度比例 / arc width fraction of camera span
         ArcApex = 0.20,          -- 正午顶点距视野顶部比例 / arc apex fraction from view top

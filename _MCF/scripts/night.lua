@@ -29,7 +29,7 @@ local DEFAULTS = {
     HourFrames = 300,
     StartHour = 8,
     Alpha = 205,
-    LayerZ = -204,
+    LayerZ = -215,
     Sprite = "MCF_GRID_TEX",
     LightRadiusCells = 2,
     MaxLights = 8,
@@ -921,78 +921,7 @@ local function CollectLights(box)
     lastLightsNote = table.concat(notes, ";")
     return litCount > 0
 end
--- 收集当前视野里可见的人物 / 生物的世界矩形，交给 _MCF_world 在人物特效之上覆盖一层纯黑矩形遮罩。
--- 只做表现，不写共享 data。玩家 / 生物特效本身没有 SetEffectColour 接口，世界层控件永远画在特效上面，
--- 所以用纯白贴图 + SetControlColour 黑色半透明矩形整块糊在每个 actor 身上（与方块压暗同一套 alpha），
--- 调试光矩形内的 actor 由 _MCF_world 保持透明。
-local function AddActorBox(out, actor, cell, defaultUp)
-    if type(actor) ~= "table" then return end
-    local x, y = tonumber(actor.x), tonumber(actor.y)
-    if x == nil or y == nil or x ~= x or y ~= y then return end
-    local unit = tonumber(actor.unit) or cell
-    if unit <= 0 then unit = cell end
-    local up = tonumber(actor.upSign)
-    if up ~= 1 and up ~= -1 then up = defaultUp end
-    local w = unit * 0.95
-    local h = unit * 1.85
-    local topX = x - w * 0.5
-    local topY = y
-    if up < 0 then topY = y - h end
-    out[#out + 1] = { x = topX, y = topY, w = w, h = h }
-end
-local function CollectActors()
-    local out = {}
-    if type(data) ~= "table" then return out end
-    local GG = (type(Grid) == "table") and Grid.Grid or nil
-    local cell = (type(GG) == "table" and tonumber(GG.cellSize)) or 128
-    if cell <= 0 then cell = 128 end
-    local up = DefaultUpSign()
-    local viewDim = ViewDim()
-    local selfPid = SelfPid()
-    local controlled = nil
-    if type(MCFActors) == "table" then
-        if type(MCFActors.GetControlled) == "function" then
-            local ok, a = MCF_Invoke(MCFActors.GetControlled)
-            if ok and type(a) == "table" then controlled = a end
-        end
-        if controlled == nil and type(MCFActors.State) == "table" then controlled = MCFActors.State.controlled end
-    end
-    if type(controlled) == "table" then AddActorBox(out, controlled, cell, up) end
--- 远端玩家：只画当前本机表现层里存在的 ghost（已经被远端模块按视野 / 维度维护）
- local Remote = (type(MCFPlayers) == "table") and MCFPlayers.Remote or nil
-    if type(Remote) == "table" and type(Remote.ghosts) == "table" then
-        local pid, g
-        for pid, g in pairs(Remote.ghosts) do
-            if math.floor(tonumber(pid) or 0) ~= (selfPid or -1) and type(g) == "table" then
-                local gdim = tonumber(g.dim or (type(g.actor) == "table" and g.actor.worldIndex) or nil)
-                if gdim == nil or math.floor(gdim) == viewDim then
-                    local actor = g.actor
-                    if type(actor) ~= "table" then actor = { x = g.tx, y = g.ty, upSign = up } end
-                    AddActorBox(out, actor, cell, up)
-                end
-            end
-        end
-    end
--- 村民 / 怪物 / 动物：MCFMob.views 只包含本机该渲染的表现实例
-    if type(MCFMob) == "table" and type(MCFMob.views) == "table" then
-        local mobList = (type(data.mcfMobs) == "table") and data.mcfMobs.list or nil
-        local id, view
-        for id, view in pairs(MCFMob.views) do
-            local actor = (type(view) == "table") and (view.actor or view) or nil
-            local rec = (type(mobList) == "table") and mobList[id] or nil
-            local rdim = (type(rec) == "table") and tonumber(rec.worldIndex) or nil
-            if type(actor) == "table" and (rdim == nil or math.floor(rdim) == viewDim) then
-                AddActorBox(out, actor, cell, up)
-            end
-        end
-    end
-    table.sort(out, function(a, b)
-        if a.x ~= b.x then return a.x < b.x end
-        return a.y < b.y
-    end)
-    while #out > 64 do table.remove(out) end
-    return out
-end
+-- 人物 / 生物与方块同处世界层，由 _MCF_world 整块黑幕统一压暗（调试光镂空照常生效）
 -- 给 _MCF_world 方块模块每帧拉取的黑夜遮罩状态：
 -- alpha = 当前应显示的黑幕透明度（0 表示不用画）；lights = 需要镂空的世界矩形列表
 function N.MaskState()
@@ -1010,7 +939,6 @@ function N.MaskState()
         if not loading then alpha = N.AlphaFor(tonumber(data.mcfFrame)) end
     end
     local lights = {}
-    local actors = {}
     if alpha > 0 then
         local box = WorldBox()
         if box ~= nil and CollectLights(box) then
@@ -1022,7 +950,6 @@ function N.MaskState()
                 end
             end
         end
-        actors = CollectActors()
     end
     if N.lightScanDirty then
         N.lightScanDirty = false
@@ -1043,7 +970,6 @@ function N.MaskState()
         maxRects = maxRects,
         sprite = C.Sprite or DEFAULTS.Sprite,
         lights = lights,
-        actors = actors,
     }
 end
 -- 把"整个世界框 - 所有亮区"的补集拆成黑幕矩形（水平竖条 + 竖条内合并 y 区间）
@@ -1517,6 +1443,13 @@ local CEL_DEFAULTS = {
     GlowLayerZ = -912,
     SunSize = 384,
     MoonSize = 336,
+    SmallSunSize = 192,
+    SmallMoonSize = 168,
+    LargeSunSize = 576,
+    LargeMoonSize = 504,
+    SmallMaxSpan = 3000,
+    LargeMinSpan = 5500,
+    TierHysteresis = 0.10,
     GlowWidth = 6144,
     ArcWidth = 0.72,
     ArcApex = 0.20,
@@ -1525,11 +1458,13 @@ local CEL_DEFAULTS = {
     GlowLevels = 5,
 }
 local GLOW_FX_FMT = "effects/mcf_night_glow_%02d.lua"
--- 日/月每种贴图只烘焙 1 个特效文件（太阳 2 种配色 + 月亮 8 相 = 10 个文件），
--- 位置每帧用 SetEffectPosition 更新，不按缩放档或镜头位置复制特效。
+-- 日/月按小(s)/中(m)/大(l)三档预烘焙特效（太阳 2 种配色 + 月亮 8 相 = 10 种贴图 × 3 档 = 30 个文件），
+-- 同一档内位置由 SetEffectPosition 更新，只有缩放跨档才切文件。
 local sunFx = { id = nil, file = nil, x = nil, y = nil }
 local moonFx = { id = nil, file = nil, x = nil, y = nil }
 local glowFx = { id = nil, file = nil, x = nil, y = nil }
+-- 当前选中的日月大小档位（"s" / "m" / "l"），带滞回防抖
+local celSizeTier = nil
 -- 日月兜底亮区采样时的相机矩形
 local function CelCfg()
     if type(C.Celestial) == "table" then return C.Celestial end
@@ -1580,19 +1515,59 @@ function N.HideCelestials()
     CancelRec(sunFx)
     CancelRec(moonFx)
     CancelRec(glowFx)
+    celSizeTier = nil
 end
 -- 换局 / 定位：取消日月特效缓存
 function N.ResetCelestialLocal()
     N.HideCelestials()
 end
-local function CelSunFile(warm)
-    if warm then
-        return "effects/mcf_night_sun_warm.lua"
+-- 按相机视野宽度选日月大小档：视野小(拉近)用小档，视野大(拉远)用大档；跨边界留滞回
+local function CelTierForView(v)
+    local span = (type(v) == "table") and tonumber(v.spanX) or nil
+    if span == nil or span <= 0 then return celSizeTier or "m" end
+    local smallMax = tonumber(CelOpt("SmallMaxSpan")) or CEL_DEFAULTS.SmallMaxSpan
+    local largeMin = tonumber(CelOpt("LargeMinSpan")) or CEL_DEFAULTS.LargeMinSpan
+    local hyst = tonumber(CelOpt("TierHysteresis")) or CEL_DEFAULTS.TierHysteresis
+    if hyst < 0 then hyst = 0 elseif hyst > 0.5 then hyst = 0.5 end
+    if largeMin < smallMax then largeMin = smallMax end
+    local cur = celSizeTier
+    local pick = nil
+    if cur == "s" then
+        if span <= smallMax * (1 + hyst) then pick = "s" end
+    elseif cur == "l" then
+        if span >= largeMin * (1 - hyst) then pick = "l" end
+    elseif cur == "m" then
+        if span >= smallMax * (1 - hyst) and span <= largeMin * (1 + hyst) then pick = "m" end
     end
-    return "effects/mcf_night_sun_day.lua"
+    if pick == nil then
+        if span <= smallMax then pick = "s"
+        elseif span >= largeMin then pick = "l"
+        else pick = "m" end
+    end
+    celSizeTier = pick
+    return pick
 end
-local function CelMoonFile(phase)
-    return string.format("effects/mcf_night_moon_%02d.lua", phase)
+-- 某档位对应的太阳 / 月亮世界边长
+local function CelSizeForTier(tier)
+    if tier == "s" then
+        return tonumber(CelOpt("SmallSunSize")) or CEL_DEFAULTS.SmallSunSize,
+            tonumber(CelOpt("SmallMoonSize")) or CEL_DEFAULTS.SmallMoonSize
+    elseif tier == "l" then
+        return tonumber(CelOpt("LargeSunSize")) or CEL_DEFAULTS.LargeSunSize,
+            tonumber(CelOpt("LargeMoonSize")) or CEL_DEFAULTS.LargeMoonSize
+    end
+    return tonumber(CelOpt("SunSize")) or CEL_DEFAULTS.SunSize,
+        tonumber(CelOpt("MoonSize")) or CEL_DEFAULTS.MoonSize
+end
+local function CelSunFile(warm, tier)
+    local t = tier or "m"
+    if warm then
+        return "effects/mcf_night_sun_warm_" .. t .. ".lua"
+    end
+    return "effects/mcf_night_sun_day_" .. t .. ".lua"
+end
+local function CelMoonFile(phase, tier)
+    return string.format("effects/mcf_night_moon_%02d_%s.lua", phase, tier or "m")
 end
 -- 当前相机的天空矩形；读不到相机时退回网格范围
 local function CelestialView()
@@ -1650,10 +1625,9 @@ function N.UpdateCelestials(frame)
     if horizon < apex then horizon = apex end
     local horizonY = v.minY + v.spanY * horizon
     local apexY = v.minY + v.spanY * apex
--- 按当前镜头视野给日月贴图留边：弧线顶点不能顶出屏幕上沿、左右端点不能出屏幕左右沿，
--- 地平线也不能让日月下半截掉出屏幕下沿；尺寸为固定烘焙基准尺寸。
-    local sunSize = tonumber(CelOpt("SunSize")) or CEL_DEFAULTS.SunSize
-    local moonSize = tonumber(CelOpt("MoonSize")) or CEL_DEFAULTS.MoonSize
+-- 按当前镜头视野选小/中/大档：贴图世界尺寸随档位变化，弧线留边用当前档实际尺寸
+    local tier = CelTierForView(v)
+    local sunSize, moonSize = CelSizeForTier(tier)
     local half = math.max(sunSize, moonSize) * 0.5
     if half < 0 then half = 0 end
     local pad = math.min(v.spanX, v.spanY) * 0.015
@@ -1679,7 +1653,7 @@ function N.UpdateCelestials(frame)
     if h >= 6 and h <= 18 then
         local sx, sy = ArcPoint((h - 6) / 12)
         local warm = (h < 7.0) or (h > 17.0)
-        CelShow(sunFx, CelSunFile(warm), sx, sy)
+        CelShow(sunFx, CelSunFile(warm, tier), sx, sy)
     else
         CancelRec(sunFx)
     end
@@ -1688,7 +1662,7 @@ function N.UpdateCelestials(frame)
         local u = (h >= 18) and ((h - 18) / 12) or ((h + 6) / 12)
         local mx, my = ArcPoint(u)
         local phase = N.MoonPhaseFor(frame)
-        CelShow(moonFx, CelMoonFile(phase), mx, my)
+        CelShow(moonFx, CelMoonFile(phase, tier), mx, my)
     else
         CancelRec(moonFx)
     end

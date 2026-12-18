@@ -1,5 +1,5 @@
--- 月亮圆缺特效（原版月相 4/7，基准尺寸）（由 gen_night_celestial.py 按 config/night.lua 烘焙）
-local FX_NAME = "mcf_night_moon_04"
+-- 月亮圆缺特效（原版月相 4/7，中档）（由 gen_night_celestial.py 按 config/night.lua 烘焙）
+local FX_NAME = "mcf_night_moon_04_m"
 local frames = {
     { texture = path .. "/ui/moon_04.png" },
 }

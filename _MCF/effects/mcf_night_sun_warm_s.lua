@@ -1,7 +1,7 @@
--- 月亮圆缺特效（原版月相 6/7，基准尺寸）（由 gen_night_celestial.py 按 config/night.lua 烘焙）
-local FX_NAME = "mcf_night_moon_06"
+-- 晨昏暖橙太阳特效（原版 sun.png 叠加橙色，小档）（由 gen_night_celestial.py 按 config/night.lua 烘焙）
+local FX_NAME = "mcf_night_sun_warm_s"
 local frames = {
-    { texture = path .. "/ui/moon_06.png" },
+    { texture = path .. "/ui/sun_warm.png" },
 }
 frames.duration = 1
 frames.blendColour = false
@@ -22,7 +22,7 @@ Effects = {
     {
         Type = "sprite",
         TimeToTrigger = 0,
-        LocalPosition = { x = 0, y = 0, z = -962 },
+        LocalPosition = { x = 0, y = 0, z = -960 },
         LocalVelocity = { x = 0, y = 0, z = 0 },
         Acceleration = { x = 0, y = 0, z = 0 },
         Drag = 0,
@@ -30,12 +30,12 @@ Effects = {
         Additive = true,
         TimeToLive = 86400,
         Angle = 0,
-        InitialSize = 28.000000,
+        InitialSize = 16.000000,
         ExpansionRate = 0,
         AngularVelocity = 0,
         RandomAngularVelocityMagnitude = 0,
-        Colour1 = { 255, 255, 255, 255 },
-        Colour2 = { 255, 255, 255, 255 },
+        Colour1 = { 255, 178, 112, 255 },
+        Colour2 = { 255, 178, 112, 255 },
         KillParticleOnEffectCancel = true,
     },
 }
