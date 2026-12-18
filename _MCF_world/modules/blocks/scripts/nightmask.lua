@@ -1,10 +1,9 @@
--- modules/blocks/scripts/nightmask.lua —— 黑夜遮罩 + 方块光源（随方块渲染管线同帧绘制）
+-- modules/blocks/scripts/nightmask.lua —— 黑夜遮罩 + 方块光源（整合渲染：全视野大矩形 + 受光格精确镂空）
 -- 与方块控件同处 _MCF_world 的 Lua 状态、同一个 OnUpdate 显示帧：
---   · 按当前相机可见范围覆盖固定 12 格世界分块，镜头移动时只增删跨格的分块控件；
---   · 整块半透明黑幕盖在方块与人物/生物（引擎特效层）上方，透明度由主脚本推送；
---   · 方块光源（以光源格为圆心的圆形光照，亮度按欧氏直线距离乘 Falloff 衰减；实心方块挡光但自身可被照亮）：光照格从黑幕镂空，
---     方块本体由 Render 按光照等级着色实现明暗过渡；
---   · 透明度仅变化时调 SetControlColour，稳态零引擎调用。
+--   · 先按方块光照图逐格提取受光格矩形（每行连续亮格合并、相同宽度上下行纵向合并）+ 调试光矩形，再对视野框求补集并合并成跨格大矩形；
+--   · 无光照区域时整个视野框就是一个大矩形，按引擎单控件安全上限（TileCells，默认 12 格 = 1536 世界单位）均分成最少大块；
+--   · 受光格从黑幕精确镂空（圆形光斑只露出真正受光的格子，未受光格 / 天空 / 人物都在黑幕下），受光方块由 Render 逐格着色提亮；
+--   · 黑幕控件必须排在当前在屏方块之后，方块新建（Render.created 变化）或几何变化时整批重建；透明度仅变化时只刷颜色，稳态零调用。
 MCFBlocks = MCFBlocks or {}
 local R = MCFBlocks.Render
 local Grid = MCFBlocks.Grid
@@ -48,6 +47,7 @@ local BL = {
     dynamic = {},
     key = "",
     map = {},
+    holeRects = {},
     cols = 0,
     rows = 0,
     rev = nil,
@@ -287,7 +287,7 @@ function NM.HideAll()
         NM.lastCreated = nil
         NM.loggedKey = nil
     end
-    if ApplyTints ~= nil then ApplyTints(0) end
+    if ApplyTints ~= nil then ApplyTints(0, BL.holeRects) end
 end
 -- 建（或复用）第 i 个黑幕控件；必须在 WithFrame 内调用
 local function EnsureRect(i, x, y, w, h)
@@ -402,7 +402,6 @@ local function CameraRect()
     end
     return minX, maxX, minY, maxY
 end
--- 重算全图方块光照图：亮度源参考 MC 0-15，逐格衰减，实心方块挡光但自身赋值
 -- 路径中间格是否透光：空气（非隐藏）或透明方块可通过
 local function LightPassable(col, row, cols, rows, names, transparent, hidden)
     if col < 0 or row < 0 or col >= cols or row >= rows then return false end
@@ -467,6 +466,55 @@ local function StampCircularLight(map, c0, r0, level, cols, rows, names, transpa
         end
     end
 end
+-- 逐格精确提取受光格的黑幕镂空矩形：每行连续亮格合并成横向长条，上下行宽完全相同的长条再纵向合并
+local function BuildLightHoleRects(cols, rows)
+    local map = BL.map
+    local boxes = {} -- 受光格矩形（格坐标）
+    local active = {} -- 上一行仍可向下延展的横向长条
+    local row
+    for row = 0, rows - 1 do
+        local nextActive = {} -- 本行产生的横向长条
+        local col = 0
+        while col < cols do
+            if (map[col * rows + row] or 0) > 0 then
+                local c1 = col
+                col = col + 1
+                while col < cols and (map[col * rows + row] or 0) > 0 do col = col + 1 end
+                local c2 = col - 1
+                local key = tostring(c1) .. ":" .. tostring(c2)
+                local box = active[key]
+                if box ~= nil then
+                    box.r2 = row
+                else
+                    box = { c1 = c1, c2 = c2, r1 = row, r2 = row }
+                    boxes[#boxes + 1] = box
+                end
+                nextActive[key] = box
+            else
+                col = col + 1
+            end
+        end
+        active = nextActive
+    end
+    local out = {} -- 世界坐标受光格矩形
+    local ox = tonumber(Grid.originX) or 0 -- 网格原点 x
+    local oy = tonumber(Grid.originY) or 0 -- 网格原点 y
+    local cell = tonumber(Grid.cellSize) or 0 -- 格边长
+    if cell <= 0 then return out end
+    local i
+    for i = 1, #boxes do
+        local b = boxes[i]
+        if b ~= nil then
+            out[#out + 1] = {
+                x1 = ox + b.c1 * cell,
+                y1 = oy + b.r1 * cell,
+                x2 = ox + (b.c2 + 1) * cell,
+                y2 = oy + (b.r2 + 1) * cell,
+            }
+        end
+    end
+    return out
+end
 local function RefreshLightMap()
     local cols = tonumber(Grid.columns) or 0
     local rows = tonumber(Grid.rows) or 0
@@ -485,6 +533,7 @@ local function RefreshLightMap()
     BL.hiddenRev = hiddenRev
     local map = {}
     BL.map = map
+    BL.holeRects = {}
     if not BL.enabled or cols < 1 or rows < 1 then return end
     if type(Store) ~= "table" or type(Store.At) ~= "function" then return end
     local names = (type(nameRef) == "table") and nameRef or {}
@@ -550,6 +599,8 @@ local function RefreshLightMap()
             StampCircularLight(map, sc, sr, lv, cols, rows, names, transparent, hidden, maxL, falloff)
         end
     end
+-- 精确按受光格生成镂空矩形：只让 Level>0 的格子露出黑幕，未受光格 / 天空 / 人物都被黑幕压暗
+    BL.holeRects = BuildLightHoleRects(cols, rows)
 end
 -- 取某格方块光照等级（0 = 无光）
 local function LevelAt(col, row)
@@ -562,106 +613,149 @@ NM.LevelAt = LevelAt
 local function NightLightKey()
     return tostring(BL.rev) .. "|" .. tostring(BL.builtKey) .. "|" .. tostring(BL.enabled) .. "|" .. tostring(BL.maxLevel)
 end
-ApplyTints = function(alphaByte)
+ApplyTints = function(alphaByte, holes)
     if type(R) == "table" and type(R.UpdateNightTint) == "function" then
-        R.UpdateNightTint(alphaByte, NM.state.lights, LevelAt, BL.maxLevel, NightLightKey())
+        R.UpdateNightTint(alphaByte, NM.state.lights, holes or BL.holeRects or {}, LevelAt, BL.maxLevel, NightLightKey())
     end
 end
 -- 显示帧预处理：Render.Frame 新建方块前先更新光照图与方块着色状态
 function NM.Prepare()
     local S = NM.state
     RefreshLightMap()
-    ApplyTints(S.alpha)
+    ApplyTints(S.alpha, BL.holeRects)
 end
--- 该格是否还需要盖黑幕：有方块光照或调试光照的格子镂空（由方块着色/原始亮度表现）
-local function CellNeedsMask(col, row, ox, oy, cell, lights)
-    local x = ox + col * cell
-    local y = oy + row * cell
-    local x2, y2 = x + cell, y + cell
--- 调试光亮区优先（可延伸到网格外，与旧版矩形镂空一致）
-    local li
-    for li = 1, #lights do
-        local lt = lights[li]
-        if x < lt.x2 and x2 > lt.x1 and y < lt.y2 and y2 > lt.y1 then
-            return false
+-- 收集裁剪到视野框内的光照矩形（调试光 + 方块光照区域）
+local function CollectHoles(vx1, vy1, vx2, vy2)
+    local out = {} -- 裁剪后的光照矩形
+    local function add(lt)
+        local x1 = math.max(lt.x1, vx1)
+        local y1 = math.max(lt.y1, vy1)
+        local x2 = math.min(lt.x2, vx2)
+        local y2 = math.min(lt.y2, vy2)
+        if x2 - x1 > 0.5 and y2 - y1 > 0.5 then
+            out[#out + 1] = { x1 = x1, y1 = y1, x2 = x2, y2 = y2 }
         end
     end
-    if type(Grid.InRange) == "function" then
-        if not Grid.InRange(col, row) then return true end
-    elseif col < 0 or row < 0 or col >= Grid.columns or row >= Grid.rows then
-        return true
+    local i -- 矩形索引
+    local lights = NM.state.lights
+    for i = 1, #lights do add(lights[i]) end
+    if BL.enabled then
+        local br = BL.holeRects or {}
+        for i = 1, #br do add(br[i]) end
     end
-    if BL.enabled and LevelAt(col, row) > 0 then return false end
-    return true
+    return out
 end
--- 单块（12x12 格）内按行游程 + 纵向合并生成不重叠的黑幕矩形
-local function BuildTileRects(col0, row0, ox, oy, cell, cellCols, cellRows, lights, out, limit)
-    local active = {}
-    local j
-    for j = 0, cellRows - 1 do
-        local row = row0 + j
-        local runs = {}
-        local ci = 0
-        while ci < cellCols do
-            if CellNeedsMask(col0 + ci, row, ox, oy, cell, lights) then
-                local s = ci
-                ci = ci + 1
-                while ci < cellCols and CellNeedsMask(col0 + ci, row, ox, oy, cell, lights) do
-                    ci = ci + 1
+-- 全视野框减去光照矩形后的大矩形补集：x 边界切竖带，带内合并光照 y 区间；相邻竖带空隙相同则横向合并
+local function BuildComplement(vx1, vy1, vx2, vy2, holes, out)
+    local n = #holes
+    if n <= 0 then
+        out[#out + 1] = { x = vx1, y = vy1, w = vx2 - vx1, h = vy2 - vy1 }
+        return
+    end
+    local xs = { vx1, vx2 } -- x 切分边界
+    local i -- 光照矩形索引
+    for i = 1, n do
+        local h = holes[i]
+        xs[#xs + 1] = h.x1
+        xs[#xs + 1] = h.x2
+    end
+    local m = 0 -- 去重后的边界数
+    for i = 1, #xs do
+        local v = xs[i]
+        local dup = false -- 是否重复
+        local j = 1
+        while j <= m do
+            if xs[j] == v then dup = true; break end
+            j = j + 1
+        end
+        if not dup then m = m + 1; xs[m] = v end
+    end
+    for i = 2, m do
+        local v = xs[i]
+        local j = i - 1
+        while j >= 1 and xs[j] > v do
+            xs[j + 1] = xs[j]
+            j = j - 1
+        end
+        xs[j + 1] = v
+    end
+    local prevGaps = nil -- 上一竖带的空隙列表
+    local prevItems = nil -- 上一竖带在 out 里对应矩形索引
+    local s -- 竖带索引
+    for s = 1, m - 1 do
+        local xa, xb = xs[s], xs[s + 1]
+        local w = xb - xa
+        if w > 0.01 then
+            local ivs = {} -- 覆盖本竖带的光照 y 区间
+            for i = 1, n do
+                local h = holes[i]
+                if h.x1 < xb - 0.01 and h.x2 > xa + 0.01 then
+                    ivs[#ivs + 1] = { h.y1, h.y2 }
                 end
-                runs[#runs + 1] = s
-                runs[#runs + 1] = ci - 1
+            end
+            for i = 2, #ivs do
+                local cur = ivs[i]
+                local j = i - 1
+                while j >= 1 and ivs[j][1] > cur[1] do
+                    ivs[j + 1] = ivs[j]
+                    j = j - 1
+                end
+                ivs[j + 1] = cur
+            end
+            local gaps = {} -- 本竖带的黑幕空隙
+            local ycur = vy1
+            for i = 1, #ivs do
+                local iv = ivs[i]
+                local y1, y2 = iv[1], iv[2]
+                if y1 > ycur + 0.01 then
+                    gaps[#gaps + 1] = { ycur, math.min(y1, vy2) }
+                end
+                if y2 > ycur then ycur = y2 end
+            end
+            if ycur < vy2 - 0.01 then
+                gaps[#gaps + 1] = { ycur, vy2 }
+            end
+            local same = (prevGaps ~= nil and #gaps == #prevGaps)
+            if same then
+                for i = 1, #gaps do
+                    local a, b = gaps[i], prevGaps[i]
+                    if a[1] ~= b[1] or a[2] ~= b[2] then same = false; break end
+                end
+            end
+            if same then
+                for i = 1, #gaps do
+                    local q = prevItems[i]
+                    q.w = xb - q.x
+                end
             else
-                ci = ci + 1
-            end
-        end
-        local used = {}
-        local nextActive = {}
-        local ri
-        for ri = 1, #runs, 2 do
-            local s, e = runs[ri], runs[ri + 1]
-            local merged = false
-            local ai
-            for ai = 1, #active do
-                local a = active[ai]
-                if used[ai] ~= true and a.c1 == s and a.c2 == e then
-                    a.count = a.count + 1
-                    used[ai] = true
-                    nextActive[#nextActive + 1] = a
-                    merged = true
-                    break
+                prevItems = {}
+                for i = 1, #gaps do
+                    local g = gaps[i]
+                    out[#out + 1] = { x = xa, y = g[1], w = w, h = g[2] - g[1] }
+                    prevItems[i] = out[#out]
                 end
             end
-            if not merged then
-                nextActive[#nextActive + 1] = { c1 = s, c2 = e, r0 = row, count = 1 }
-            end
+            prevGaps = gaps
         end
-        local ai
-        for ai = 1, #active do
-            if used[ai] ~= true then
-                local a = active[ai]
-                out[#out + 1] = {
-                    x = ox + (col0 + a.c1) * cell,
-                    y = oy + a.r0 * cell,
-                    w = (a.c2 - a.c1 + 1) * cell,
-                    h = a.count * cell,
-                }
-            end
+    end
+end
+-- 把大矩形按安全上限均分：每块宽高都不超过 maxEdge；达到上限返回 true
+local function SplitBlock(q, maxEdge, out, limit)
+    local nx, ny = 1, 1
+    if maxEdge > 0 then
+        if q.w > maxEdge + 0.01 then nx = math.ceil(q.w / maxEdge) end
+        if q.h > maxEdge + 0.01 then ny = math.ceil(q.h / maxEdge) end
+    end
+    local tw, th = q.w / nx, q.h / ny
+    local iy
+    for iy = 0, ny - 1 do
+        local ix
+        for ix = 0, nx - 1 do
+            if #out >= limit then return true end
+            out[#out + 1] = { x = q.x + ix * tw, y = q.y + iy * th, w = tw, h = th }
         end
-        active = nextActive
-        if #out >= limit then return true end
     end
-    local ai
-    for ai = 1, #active do
-        local a = active[ai]
-        out[#out + 1] = {
-            x = ox + (col0 + a.c1) * cell,
-            y = oy + a.r0 * cell,
-            w = (a.c2 - a.c1 + 1) * cell,
-            h = a.count * cell,
-        }
-    end
-    return #out >= limit
+    return false
 end
 -- 显示帧：由 MCFBlocks.OnUpdate 在 Render.Frame 之后立刻调用
 function NM.Frame()
@@ -672,7 +766,7 @@ function NM.Frame()
     RefreshLightMap()
     if alpha <= 0 then
         NM.HideAll()
-        ApplyTints(0)
+        ApplyTints(0, BL.holeRects)
         return 0
     end
     if not Grid.IsReady() then
@@ -688,60 +782,55 @@ function NM.Frame()
         NM.HideAll()
         return 0
     end
-    local tileCells = math.floor(tonumber(S.tileCells) or 12)
-    if tileCells < 1 then tileCells = 1 end
-    local tileW = tileCells * cell
-    if tileW <= 0 then
+    local tileCells = Clamp(math.floor(tonumber(S.tileCells) or 12), 1, NM.HARD_MAX_TILE_CELLS)
+    local maxEdge = tileCells * cell
+    if maxEdge <= 0 then
         NM.HideAll()
         return 0
     end
     local minX, maxX, minY, maxY = CameraRect()
     local pad = cell * 2
     local ox, oy = Grid.originX, Grid.originY
-    local tx0 = math.floor((minX - pad - ox) / tileW)
-    local tx1 = math.floor((maxX + pad - ox) / tileW)
-    local ty0 = math.floor((minY - pad - oy) / tileW)
-    local ty1 = math.floor((maxY + pad - oy) / tileW)
-    if tx1 < tx0 or ty1 < ty0 then
+-- 视野框吸附到格边界：镜头在同一格内小幅平移不改几何签名
+    local vx1 = ox + math.floor((minX - pad - ox) / cell) * cell
+    local vx2 = ox + math.ceil((maxX + pad - ox) / cell) * cell
+    local vy1 = oy + math.floor((minY - pad - oy) / cell) * cell
+    local vy2 = oy + math.ceil((maxY + pad - oy) / cell) * cell
+    if vx2 <= vx1 or vy2 <= vy1 then
         NM.HideAll()
         return 0
     end
-    local maxRects = math.floor(tonumber(S.maxRects) or 192)
-    if maxRects < 1 then maxRects = 1 end
-    local rects = {}
-    local tiles = 0
-    local lights = S.lights
-    local limitReached = false
-    local tx
-    for tx = tx0, tx1 do
-        local col0 = tx * tileCells
-        local ty
-        for ty = ty0, ty1 do
-            tiles = tiles + 1
-            if not limitReached then
-                if BuildTileRects(col0, ty * tileCells, ox, oy, cell, tileCells, tileCells, lights, rects, maxRects) then
-                    limitReached = true
-                end
-            end
-        end
+    local holes = CollectHoles(vx1, vy1, vx2, vy2)
+    local raw = {} -- 补集大矩形
+    BuildComplement(vx1, vy1, vx2, vy2, holes, raw)
+    table.sort(raw, function(a, b)
+        local aa, bb = a.w * a.h, b.w * b.h
+        if aa ~= bb then return aa > bb end
+        if a.y ~= b.y then return a.y < b.y end
+        return a.x < b.x
+    end)
+    local maxRects = Clamp(math.floor(tonumber(S.maxRects) or 192), 1, NM.HARD_MAX_RECTS)
+    local rects = {} -- 按安全上限切块后的最终黑幕矩形
+    local i -- 大矩形索引
+    for i = 1, #raw do
+        if SplitBlock(raw[i], maxEdge, rects, maxRects) then break end
     end
     local used = #rects
-    if used > maxRects then used = maxRects end
     if used == 0 then
         NM.HideAll()
-        ApplyTints(alpha)
+        ApplyTints(alpha, BL.holeRects)
         return 0
     end
     local sigParts = {}
     local si
     for si = 1, used do
         local q = rects[si]
-        sigParts[si] = string.format("%.1f,%.1f,%.1f,%.1f", q.x, q.y, q.w, q.h)
+        sigParts[si] = string.format("%.3f,%.3f,%.3f,%.3f", q.x, q.y, q.w, q.h)
     end
     local rectSig = tostring(S.layerZ) .. "|" .. table.concat(sigParts, ";")
     local createdNow = tonumber(R.created) or 0
 -- 黑幕控件必须比当前在屏方块更新（后创建才压得住新方块）：
--- Render.Frame 每帧新建的方块 / 视口变化（缩放、平移）后整批重建黑幕控件；
+-- Render.Frame 每帧新建的方块 / 视口变化后整批重建黑幕控件；
 -- 同一显示帧内紧跟 Render.Frame 之后再创建，保证排在所有方块之上。
     local needRebuild = (NM.lastRectSig ~= rectSig) or (NM.lastCreated ~= createdNow) or (NM.lastAlpha == nil)
     if needRebuild then
@@ -754,10 +843,10 @@ function NM.Frame()
             end
             NM.pool = {}
             NM.gen = (NM.gen % 9000) + 1
-            local i
-            for i = 1, used do
-                local q = rects[i]
-                local r = EnsureRect(i, q.x, q.y, q.w, q.h)
+            local k -- 最终矩形索引
+            for k = 1, used do
+                local q = rects[k]
+                local r = EnsureRect(k, q.x, q.y, q.w, q.h)
                 if r ~= nil then
                     ApplyRect(r, q.x, q.y, q.w, q.h)
                 end
@@ -773,11 +862,11 @@ function NM.Frame()
             ApplyAlpha(alpha, used)
         end)
     end
-    ApplyTints(alpha)
-    local key = tostring(tiles) .. "|" .. tostring(used) .. "|" .. tostring(S.layerZ) .. "|" .. tostring(alpha) .. "|g" .. tostring(NM.gen)
+    ApplyTints(alpha, BL.holeRects)
+    local key = tostring(used) .. "|" .. tostring(#holes) .. "|" .. tostring(S.layerZ) .. "|" .. tostring(alpha) .. "|g" .. tostring(NM.gen)
     if key ~= NM.loggedKey and type(Util) == "table" and type(Util.Log) == "function" then
         NM.loggedKey = key
-        Util.Log(string.format("night mask tiles=%d rects=%d alpha=%d z=%.0f gen=%d", tiles, used, alpha, S.layerZ, NM.gen))
+        Util.Log(string.format("night mask blocks=%d holes=%d alpha=%d z=%.0f gen=%d", used, #holes, alpha, S.layerZ, NM.gen))
     end
     return used
 end

@@ -71,10 +71,12 @@ R.created = 0
 R.deleted = 0
 R.viewRect = { 0, 0, 0, 0 }
 -- 黑夜方块着色状态：alpha 来自 NightMask（0..255），k = 255 - alpha 为方块亮度系数（255 原色）
-R.night = R.night or { alpha = 0, k = 255, lights = {}, lightsKey = "", applied = {}, colours = {},
+R.night = R.night or { alpha = 0, k = 255, lights = {}, lightsKey = "", holes = {}, holesKey = "", applied = {}, colours = {},
     levelAt = nil, maxLevel = 15, sourceKey = "" }
 R.night.maxLevel = R.night.maxLevel or 15
 R.night.sourceKey = R.night.sourceKey or ""
+R.night.holes = R.night.holes or {}
+R.night.holesKey = R.night.holesKey or ""
 -- 黑夜人物 / 生物暗影控件状态（控件名 mcf_night_actor_N，不参与方块账本）
 R.actorNight = R.actorNight or { controls = {}, colours = {} }
 -- 地下遮罩：被岩石（石头/深板岩，含按岩层归类的矿与基岩）围住的封闭空腔
@@ -1027,42 +1029,52 @@ local function NightColourFor(k)
     cache[k] = col
     return col
 end
--- 这一格当前该用的方块着色亮度：调试光 / 方块光源格按亮度等级提亮；无光格由黑幕压暗，方块保持原色不双重压暗
---   方块光照等级 L（1..MaxLevel）：k = 255 - alpha * (1 - L / MaxLevel)，L=MaxLevel 时 255（原色）
+-- 这一格当前该用的方块着色亮度：未受光格（黑幕盖住）保持原色 255，不双重压暗；
+-- 受光格（已从黑幕精确镂空）按亮度等级提亮（k = 255 - alpha * (1 - L / MaxLevel)），调试光矩形内保持原色 255
 local function NightCellKeep(col, row)
     local n = R.night
     local k = n.k or 255
     if k >= 255 then return 255 end
+    local x, y = Grid.WorldCellCorner(col, row)
+    if x == nil or y == nil then return 255 end
+    local size = Grid.cellSize or 0
     local lights = n.lights
+    local i -- 调试光矩形索引
     if type(lights) == "table" and #lights > 0 then
-        local x, y = Grid.WorldCellCorner(col, row)
-        if x ~= nil and y ~= nil then
-            local size = Grid.cellSize or 0
-            local i
-            for i = 1, #lights do
-                local lt = lights[i]
-                if type(lt) == "table" and x < lt.x2 and x + size > lt.x1
-                    and y < lt.y2 and y + size > lt.y1 then
-                    return 255
-                end
+        for i = 1, #lights do
+            local lt = lights[i]
+            if type(lt) == "table" and x < lt.x2 and x + size > lt.x1
+                and y < lt.y2 and y + size > lt.y1 then
+                return 255
             end
         end
     end
-    local levelAt = n.levelAt
-    if type(levelAt) == "function" then
-        local lv = tonumber(levelAt(col, row)) or 0
-        if lv > 0 then
-            local maxL = tonumber(n.maxLevel) or 15
-            if maxL < 1 then maxL = 15 end
-            if lv >= maxL then return 255 end
-            local a = tonumber(n.alpha) or 0
-            local v = 255 - a * (1 - lv / maxL)
-            if v < 0 then v = 0 elseif v > 255 then v = 255 end
-            return math.floor(v + 0.5)
+    local inHole = false -- 本格是否位于黑幕镂空的光照矩形内
+    local holes = n.holes
+    if type(holes) == "table" and #holes > 0 then
+        for i = 1, #holes do
+            local hr = holes[i]
+            if type(hr) == "table" and x < hr.x2 and x + size > hr.x1
+                and y < hr.y2 and y + size > hr.y1 then
+                inHole = true
+                break
+            end
         end
     end
--- 无方块光照格：黑幕会盖住它，这里保持原色 255（不叠加色调）
-    return 255
+    local lv = 0 -- 方块光照等级
+    local levelAt = n.levelAt
+    if type(levelAt) == "function" then
+        lv = tonumber(levelAt(col, row)) or 0
+    end
+    if not inHole and lv <= 0 then return 255 end
+    local maxL = tonumber(n.maxLevel) or 15
+    if maxL < 1 then maxL = 15 end
+    if lv < 0 then lv = 0 elseif lv > maxL then lv = maxL end
+    if lv >= maxL then return 255 end
+    local a = tonumber(n.alpha) or 0
+    local v = 255 - a * (1 - lv / maxL)
+    if v < 0 then v = 0 elseif v > 255 then v = 255 end
+    return math.floor(v + 0.5)
 end
 -- 给一个方块 / 地下遮罩控件套夜间色；insideFrame = true 表示调用方已经在 WithControlFrame 内
 local function ApplyNightColour(name, insideFrame)
@@ -1107,13 +1119,15 @@ function R.ResetNightTint()
     n.k = 255
     n.lights = {}
     n.lightsKey = ""
+    n.holes = {}
+    n.holesKey = ""
     n.applied = {}
     n.levelAt = nil
     n.maxLevel = 15
     n.sourceKey = ""
 end
--- NightMask 在每帧 Render.Frame 前调用：alpha / 调试光区 / 方块光照图变化时只刷新需要变化的在屏方块控件
-function R.UpdateNightTint(alpha, lights, levelAt, maxLevel, sourceKey)
+-- NightMask 在每帧 Render.Frame 前调用：alpha / 调试光区 / 光照镂空矩形 / 方块光照图变化时只刷新需要变化的在屏方块控件
+function R.UpdateNightTint(alpha, lights, holes, levelAt, maxLevel, sourceKey)
     local n = R.night
     local a = tonumber(alpha) or 0
     if a < 0 then a = 0 elseif a > 255 then a = 255 end
@@ -1121,15 +1135,19 @@ function R.UpdateNightTint(alpha, lights, levelAt, maxLevel, sourceKey)
     local k = 255 - a
     local list = (type(lights) == "table") and lights or {}
     local lk = NightLightsKey(list)
+    local holeList = (type(holes) == "table") and holes or {}
+    local hk = NightLightsKey(holeList)
     local ml = tonumber(maxLevel) or 15
     if ml < 1 then ml = 15 end
     local fn = (type(levelAt) == "function") and levelAt or nil
     local sk = tostring(sourceKey or "")
-    if n.k == k and n.lightsKey == lk and n.levelAt == fn and n.maxLevel == ml and n.sourceKey == sk then return 0 end
+    if n.k == k and n.lightsKey == lk and n.holesKey == hk and n.levelAt == fn and n.maxLevel == ml and n.sourceKey == sk then return 0 end
     n.alpha = a
     n.k = k
     n.lights = list
     n.lightsKey = lk
+    n.holes = holeList
+    n.holesKey = hk
     n.levelAt = fn
     n.maxLevel = ml
     n.sourceKey = sk
