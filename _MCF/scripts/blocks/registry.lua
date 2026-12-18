@@ -809,6 +809,21 @@ Blocks.Register({
     tool = "pickaxe", tier = 99, solid = false, liquid = "lava",
     drop = false,
 })
+-- 火把：非实心照明方块，空手可挖并掉落自身
+if Blocks.byName["torch"] == nil then
+    Blocks.AutoRegister({
+        name = "torch",
+        sprite = "MCF_BLOCK_TORCH",
+        hardness = 0.05,
+        resistance = 0.0,
+        material = "wood",
+        category = "block",
+        tool = nil,
+        tier = 0,
+        solid = false,
+        drop = "torch",
+    })
+end
 -- 接线到统一注册器 ----------------------------------------------------------
 -- 外部模组写 mcf_register_block{ id="mymod:marble", hardness=2.5 } 之后，
 -- 内容落到这里，变成一个真正的方块类型（自动分配数字 id，同名幂等）。

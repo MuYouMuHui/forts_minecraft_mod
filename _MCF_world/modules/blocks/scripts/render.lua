@@ -71,7 +71,10 @@ R.created = 0
 R.deleted = 0
 R.viewRect = { 0, 0, 0, 0 }
 -- 黑夜方块着色状态：alpha 来自 NightMask（0..255），k = 255 - alpha 为方块亮度系数（255 原色）
-R.night = R.night or { alpha = 0, k = 255, lights = {}, lightsKey = "", applied = {}, colours = {} }
+R.night = R.night or { alpha = 0, k = 255, lights = {}, lightsKey = "", applied = {}, colours = {},
+    levelAt = nil, maxLevel = 15, sourceKey = "" }
+R.night.maxLevel = R.night.maxLevel or 15
+R.night.sourceKey = R.night.sourceKey or ""
 -- 黑夜人物 / 生物暗影控件状态（控件名 mcf_night_actor_N，不参与方块账本）
 R.actorNight = R.actorNight or { controls = {}, colours = {} }
 -- 地下遮罩：被岩石（石头/深板岩，含按岩层归类的矿与基岩）围住的封闭空腔
@@ -1024,11 +1027,13 @@ local function NightColourFor(k)
     cache[k] = col
     return col
 end
--- 这一格当前该用的亮度系数：调试光世界矩形内保持原色 255，其余用全局 k = 255 - alpha
+-- 这一格当前该用的方块着色亮度：调试光 / 方块光源格按亮度等级提亮；无光格由黑幕压暗，方块保持原色不双重压暗
+--   方块光照等级 L（1..MaxLevel）：k = 255 - alpha * (1 - L / MaxLevel)，L=MaxLevel 时 255（原色）
 local function NightCellKeep(col, row)
-    local k = R.night.k or 255
+    local n = R.night
+    local k = n.k or 255
     if k >= 255 then return 255 end
-    local lights = R.night.lights
+    local lights = n.lights
     if type(lights) == "table" and #lights > 0 then
         local x, y = Grid.WorldCellCorner(col, row)
         if x ~= nil and y ~= nil then
@@ -1043,7 +1048,21 @@ local function NightCellKeep(col, row)
             end
         end
     end
-    return k
+    local levelAt = n.levelAt
+    if type(levelAt) == "function" then
+        local lv = tonumber(levelAt(col, row)) or 0
+        if lv > 0 then
+            local maxL = tonumber(n.maxLevel) or 15
+            if maxL < 1 then maxL = 15 end
+            if lv >= maxL then return 255 end
+            local a = tonumber(n.alpha) or 0
+            local v = 255 - a * (1 - lv / maxL)
+            if v < 0 then v = 0 elseif v > 255 then v = 255 end
+            return math.floor(v + 0.5)
+        end
+    end
+-- 无方块光照格：黑幕会盖住它，这里保持原色 255（不叠加色调）
+    return 255
 end
 -- 给一个方块 / 地下遮罩控件套夜间色；insideFrame = true 表示调用方已经在 WithControlFrame 内
 local function ApplyNightColour(name, insideFrame)
@@ -1089,9 +1108,12 @@ function R.ResetNightTint()
     n.lights = {}
     n.lightsKey = ""
     n.applied = {}
+    n.levelAt = nil
+    n.maxLevel = 15
+    n.sourceKey = ""
 end
--- NightMask 在每帧 Render.Frame 之后调用：alpha / 调试光区变化时只刷新需要变化的在屏方块控件
-function R.UpdateNightTint(alpha, lights)
+-- NightMask 在每帧 Render.Frame 前调用：alpha / 调试光区 / 方块光照图变化时只刷新需要变化的在屏方块控件
+function R.UpdateNightTint(alpha, lights, levelAt, maxLevel, sourceKey)
     local n = R.night
     local a = tonumber(alpha) or 0
     if a < 0 then a = 0 elseif a > 255 then a = 255 end
@@ -1099,11 +1121,18 @@ function R.UpdateNightTint(alpha, lights)
     local k = 255 - a
     local list = (type(lights) == "table") and lights or {}
     local lk = NightLightsKey(list)
-    if n.k == k and n.lightsKey == lk then return 0 end
+    local ml = tonumber(maxLevel) or 15
+    if ml < 1 then ml = 15 end
+    local fn = (type(levelAt) == "function") and levelAt or nil
+    local sk = tostring(sourceKey or "")
+    if n.k == k and n.lightsKey == lk and n.levelAt == fn and n.maxLevel == ml and n.sourceKey == sk then return 0 end
     n.alpha = a
     n.k = k
     n.lights = list
     n.lightsKey = lk
+    n.levelAt = fn
+    n.maxLevel = ml
+    n.sourceKey = sk
     if type(SetControlColour) ~= "function" then return 0 end
     local changed = 0
     Util.WithControlFrame(R.controlFrame, function()

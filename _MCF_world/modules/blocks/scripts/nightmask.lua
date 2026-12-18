@@ -1,13 +1,15 @@
--- modules/blocks/scripts/nightmask.lua —— 黑夜遮罩随方块渲染管线同帧绘制
+-- modules/blocks/scripts/nightmask.lua —— 黑夜遮罩 + 方块光源（随方块渲染管线同帧绘制）
 -- 与方块控件同处 _MCF_world 的 Lua 状态、同一个 OnUpdate 显示帧：
 --   · 按当前相机可见范围覆盖固定 12 格世界分块，镜头移动时只增删跨格的分块控件；
 --   · 整块半透明黑幕盖在方块与人物/生物（引擎特效层）上方，透明度由主脚本推送；
---   · 每块内按调试光亮区做矩形镂空，矩形池按需复用；
+--   · 方块光源（MC 亮度 0-15，逐格 -1，实心方块挡光但自身可被照亮）：光照格从黑幕镂空，
+--     方块本体由 Render 按光照等级着色实现明暗过渡；
 --   · 透明度仅变化时调 SetControlColour，稳态零引擎调用。
 MCFBlocks = MCFBlocks or {}
 local R = MCFBlocks.Render
 local Grid = MCFBlocks.Grid
 local Util = MCFBlocks.Util
+local Store = MCFBlocks.Store
 local NM = {}
 MCFBlocks.NightMask = NM
 NM.PREFIX = "mcfb_night_"
@@ -32,7 +34,32 @@ NM.state = {
     maxRects = 192,
     sprite = "MCF_GRID_TEX",
     lights = {},
+    blockLight = nil,
 }
+-- 方块光源配置与全图光照图（col * rows + row 索引，值 0..MaxLevel）
+local BL = {
+    enabled = false,
+    maxLevel = 15,
+    falloff = 1,
+    maxSources = 512,
+    sources = {},
+    transparent = {},
+    dynamic = {},
+    key = "",
+    map = {},
+    cols = 0,
+    rows = 0,
+    rev = nil,
+    builtKey = nil,
+    nameRef = nil,
+    hiddenRev = nil,
+}
+NM.BlockLight = BL
+-- 四邻方向（BFS 传播用）
+local lightDirsCol = { 1, -1, 0, 0 }
+local lightDirsRow = { 0, 0, 1, -1 }
+-- 前向声明：色调节流在 HideAll 里也会调用
+local ApplyTints = nil
 local function Clamp(v, lo, hi)
     if v < lo then return lo end
     if v > hi then return hi end
@@ -88,8 +115,50 @@ function NM.SetState(st)
             end
         end
         S.lights = lights
+-- 方块光源配置：由 _MCF 的 config/night.lua 经 MaskState 下发
+        local srcBL = st.blockLight
+        S.blockLight = srcBL
+        if type(srcBL) == "table" then
+            BL.enabled = (srcBL.enabled ~= false)
+            local ml = math.floor(tonumber(srcBL.maxLevel) or 15)
+            if ml < 1 then ml = 1 elseif ml > 15 then ml = 15 end
+            BL.maxLevel = ml
+            local fo = math.floor(tonumber(srcBL.falloff) or 1)
+            if fo < 1 then fo = 1 end
+            BL.falloff = fo
+            local ms = math.floor(tonumber(srcBL.maxSources) or 512)
+            if ms < 1 then ms = 1 end
+            BL.maxSources = ms
+            BL.sources = (type(srcBL.sources) == "table") and srcBL.sources or {}
+            BL.transparent = (type(srcBL.transparent) == "table") and srcBL.transparent or {}
+            local dyn = {} -- 动态光源列表
+            if type(srcBL.dynamic) == "table" then
+                local di -- 动态光源索引
+                for di = 1, #srcBL.dynamic do
+                    local e = srcBL.dynamic[di] -- 当前动态光源项
+                    if type(e) == "table" then
+                        local dc, dr, dl = tonumber(e.col), tonumber(e.row), tonumber(e.level)
+                        if dc ~= nil and dr ~= nil and dl ~= nil and dl > 0 then
+                            dyn[#dyn + 1] = { col = math.floor(dc), row = math.floor(dr), level = math.floor(dl) }
+                        end
+                    end
+                end
+            end
+            BL.dynamic = dyn
+            BL.key = tostring(srcBL.key or "")
+        else
+            BL.enabled = false
+            BL.dynamic = {}
+            BL.key = ""
+            BL.builtKey = nil
+        end
     else
         S.lights = {}
+        S.blockLight = nil
+        BL.enabled = false
+        BL.dynamic = {}
+        BL.key = ""
+        BL.builtKey = nil
     end
     return alpha
 end
@@ -149,25 +218,27 @@ function NM.Clear()
 end
 -- 隐藏当前池内所有黑幕（alpha=0 时只上一遍 0 透明度，不删控件）
 function NM.HideAll()
-    if NM.lastAlpha == 0 then return end
-    if #NM.pool > 0 and type(SetControlColour) == "function" then
-        local colour = MakeBlack(0)
-        WithFrame(function()
-            local i
-            for i = 1, #NM.pool do
-                local r = NM.pool[i]
-                if r ~= nil and r.exists == true and r.shown == true and r.alpha ~= 0 then
-                    MCF_Invoke(SetControlColour, "", r.name, colour)
-                    r.alpha = 0
+    if NM.lastAlpha ~= 0 then
+        if #NM.pool > 0 and type(SetControlColour) == "function" then
+            local colour = MakeBlack(0)
+            WithFrame(function()
+                local i
+                for i = 1, #NM.pool do
+                    local r = NM.pool[i]
+                    if r ~= nil and r.exists == true and r.shown == true and r.alpha ~= 0 then
+                        MCF_Invoke(SetControlColour, "", r.name, colour)
+                        r.alpha = 0
+                    end
                 end
-            end
-        end)
+            end)
+        end
+        NM.activeCount = 0
+        NM.lastAlpha = 0
+        NM.lastRectSig = nil
+        NM.lastCreated = nil
+        NM.loggedKey = nil
     end
-    NM.activeCount = 0
-    NM.lastAlpha = 0
-    NM.lastRectSig = nil
-    NM.lastCreated = nil
-    NM.loggedKey = nil
+    if ApplyTints ~= nil then ApplyTints(0) end
 end
 -- 建（或复用）第 i 个黑幕控件；必须在 WithFrame 内调用
 local function EnsureRect(i, x, y, w, h)
@@ -282,41 +353,252 @@ local function CameraRect()
     end
     return minX, maxX, minY, maxY
 end
-local function SubtractLight(pieces, lt)
-    local out = {}
+-- 重算全图方块光照图：亮度源参考 MC 0-15，逐格衰减，实心方块挡光但自身赋值
+local function RefreshLightMap()
+    local cols = tonumber(Grid.columns) or 0
+    local rows = tonumber(Grid.rows) or 0
+    local rev = (type(Store) == "table" and tonumber(Store.rev)) or 0
+    local nameRef = (type(R) == "table") and R.name or nil
+    local hiddenRev = (type(R) == "table") and R.hiddenRev or nil
+    if BL.rev == rev and BL.cols == cols and BL.rows == rows
+        and BL.builtKey == BL.key and BL.nameRef == nameRef and BL.hiddenRev == hiddenRev then
+        return
+    end
+    BL.rev = rev
+    BL.cols = cols
+    BL.rows = rows
+    BL.builtKey = BL.key
+    BL.nameRef = nameRef
+    BL.hiddenRev = hiddenRev
+    local map = {}
+    BL.map = map
+    if not BL.enabled or cols < 1 or rows < 1 then return end
+    if type(Store) ~= "table" or type(Store.At) ~= "function" then return end
+    local names = (type(nameRef) == "table") and nameRef or {}
+    local sources = BL.sources
+    if type(sources) ~= "table" then return end
+    local maxL = BL.maxLevel
+    local falloff = BL.falloff
+    local buckets = {}
     local i
-    for i = 1, #pieces do
-        local p = pieces[i]
-        local ix1 = p.x1 > lt.x1 and p.x1 or lt.x1
-        local iy1 = p.y1 > lt.y1 and p.y1 or lt.y1
-        local ix2 = p.x2 < lt.x2 and p.x2 or lt.x2
-        local iy2 = p.y2 < lt.y2 and p.y2 or lt.y2
-        if ix1 < ix2 and iy1 < iy2 then
-            if p.y1 < iy1 then
-                out[#out + 1] = { x1 = p.x1, y1 = p.y1, x2 = p.x2, y2 = iy1 }
+    for i = 0, maxL do buckets[i] = {} end
+    local count = 0
+    local col
+    for col = 0, cols - 1 do
+        local base = col * rows
+        local row
+        for row = 0, rows - 1 do
+            local bt = Store.At(col, row)
+            if bt ~= 0 then
+                local nm = names[bt]
+                local lvl = nil
+                if nm ~= nil then lvl = tonumber(sources[nm]) end
+                if lvl ~= nil and lvl > 0 then
+                    if count < BL.maxSources then
+                        lvl = math.floor(lvl)
+                        if lvl > maxL then lvl = maxL end
+                        if lvl < 1 then lvl = 1 end
+                        local idx = base + row
+                        if (map[idx] or 0) < lvl then map[idx] = lvl end
+                        local b = buckets[lvl]
+                        b[#b + 1] = col
+                        b[#b + 1] = row
+                        count = count + 1
+                    end
+                end
             end
-            if iy2 < p.y2 then
-                out[#out + 1] = { x1 = p.x1, y1 = iy2, x2 = p.x2, y2 = p.y2 }
-            end
-            if p.x1 < ix1 then
-                out[#out + 1] = { x1 = p.x1, y1 = iy1, x2 = ix1, y2 = iy2 }
-            end
-            if ix2 < p.x2 then
-                out[#out + 1] = { x1 = ix2, y1 = iy1, x2 = p.x2, y2 = iy2 }
-            end
-        else
-            out[#out + 1] = p
         end
     end
-    return out
+    local dyn = BL.dynamic -- 手持火把等动态光源
+    if type(dyn) == "table" then
+        local di -- 动态光源索引
+        for di = 1, #dyn do
+            if count >= BL.maxSources then break end
+            local e = dyn[di] -- 当前动态光源项
+            local dc = math.floor(tonumber(e.col) or -1)
+            local dr = math.floor(tonumber(e.row) or -1)
+            if dc >= 0 and dr >= 0 and dc < cols and dr < rows then
+                local dl = tonumber(e.level) or 0
+                if dl > maxL then dl = maxL elseif dl < 1 then dl = 1 end
+                dl = math.floor(dl)
+                local idx = dc * rows + dr
+                if (map[idx] or 0) < dl then
+                    map[idx] = dl
+                    local b = buckets[dl]
+                    b[#b + 1] = dc
+                    b[#b + 1] = dr
+                    count = count + 1
+                end
+            end
+        end
+    end
+    local hidden = (type(R) == "table" and type(R.hidden) == "table") and R.hidden or nil
+    local transparent = BL.transparent
+    local lv = maxL
+    while lv > 0 do
+        local nl = lv - falloff
+        if nl > 0 then
+            local b = buckets[lv]
+            local head = 1
+            local n = #b
+            while head <= n do
+                local c = b[head]
+                local rr = b[head + 1]
+                head = head + 2
+                if (map[c * rows + rr] or 0) == lv then
+                    local k
+                    for k = 1, 4 do
+                        local nc = c + lightDirsCol[k]
+                        local nr = rr + lightDirsRow[k]
+                        if nc >= 0 and nc < cols and nr >= 0 and nr < rows then
+                            local nidx = nc * rows + nr
+                            if (map[nidx] or 0) < nl then
+                                map[nidx] = nl
+                                local nbt = Store.At(nc, nr)
+                                local pass = false
+                                if nbt == 0 then
+-- 被地下遮罩盖住的空气格按实心处理：光照不往未探索洞穴里漏
+                                    local hc = hidden ~= nil and hidden[nc] or nil
+                                    pass = not (type(hc) == "table" and hc[nr] == true)
+                                else
+                                    local nname = names[nbt]
+                                    pass = (nname ~= nil and transparent[nname] == true)
+                                end
+                                if pass then
+                                    local nb = buckets[nl]
+                                    nb[#nb + 1] = nc
+                                    nb[#nb + 1] = nr
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        lv = lv - 1
+    end
+end
+-- 取某格方块光照等级（0 = 无光）
+local function LevelAt(col, row)
+    if not BL.enabled then return 0 end
+    if col < 0 or row < 0 or col >= BL.cols or row >= BL.rows then return 0 end
+    return BL.map[col * BL.rows + row] or 0
+end
+NM.LevelAt = LevelAt
+-- 光照状态键：光照图重算 / 配置变化时让 Render 刷新方块着色
+local function NightLightKey()
+    return tostring(BL.rev) .. "|" .. tostring(BL.builtKey) .. "|" .. tostring(BL.enabled) .. "|" .. tostring(BL.maxLevel)
+end
+ApplyTints = function(alphaByte)
+    if type(R) == "table" and type(R.UpdateNightTint) == "function" then
+        R.UpdateNightTint(alphaByte, NM.state.lights, LevelAt, BL.maxLevel, NightLightKey())
+    end
+end
+-- 显示帧预处理：Render.Frame 新建方块前先更新光照图与方块着色状态
+function NM.Prepare()
+    local S = NM.state
+    RefreshLightMap()
+    ApplyTints(S.alpha)
+end
+-- 该格是否还需要盖黑幕：有方块光照或调试光照的格子镂空（由方块着色/原始亮度表现）
+local function CellNeedsMask(col, row, ox, oy, cell, lights)
+    local x = ox + col * cell
+    local y = oy + row * cell
+    local x2, y2 = x + cell, y + cell
+-- 调试光亮区优先（可延伸到网格外，与旧版矩形镂空一致）
+    local li
+    for li = 1, #lights do
+        local lt = lights[li]
+        if x < lt.x2 and x2 > lt.x1 and y < lt.y2 and y2 > lt.y1 then
+            return false
+        end
+    end
+    if type(Grid.InRange) == "function" then
+        if not Grid.InRange(col, row) then return true end
+    elseif col < 0 or row < 0 or col >= Grid.columns or row >= Grid.rows then
+        return true
+    end
+    if BL.enabled and LevelAt(col, row) > 0 then return false end
+    return true
+end
+-- 单块（12x12 格）内按行游程 + 纵向合并生成不重叠的黑幕矩形
+local function BuildTileRects(col0, row0, ox, oy, cell, cellCols, cellRows, lights, out, limit)
+    local active = {}
+    local j
+    for j = 0, cellRows - 1 do
+        local row = row0 + j
+        local runs = {}
+        local ci = 0
+        while ci < cellCols do
+            if CellNeedsMask(col0 + ci, row, ox, oy, cell, lights) then
+                local s = ci
+                ci = ci + 1
+                while ci < cellCols and CellNeedsMask(col0 + ci, row, ox, oy, cell, lights) do
+                    ci = ci + 1
+                end
+                runs[#runs + 1] = s
+                runs[#runs + 1] = ci - 1
+            else
+                ci = ci + 1
+            end
+        end
+        local used = {}
+        local nextActive = {}
+        local ri
+        for ri = 1, #runs, 2 do
+            local s, e = runs[ri], runs[ri + 1]
+            local merged = false
+            local ai
+            for ai = 1, #active do
+                local a = active[ai]
+                if used[ai] ~= true and a.c1 == s and a.c2 == e then
+                    a.count = a.count + 1
+                    used[ai] = true
+                    nextActive[#nextActive + 1] = a
+                    merged = true
+                    break
+                end
+            end
+            if not merged then
+                nextActive[#nextActive + 1] = { c1 = s, c2 = e, r0 = row, count = 1 }
+            end
+        end
+        local ai
+        for ai = 1, #active do
+            if used[ai] ~= true then
+                local a = active[ai]
+                out[#out + 1] = {
+                    x = ox + (col0 + a.c1) * cell,
+                    y = oy + a.r0 * cell,
+                    w = (a.c2 - a.c1 + 1) * cell,
+                    h = a.count * cell,
+                }
+            end
+        end
+        active = nextActive
+        if #out >= limit then return true end
+    end
+    local ai
+    for ai = 1, #active do
+        local a = active[ai]
+        out[#out + 1] = {
+            x = ox + (col0 + a.c1) * cell,
+            y = oy + a.r0 * cell,
+            w = (a.c2 - a.c1 + 1) * cell,
+            h = a.count * cell,
+        }
+    end
+    return #out >= limit
 end
 -- 显示帧：由 MCFBlocks.OnUpdate 在 Render.Frame 之后立刻调用
 function NM.Frame()
     NM.CleanupLegacy()
     local S = NM.state
     local alpha = S.alpha
+    RefreshLightMap()
     if alpha <= 0 then
         NM.HideAll()
+        ApplyTints(0)
         return 0
     end
     if not Grid.IsReady() then
@@ -332,7 +614,9 @@ function NM.Frame()
         NM.HideAll()
         return 0
     end
-    local tileW = S.tileCells * cell
+    local tileCells = math.floor(tonumber(S.tileCells) or 12)
+    if tileCells < 1 then tileCells = 1 end
+    local tileW = tileCells * cell
     if tileW <= 0 then
         NM.HideAll()
         return 0
@@ -348,39 +632,30 @@ function NM.Frame()
         NM.HideAll()
         return 0
     end
-    local maxRects = S.maxRects
+    local maxRects = math.floor(tonumber(S.maxRects) or 192)
+    if maxRects < 1 then maxRects = 1 end
     local rects = {}
     local tiles = 0
     local lights = S.lights
+    local limitReached = false
     local tx
     for tx = tx0, tx1 do
-        local rx1 = ox + tx * tileW
-        local rx2 = rx1 + tileW
+        local col0 = tx * tileCells
         local ty
         for ty = ty0, ty1 do
             tiles = tiles + 1
-            local ry1 = oy + ty * tileW
-            local ry2 = ry1 + tileW
-            local pieces = { { x1 = rx1, y1 = ry1, x2 = rx2, y2 = ry2 } }
-            local li
-            for li = 1, #lights do
-                if #pieces == 0 then break end
-                pieces = SubtractLight(pieces, lights[li])
-            end
-            local pi
-            for pi = 1, #pieces do
-                if #rects >= maxRects then break end
-                local p = pieces[pi]
-                local w, h = p.x2 - p.x1, p.y2 - p.y1
-                if w > 0.5 and h > 0.5 then
-                    rects[#rects + 1] = { x = p.x1, y = p.y1, w = w, h = h }
+            if not limitReached then
+                if BuildTileRects(col0, ty * tileCells, ox, oy, cell, tileCells, tileCells, lights, rects, maxRects) then
+                    limitReached = true
                 end
             end
         end
     end
     local used = #rects
+    if used > maxRects then used = maxRects end
     if used == 0 then
         NM.HideAll()
+        ApplyTints(alpha)
         return 0
     end
     local sigParts = {}
@@ -428,6 +703,7 @@ function NM.Frame()
             ApplyAlpha(alpha, used)
         end)
     end
+    ApplyTints(alpha)
     local key = tostring(tiles) .. "|" .. tostring(used) .. "|" .. tostring(S.layerZ) .. "|" .. tostring(alpha) .. "|g" .. tostring(NM.gen)
     if key ~= NM.loggedKey and type(Util) == "table" and type(Util.Log) == "function" then
         NM.loggedKey = key

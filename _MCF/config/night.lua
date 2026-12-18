@@ -59,6 +59,43 @@ Grid.config.Night = {
         MoveEpsilon = 0.5,       -- 特效移动最小世界距离（避免静止时每帧无意义 setter）/ min move distance
         GlowLevels = 5,          -- 霞光透明度档数 / baked glow alpha levels
     },
+    -- 方块光源（参考 Minecraft 原版方块亮度 0-15：每远离 1 格亮度 -1；实心方块挡光但自身可被照亮）
+    BlockLight = {
+        Enabled = true,          -- 方块光源总开关 / block light switch
+        MaxLevel = 15,           -- 最高亮度等级（MC 0-15）/ max light level
+        Falloff = 1,             -- 每传播 1 格衰减的亮度 / falloff per cell
+        MaxSources = 512,        -- 全图最多参与传播的光源格数（性能上限）/ max light source cells
+        -- 手持火把动态光源：玩家手持 torch 时所在格成为光源
+        HeldTorch = {
+            Enabled = true,      -- 手持火把发光开关 / held torch light switch
+            Level = 14,          -- 亮度等级（MC 火把 14）/ light level
+            MaxPlayers = 16,     -- 同屏最多参与的手持火把玩家数 / max held-torch players
+        },
+        -- 发光方块名 -> MC 原版方块亮度（Java 版）
+        Sources = {
+            lava = 15, lava_flow = 15,
+            lava_f1 = 15, lava_f2 = 15, lava_f3 = 15, lava_fall = 15,
+            glowstone = 15, shroomlight = 15,
+            end_rod = 14, furnace_lit = 13,
+            torch = 14,
+            nether_portal = 11, crying_obsidian = 10,
+            ender_chest = 7, magma_block = 3,
+            brewing_stand = 1,
+        },
+        -- 透光方块名（空气天然透光；这些方块不挡光但自身仍可被照亮）
+        Transparent = {
+            glass = true, ice = true, slime_block = true, cobweb = true,
+            water = true, water_flow = true,
+            water_f1 = true, water_f2 = true, water_f3 = true, water_f4 = true,
+            water_f5 = true, water_f6 = true, water_f7 = true, water_fall = true,
+            nether_portal = true, brewing_stand = true, end_rod = true,
+            nether_sprouts = true, warped_roots = true, crimson_roots = true,
+            twisting_vines = true, weeping_vines = true,
+            crimson_fungus = true, warped_fungus = true,
+            chorus_plant = true, chorus_flower = true,
+            torch = true,
+        },
+    },
     -- 天空盒（引擎特效精灵铺满整张地图，纯白贴图 × 24 小时渐变 RGB）
     Sky = {
         Enabled = true,          -- 天空盒开关 / sky layer switch

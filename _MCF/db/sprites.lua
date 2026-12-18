@@ -95,6 +95,8 @@ local EXTRA_BLOCK_SPRITES = {
     { "MCF_BLOCK_END_STONE", "/ui/block/end_stone.png" },
 -- 爆炸类：TNT（世界方块贴图，最近邻 8 倍放大；等距图标在 ICON_BLOCKS 里）
     { "MCF_BLOCK_TNT", "/ui/block/tnt.png" },
+-- 火把：世界方块贴图，物品图标走下方 ITEM_SPRITES
+    { "MCF_BLOCK_TORCH", "/ui/block/torch.png" },
 }
 for _, entry in ipairs(EXTRA_BLOCK_SPRITES) do
     RegisterSprite(entry[1], entry[2])
@@ -198,6 +200,8 @@ local ITEM_SPRITES = {
     "experience_orb",
 -- 普通书（附魔书另由 _MCF_enchant 按词条登记 MCF_ICON_BOOK_<词条>）
     "book",
+-- 火把：平面物品图标，不参与等距方块图标
+    "torch",
 }
 for i = 1, #ITEM_SPRITES do
     local itemName = ITEM_SPRITES[i]

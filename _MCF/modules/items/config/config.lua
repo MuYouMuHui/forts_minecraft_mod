@@ -485,6 +485,12 @@ MCFItems.Config = {
             sprite = "MCF_ICON_STICK",
             description = "工具手柄，2 木板合成 4 根。",
         },
+-- 火把：可放置的非实心照明方块物品
+        torch = {
+            label = "火把", maxStack = 64, category = "item",
+            sprite = "MCF_ICON_TORCH",
+            description = "放置后照亮周围黑暗，不阻挡移动，空手即可挖下。",
+        },
 -- 普通书（原版材料）：附魔书与书架的基础
         book = {
             label = "书", maxStack = 64, category = "item",

@@ -918,6 +918,10 @@ function MCFBlocks.OnUpdate(timeDelta)
     local mcol, mrow = Grid.MouseCell()
     Render.SetMouseCell(mcol, mrow)
     local colFrom, colTo, rowFrom, rowTo = Grid.ViewExtents(1)
+-- 方块光照图与夜景色调预处理：Render.Frame 新建方块时就能套上正确的光照亮度
+    if type(NightMask) == "table" and type(NightMask.Prepare) == "function" then
+        NightMask.Prepare()
+    end
     Render.Frame(colFrom, colTo, rowFrom, rowTo)
 -- 黑夜遮罩与方块同帧渲染：紧跟在 Render.Frame 之后覆盖同一视口，镜头移动不穿帮
     if type(NightMask) == "table" and type(NightMask.Frame) == "function" then

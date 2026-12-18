@@ -786,6 +786,83 @@ local function ViewDim()
     end
     return d
 end
+-- 方块光源配置归一化：传给 _MCF_world 方块模块（0-15 亮度，参考 MC 原版方块亮度）
+local blockLightCache = nil
+-- 读取手持火把配置（返回开关、亮度、人数上限）
+local function HeldTorchConfig()
+    local raw = (type(C) == "table" and type(C.BlockLight) == "table") and C.BlockLight or nil
+    local ht = (raw ~= nil) and raw.HeldTorch or nil
+    local enabled = true -- 手持火把发光开关
+    local level = 14 -- 手持火把亮度等级
+    local maxPlayers = 16 -- 同屏最多手持火把玩家数
+    if type(ht) == "table" then
+        if ht.Enabled == false then enabled = false end
+        local lv = tonumber(ht.Level)
+        if lv ~= nil and lv >= 1 then level = math.floor(lv) end
+        local mp = tonumber(ht.MaxPlayers)
+        if mp ~= nil and mp >= 1 then maxPlayers = math.floor(mp) end
+    end
+    if level > 15 then level = 15 end
+    if maxPlayers > 64 then maxPlayers = 64 end
+    return enabled, level, maxPlayers
+end
+-- 方块光源配置（dynamic 非空时附带当帧动态光源与变化签名）
+local function BlockLightState(dynamic)
+    if blockLightCache == nil then
+        local out = { enabled = true, maxLevel = 15, falloff = 1, maxSources = 512,
+            sources = {}, transparent = {}, key = "default" }
+        local raw = (type(C) == "table" and type(C.BlockLight) == "table") and C.BlockLight or nil
+        if raw ~= nil then
+            if raw.Enabled == false then out.enabled = false end
+            local ml = tonumber(raw.MaxLevel)
+            if ml ~= nil and ml >= 1 then
+                out.maxLevel = math.floor(ml)
+                if out.maxLevel > 15 then out.maxLevel = 15 end
+            end
+            local fo = tonumber(raw.Falloff)
+            if fo ~= nil and fo >= 1 then out.falloff = math.floor(fo) end
+            local ms = tonumber(raw.MaxSources)
+            if ms ~= nil and ms >= 1 then out.maxSources = math.floor(ms) end
+            local names = {}
+            if type(raw.Sources) == "table" then
+                for k, v in pairs(raw.Sources) do
+                    local lv = tonumber(v)
+                    if type(k) == "string" and lv ~= nil and lv > 0 then
+                        local lvFloor = math.floor(lv)
+                        if lvFloor > out.maxLevel then lvFloor = out.maxLevel end
+                        out.sources[k] = lvFloor
+                        names[#names + 1] = k .. "=" .. tostring(lvFloor)
+                    end
+                end
+            end
+            if type(raw.Transparent) == "table" then
+                for k, v in pairs(raw.Transparent) do
+                    if type(k) == "string" and (v == true or v == 1) then
+                        out.transparent[k] = true
+                        names[#names + 1] = k
+                    end
+                end
+            end
+            table.sort(names)
+            out.key = (out.enabled and "1" or "0") .. ":" .. tostring(out.maxLevel) .. ":"
+                .. tostring(out.falloff) .. ":" .. table.concat(names, ",")
+        end
+        blockLightCache = out
+    end
+    if type(dynamic) ~= "table" or #dynamic == 0 then return blockLightCache end
+    local copy = {} -- 附带动态光源的配置副本
+    local k -- 遍历键
+    for k, v in pairs(blockLightCache) do copy[k] = v end
+    copy.dynamic = dynamic
+    local parts = {} -- 动态光源签名片段
+    local i -- 动态光源索引
+    for i = 1, #dynamic do
+        local d = dynamic[i] -- 当前动态光源
+        parts[#parts + 1] = tostring(d.col) .. "," .. tostring(d.row) .. "," .. tostring(d.level)
+    end
+    copy.key = tostring(blockLightCache.key or "") .. "|h:" .. table.concat(parts, ";")
+    return copy
+end
 -- 黑幕覆盖的世界框（整张网格 + 四周留边，相机拉到边缘也全黑；与屏幕尺寸 / 相机无关）
 local function WorldBox()
     local GG = (type(Grid) == "table") and Grid.Grid or nil
@@ -921,6 +998,69 @@ local function CollectLights(box)
     lastLightsNote = table.concat(notes, ";")
     return litCount > 0
 end
+-- 收集当前维度手持火把的玩家格（返回按格子排序去重后的动态光源列表）
+local function CollectHeldTorchLights()
+    local enabled, level, maxPlayers = HeldTorchConfig()
+    if not enabled then return nil end
+    if type(data) ~= "table" then return nil end
+    local players = data.mcfPlayers
+    local byId = (type(players) == "table") and players.byId or nil
+    if type(byId) ~= "table" then return nil end
+    local GG = (type(Grid) == "table") and Grid.Grid or nil
+    if type(GG) ~= "table" then return nil end
+    local cell = tonumber(GG.cellSize) or 0
+    local gx, gy = tonumber(GG.originX), tonumber(GG.originY)
+    local cols, rows = tonumber(GG.columns) or 0, tonumber(GG.rows) or 0
+    if cell <= 0 or gx == nil or gy == nil or cols < 1 or rows < 1 then return nil end
+    local viewDim = ViewDim() -- 当前查看维度
+    local cand = {} -- 候选光源格
+    local key -- 遍历键
+    local rec -- 当前玩家记录
+    for key, rec in pairs(byId) do
+        if type(rec) == "table" and tostring(rec.held or "") == "torch" and rec.online ~= false then
+            local v = rec.vitals
+            local dead = false -- 是否已死亡
+            if type(v) == "table" then
+                if v.dead == true then
+                    dead = true
+                else
+                    local hp = tonumber(v.hp)
+                    if hp ~= nil and hp <= 0 then dead = true end
+                end
+            end
+            local rdim = math.floor(tonumber(rec.worldIndex) or 0)
+            local rx, ry = tonumber(rec.x), tonumber(rec.y)
+            if not dead and rdim == viewDim and rx ~= nil and ry ~= nil then
+                local cc = math.floor((rx - gx) / cell)
+                local cr = math.floor((ry - gy) / cell)
+                if cc >= 0 and cr >= 0 and cc < cols and cr < rows then
+                    local pid = tonumber(rec.id) or tonumber(key) or 0 -- 玩家编号
+                    cand[#cand + 1] = { pid = pid, col = cc, row = cr }
+                end
+            end
+        end
+    end
+    if #cand <= 0 then return nil end
+    table.sort(cand, function(a, b)
+        if a.col ~= b.col then return a.col < b.col end
+        if a.row ~= b.row then return a.row < b.row end
+        return a.pid < b.pid
+    end)
+    local out = {} -- 去重后的动态光源
+    local seen = {} -- 已收录格子表
+    local i -- 候选索引
+    for i = 1, #cand do
+        local c = cand[i] -- 当前候选
+        local cellKey = tostring(c.col) .. "," .. tostring(c.row)
+        if seen[cellKey] ~= true then
+            seen[cellKey] = true
+            out[#out + 1] = { col = c.col, row = c.row, level = level }
+            if #out >= maxPlayers then break end
+        end
+    end
+    if #out <= 0 then return nil end
+    return out
+end
 -- 人物 / 生物与方块同处世界层，由 _MCF_world 整块黑幕统一压暗（调试光镂空照常生效）
 -- 给 _MCF_world 方块模块每帧拉取的黑夜遮罩状态：
 -- alpha = 当前应显示的黑幕透明度（0 表示不用画）；lights = 需要镂空的世界矩形列表
@@ -970,6 +1110,7 @@ function N.MaskState()
         maxRects = maxRects,
         sprite = C.Sprite or DEFAULTS.Sprite,
         lights = lights,
+        blockLight = BlockLightState((alpha > 0) and CollectHeldTorchLights() or nil),
     }
 end
 -- 把"整个世界框 - 所有亮区"的补集拆成黑幕矩形（水平竖条 + 竖条内合并 y 区间）

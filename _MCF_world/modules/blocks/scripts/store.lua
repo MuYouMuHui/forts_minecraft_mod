@@ -11,6 +11,8 @@ S.layer = {}
 S.stride = 0
 S.count = 0
 S.segments = 0
+-- 方块数据修订号：每次写入 / 清空自增，夜晚光照图据此判断是否需要重算
+S.rev = 0
 local Grid = MCFBlocks.Grid
 local Util = MCFBlocks.Util
 function S.Reset(rows)
@@ -20,6 +22,7 @@ function S.Reset(rows)
     S.layer = {}
     S.count = 0
     S.segments = 0
+    S.rev = (S.rev or 0) + 1
     return true
 end
 -- 无条件清空镜像内容，但保留 stride。
@@ -32,6 +35,7 @@ function S.Clear()
     S.layer = {}
     S.count = 0
     S.segments = 0
+    S.rev = (S.rev or 0) + 1
     return true
 end
 function S.Index(col, row)
@@ -68,6 +72,7 @@ function S.LoadSegment(col, rowFrom, count, blockType, layer)
         if layer ~= nil then S.layer[idx] = layer end
     end
     S.segments = S.segments + 1
+    if added > 0 then S.rev = (S.rev or 0) + 1 end
     return added
 end
 -- 单格写入（群系模组后加的方块、草皮变化走这里）
@@ -78,6 +83,12 @@ function S.SetCell(col, row, blockType, layer)
     if not Grid.InRange(col, row) then return false end
     if type(blockType) ~= "number" or blockType == 0 then return false end
     local idx = S.Index(col, row)
+    local changed = (S.type[idx] ~= blockType)
+    if layer ~= nil then
+        if S.layer[idx] ~= layer then changed = true end
+    elseif S.layer[idx] ~= nil then
+        changed = true
+    end
     if S.type[idx] == nil then S.count = S.count + 1 end
     S.type[idx] = blockType
     if layer ~= nil then
@@ -85,6 +96,7 @@ function S.SetCell(col, row, blockType, layer)
     else
         S.layer[idx] = nil
     end
+    if changed then S.rev = (S.rev or 0) + 1 end
     return true
 end
 function S.Remove(col, row)
@@ -94,6 +106,7 @@ function S.Remove(col, row)
     S.type[idx] = nil
     S.layer[idx] = nil
     S.count = S.count - 1
+    S.rev = (S.rev or 0) + 1
     return true
 end
 function S.Total()
