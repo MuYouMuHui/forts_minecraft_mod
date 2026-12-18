@@ -108,10 +108,10 @@ function Update(frame) -- 世界先推进，人物后推进；判胜读取同帧
         MCF_Invoke(MCFRegistry.FlushWorld)
     end
 end
-function OnUpdate(delta) -- 表现入口在首个物理帧完成恢复后才开放
+function OnUpdate(delta, interpolationFactor) -- 表现入口在首个物理帧完成恢复后才开放；第二参是引擎物理帧插值因子
     if pending then return end
-    Call(core.OnUpdate, delta)
-    Call(actors.OnUpdate, delta)
+    Call(core.OnUpdate, delta, interpolationFactor)
+    Call(actors.OnUpdate, delta, interpolationFactor)
     orbs.View.Draw(delta)
 end
 function OnDraw(delta)

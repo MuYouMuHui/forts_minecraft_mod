@@ -295,7 +295,7 @@ function BB.Build(actor)
     SubLog(string.format("built: %d rows, icon %dpx, at (%d,%d)", rows, iconSize, s.x, s.y))
     return true
 end
--- 倒计时文本：达到阈值按分钟、否则按秒，两者都向下取整（省略小数）
+-- 倒计时文本：达到阈值按分钟、否则按秒；剩余秒数向上取整，仍在生效时绝不显示 0s
 -- 取整后同一秒内文本不变，控件只在跨秒时写一次引擎
 local function FormatDuration(seconds)
     local s = BB.settings
@@ -306,7 +306,9 @@ local function FormatDuration(seconds)
         if m < 1 then m = 1 end
         return string.format("%d%s", m, tostring(s.timeMinSuffix or "min"))
     end
-    return string.format("%d%s", math.floor(n), tostring(s.timeSecSuffix or "s"))
+    local sec = math.ceil(n - 1e-9)
+    if sec < 1 then sec = 1 end
+    return string.format("%d%s", sec, tostring(s.timeSecSuffix or "s"))
 end
 BB.FormatDuration = FormatDuration
 -- 每帧刷新列表

@@ -172,8 +172,8 @@ function Update(frame)
     end
     Dispatch("Update", frame)
 end
-function OnUpdate(timeDelta)
-    Dispatch("OnUpdate", timeDelta)
+function OnUpdate(timeDelta, interpolationFactor)
+    Dispatch("OnUpdate", timeDelta, interpolationFactor)
 end
 function OnDraw(timeDelta)
     Dispatch("OnDraw", timeDelta)

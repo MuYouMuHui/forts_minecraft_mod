@@ -187,6 +187,8 @@ function Blocks.Register(spec)
 -- 悬挂植物（垂泪藤 / 缠怨藤）：靠上方那一格支撑。上方方块被挖 / 被替换时，
 -- 它和它下面挂着的整串藤一起移除。
         hangs = spec.hangs == true,
+-- 必须放在实心方块上方：下方格失去实心支撑（拆除或换成非实心）时一并移除。
+        restsOnSolid = spec.restsOnSolid == true,
 -- 挖掘类型 + 最低工具等级（0 = 空手可采）
         tool = tool,
         tier = tier,
@@ -821,6 +823,7 @@ if Blocks.byName["torch"] == nil then
         tool = nil,
         tier = 0,
         solid = false,
+        restsOnSolid = true,
         drop = "torch",
     })
 end

@@ -2,7 +2,7 @@
 -- 与方块控件同处 _MCF_world 的 Lua 状态、同一个 OnUpdate 显示帧：
 --   · 按当前相机可见范围覆盖固定 12 格世界分块，镜头移动时只增删跨格的分块控件；
 --   · 整块半透明黑幕盖在方块与人物/生物（引擎特效层）上方，透明度由主脚本推送；
---   · 方块光源（MC 亮度 0-15，逐格 -1，实心方块挡光但自身可被照亮）：光照格从黑幕镂空，
+--   · 方块光源（以光源格为圆心的圆形光照，亮度按欧氏直线距离乘 Falloff 衰减；实心方块挡光但自身可被照亮）：光照格从黑幕镂空，
 --     方块本体由 Render 按光照等级着色实现明暗过渡；
 --   · 透明度仅变化时调 SetControlColour，稳态零引擎调用。
 MCFBlocks = MCFBlocks or {}
@@ -21,6 +21,7 @@ NM.LEGACY_ACTOR_MAX = 64
 NM.LEGACY_MASK_MAX = 256
 NM.legacyCleaned = false
 NM.pool = {}
+NM.retired = {}
 NM.gen = 0
 NM.lastCreated = nil
 NM.lastRectSig = nil
@@ -40,7 +41,7 @@ NM.state = {
 local BL = {
     enabled = false,
     maxLevel = 15,
-    falloff = 1,
+    falloff = 2.5,
     maxSources = 512,
     sources = {},
     transparent = {},
@@ -55,9 +56,6 @@ local BL = {
     hiddenRev = nil,
 }
 NM.BlockLight = BL
--- 四邻方向（BFS 传播用）
-local lightDirsCol = { 1, -1, 0, 0 }
-local lightDirsRow = { 0, 0, 1, -1 }
 -- 前向声明：色调节流在 HideAll 里也会调用
 local ApplyTints = nil
 local function Clamp(v, lo, hi)
@@ -123,8 +121,8 @@ function NM.SetState(st)
             local ml = math.floor(tonumber(srcBL.maxLevel) or 15)
             if ml < 1 then ml = 1 elseif ml > 15 then ml = 15 end
             BL.maxLevel = ml
-            local fo = math.floor(tonumber(srcBL.falloff) or 1)
-            if fo < 1 then fo = 1 end
+            local fo = tonumber(srcBL.falloff) or 2.5
+            if fo < 1 then fo = 1 elseif fo > 15 then fo = 15 end
             BL.falloff = fo
             local ms = math.floor(tonumber(srcBL.maxSources) or 512)
             if ms < 1 then ms = 1 end
@@ -185,35 +183,86 @@ function NM.CleanupLegacy()
         end
     end)
 end
--- 删除全部池内黑幕控件；换图 / 换维度 / 离开战局时调用
-function NM.Clear()
-    local removed = 0
-    if #NM.pool > 0 then
-        WithFrame(function()
-            local i
-            for i = 1, #NM.pool do
-                local r = NM.pool[i]
-                if r ~= nil then
-                    if r.exists == true and type(DeleteControl) == "function" then
-                        MCF_Invoke(DeleteControl, "", r.name)
-                        removed = removed + 1
-                    end
+-- 控件是否仍存在：没有 ControlExists 时按删除指令成功视为已删
+local function ControlStillExists(name)
+    if type(ControlExists) ~= "function" then return false end
+    local ok, ex = MCF_Invoke(ControlExists, "", name)
+    return ok and ex == true
+end
+-- 隐藏并置零透明度：即使引擎删除延迟/失败，旧代次黑幕也不会叠在新黑幕上
+local function HideRect(r)
+    if r == nil or r.exists ~= true then return end
+    if type(ShowControl) == "function" then MCF_Invoke(ShowControl, "", r.name, false) end
+    if type(SetControlColour) == "function" then
+        MCF_Invoke(SetControlColour, "", r.name, MakeBlack(0))
+    end
+    r.shown = false
+    r.alpha = 0
+end
+-- 删除一个池项；删不掉就隐藏后放进 retired 逐帧重试
+local function RemoveOrRetire(r)
+    if r == nil or r.exists ~= true then return false end
+    HideRect(r)
+    if type(DeleteControl) == "function" then
+        local ok = MCF_Invoke(DeleteControl, "", r.name)
+        if ok and not ControlStillExists(r.name) then
+            r.exists = false
+            r.x, r.y, r.w, r.h, r.z = nil, nil, nil, nil, nil
+            return true
+        end
+    end
+    NM.retired[#NM.retired + 1] = r
+    return false
+end
+-- 重试删除 retired 里的旧控件；必须在 WithFrame 内或 outsideFrame=false 时自动开帧
+local function CleanupRetired(insideFrame)
+    if #NM.retired <= 0 then return end
+    local function run()
+        local left = {}
+        local i
+        for i = 1, #NM.retired do
+            local r = NM.retired[i]
+            if r ~= nil and r.exists == true then
+                local gone = false
+                if type(DeleteControl) == "function" then
+                    local ok = MCF_Invoke(DeleteControl, "", r.name)
+                    gone = ok and not ControlStillExists(r.name)
+                end
+                if gone then
                     r.exists = false
                     r.shown = false
-                    r.alpha = nil
                     r.x, r.y, r.w, r.h, r.z = nil, nil, nil, nil, nil
+                else
+                    HideRect(r)
+                    left[#left + 1] = r
                 end
             end
-        end)
+        end
+        NM.retired = left
     end
+    if insideFrame == true then run() else WithFrame(run) end
+end
+NM.CleanupRetired = CleanupRetired
+-- 删除全部池内黑幕控件；换图 / 换维度 / 离开战局时调用
+function NM.Clear()
+    local touched = 0
+    WithFrame(function()
+        local i
+        for i = 1, #NM.pool do
+            local r = NM.pool[i]
+            if r ~= nil and r.exists == true then touched = touched + 1 end
+            RemoveOrRetire(r)
+        end
+        CleanupRetired(true)
+    end)
     NM.pool = {}
     NM.activeCount = 0
     NM.lastAlpha = nil
     NM.lastCreated = nil
     NM.lastRectSig = nil
     NM.loggedKey = nil
-    if removed > 0 and type(Util) == "table" and type(Util.Log) == "function" then
-        Util.Log("night mask cleared controls=" .. tostring(removed))
+    if touched > 0 and type(Util) == "table" and type(Util.Log) == "function" then
+        Util.Log("night mask cleared controls=" .. tostring(touched))
     end
 end
 -- 隐藏当前池内所有黑幕（alpha=0 时只上一遍 0 透明度，不删控件）
@@ -354,6 +403,70 @@ local function CameraRect()
     return minX, maxX, minY, maxY
 end
 -- 重算全图方块光照图：亮度源参考 MC 0-15，逐格衰减，实心方块挡光但自身赋值
+-- 路径中间格是否透光：空气（非隐藏）或透明方块可通过
+local function LightPassable(col, row, cols, rows, names, transparent, hidden)
+    if col < 0 or row < 0 or col >= cols or row >= rows then return false end
+    local bt = Store.At(col, row)
+    if bt == 0 then
+        local hc = (hidden ~= nil) and hidden[col] or nil
+        return not (type(hc) == "table" and hc[row] == true)
+    end
+    local nm = names[bt]
+    return nm ~= nil and transparent[nm] == true
+end
+-- 两格中心连线的中间格遮挡检查（Bresenham，不含起点与终点，终点自身允许受光）
+local function LightRayClear(c0, r0, c1, r1, cols, rows, names, transparent, hidden)
+    local dc = c1 - c0
+    local dr = r1 - r0
+    local adc = (dc >= 0) and dc or -dc
+    local adr = (dr >= 0) and dr or -dr
+    local sc = (dc >= 0) and 1 or -1
+    local sr = (dr >= 0) and 1 or -1
+    local err = adc - adr
+    local c, r = c0, r0
+    while true do
+        local e2 = err * 2
+        if e2 > -adr then err = err - adr; c = c + sc end
+        if e2 < adc then err = err + adc; r = r + sr end
+        if c == c1 and r == r1 then return true end
+        if not LightPassable(c, r, cols, rows, names, transparent, hidden) then return false end
+    end
+end
+-- 单个光源按欧氏直线距离向外圆形扩散：level 随距离每格降低 falloff，多源同格取最大值
+local function StampCircularLight(map, c0, r0, level, cols, rows, names, transparent, hidden, maxL, falloff)
+    local reach = math.ceil(level / falloff)
+    local c1 = c0 - reach
+    local c2 = c0 + reach
+    if c1 < 0 then c1 = 0 end
+    if c2 >= cols then c2 = cols - 1 end
+    local r1 = r0 - reach
+    local r2 = r0 + reach
+    if r1 < 0 then r1 = 0 end
+    if r2 >= rows then r2 = rows - 1 end
+    local c
+    for c = c1, c2 do
+        local dc = c - c0
+        local dc2 = dc * dc
+        local base = c * rows
+        local r
+        for r = r1, r2 do
+            if c ~= c0 or r ~= r0 then
+                local dr = r - r0
+                local d = math.sqrt(dc2 + dr * dr)
+                local lv = math.ceil(level - d * falloff - 1e-6)
+                if lv > 0 then
+                    if lv > maxL then lv = maxL end
+                    local idx = base + r
+                    if (map[idx] or 0) < lv then
+                        if LightRayClear(c0, r0, c, r, cols, rows, names, transparent, hidden) then
+                            map[idx] = lv
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
 local function RefreshLightMap()
     local cols = tonumber(Grid.columns) or 0
     local rows = tonumber(Grid.rows) or 0
@@ -379,13 +492,28 @@ local function RefreshLightMap()
     if type(sources) ~= "table" then return end
     local maxL = BL.maxLevel
     local falloff = BL.falloff
-    local buckets = {}
-    local i
-    for i = 0, maxL do buckets[i] = {} end
-    local count = 0
+    if falloff == nil or falloff < 1 then falloff = 1 end
+-- 同格多源先取最高等级，仍受 maxSources 唯一光源格上限约束
+    local cellSeed = {}
+    local seedList = {}
+    local seedCount = 0
+    local function AddSeed(sc, sr, sl)
+        if seedCount >= BL.maxSources then return end
+        if sc < 0 or sr < 0 or sc >= cols or sr >= rows then return end
+        local slv = math.floor(tonumber(sl) or 0)
+        if slv < 1 then slv = 1 elseif slv > maxL then slv = maxL end
+        local idx = sc * rows + sr
+        local prev = cellSeed[idx]
+        if prev == nil then
+            cellSeed[idx] = slv
+            seedList[#seedList + 1] = idx
+            seedCount = seedCount + 1
+        elseif slv > prev then
+            cellSeed[idx] = slv
+        end
+    end
     local col
     for col = 0, cols - 1 do
-        local base = col * rows
         local row
         for row = 0, rows - 1 do
             local bt = Store.At(col, row)
@@ -393,19 +521,7 @@ local function RefreshLightMap()
                 local nm = names[bt]
                 local lvl = nil
                 if nm ~= nil then lvl = tonumber(sources[nm]) end
-                if lvl ~= nil and lvl > 0 then
-                    if count < BL.maxSources then
-                        lvl = math.floor(lvl)
-                        if lvl > maxL then lvl = maxL end
-                        if lvl < 1 then lvl = 1 end
-                        local idx = base + row
-                        if (map[idx] or 0) < lvl then map[idx] = lvl end
-                        local b = buckets[lvl]
-                        b[#b + 1] = col
-                        b[#b + 1] = row
-                        count = count + 1
-                    end
-                end
+                if lvl ~= nil and lvl > 0 then AddSeed(col, row, lvl) end
             end
         end
     end
@@ -413,69 +529,26 @@ local function RefreshLightMap()
     if type(dyn) == "table" then
         local di -- 动态光源索引
         for di = 1, #dyn do
-            if count >= BL.maxSources then break end
+            if seedCount >= BL.maxSources then break end
             local e = dyn[di] -- 当前动态光源项
             local dc = math.floor(tonumber(e.col) or -1)
             local dr = math.floor(tonumber(e.row) or -1)
-            if dc >= 0 and dr >= 0 and dc < cols and dr < rows then
-                local dl = tonumber(e.level) or 0
-                if dl > maxL then dl = maxL elseif dl < 1 then dl = 1 end
-                dl = math.floor(dl)
-                local idx = dc * rows + dr
-                if (map[idx] or 0) < dl then
-                    map[idx] = dl
-                    local b = buckets[dl]
-                    b[#b + 1] = dc
-                    b[#b + 1] = dr
-                    count = count + 1
-                end
-            end
+            local dl = tonumber(e.level) or 0
+            if dc >= 0 and dr >= 0 and dl > 0 then AddSeed(dc, dr, dl) end
         end
     end
     local hidden = (type(R) == "table" and type(R.hidden) == "table") and R.hidden or nil
     local transparent = BL.transparent
-    local lv = maxL
-    while lv > 0 do
-        local nl = lv - falloff
-        if nl > 0 then
-            local b = buckets[lv]
-            local head = 1
-            local n = #b
-            while head <= n do
-                local c = b[head]
-                local rr = b[head + 1]
-                head = head + 2
-                if (map[c * rows + rr] or 0) == lv then
-                    local k
-                    for k = 1, 4 do
-                        local nc = c + lightDirsCol[k]
-                        local nr = rr + lightDirsRow[k]
-                        if nc >= 0 and nc < cols and nr >= 0 and nr < rows then
-                            local nidx = nc * rows + nr
-                            if (map[nidx] or 0) < nl then
-                                map[nidx] = nl
-                                local nbt = Store.At(nc, nr)
-                                local pass = false
-                                if nbt == 0 then
--- 被地下遮罩盖住的空气格按实心处理：光照不往未探索洞穴里漏
-                                    local hc = hidden ~= nil and hidden[nc] or nil
-                                    pass = not (type(hc) == "table" and hc[nr] == true)
-                                else
-                                    local nname = names[nbt]
-                                    pass = (nname ~= nil and transparent[nname] == true)
-                                end
-                                if pass then
-                                    local nb = buckets[nl]
-                                    nb[#nb + 1] = nc
-                                    nb[#nb + 1] = nr
-                                end
-                            end
-                        end
-                    end
-                end
-            end
+    local i -- 光源索引
+    for i = 1, #seedList do
+        local idx = seedList[i]
+        local sc = math.floor(idx / rows)
+        local sr = idx - sc * rows
+        local lv = cellSeed[idx]
+        if lv > 0 then
+            if (map[idx] or 0) < lv then map[idx] = lv end
+            StampCircularLight(map, sc, sr, lv, cols, rows, names, transparent, hidden, maxL, falloff)
         end
-        lv = lv - 1
     end
 end
 -- 取某格方块光照等级（0 = 无光）
@@ -593,6 +666,7 @@ end
 -- 显示帧：由 MCFBlocks.OnUpdate 在 Render.Frame 之后立刻调用
 function NM.Frame()
     NM.CleanupLegacy()
+    if #NM.retired > 0 then CleanupRetired(false) end
     local S = NM.state
     local alpha = S.alpha
     RefreshLightMap()
@@ -672,15 +746,11 @@ function NM.Frame()
     local needRebuild = (NM.lastRectSig ~= rectSig) or (NM.lastCreated ~= createdNow) or (NM.lastAlpha == nil)
     if needRebuild then
         WithFrame(function()
--- 先删旧代次控件，再升代次用全新名字创建（避免同名删除指令被吞后 Add 失败）
+-- 先隐藏并删除旧代次控件，删不掉的进 retired 只保持隐藏透明；再升代次用全新名字创建
+            CleanupRetired(true)
             local oi
-            if type(DeleteControl) == "function" then
-                for oi = 1, #NM.pool do
-                    local old = NM.pool[oi]
-                    if old ~= nil and old.exists == true then
-                        MCF_Invoke(DeleteControl, "", old.name)
-                    end
-                end
+            for oi = 1, #NM.pool do
+                RemoveOrRetire(NM.pool[oi])
             end
             NM.pool = {}
             NM.gen = (NM.gen % 9000) + 1

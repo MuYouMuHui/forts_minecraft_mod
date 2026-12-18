@@ -256,6 +256,8 @@ MCFActors.Settings.HoldAssets = {
     ["netherite_spear"] = true,
 -- 三叉戟：手持贴图 effects/media/tool_trident.png + effects/tool_trident.lua
     ["trident"] = true,
+-- 火把：手持贴图 effects/media/tool_torch.png + effects/tool_torch.lua（否则回退 block_generic 像石头）
+    ["torch"] = true,
     ["blaze_rod"] = true,
     ["blaze_powder"] = true,
 -- 火药：手持贴图 effects/media/tool_gunpowder.png + effects/tool_gunpowder.lua

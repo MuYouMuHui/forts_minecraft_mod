@@ -225,8 +225,8 @@ local function ClockHourFloat(frame)
     if h < 0 then h = h + hours end
     return h
 end
--- 当前游戏日序号（以 06:00 换日：整夜月相不变；含本机调试偏移；无锚点返回 nil）
-local function ClockDayIndex(frame)
+-- 当前游戏日序号（以 06:00 换日：整夜月相不变；ignoreDebug=true 时不计本机调试时间偏移）
+local function ClockDayIndex(frame, ignoreDebug)
     local hours = tonumber(Num("HoursPerDay", DEFAULTS.HoursPerDay))
     if hours == nil or hours <= 0 then hours = 24 end
     local hourFrames = tonumber(Num("HourFrames", DEFAULTS.HourFrames))
@@ -236,7 +236,8 @@ local function ClockDayIndex(frame)
     if anchor == nil or f == nil then return nil end
     local period = hours * hourFrames
     local start = tonumber(Num("StartHour", DEFAULTS.StartHour)) or 0
-    local shift = tonumber(N.debugHourOffset) or 0
+    local shift = 0
+    if ignoreDebug ~= true then shift = tonumber(N.debugHourOffset) or 0 end
     local days = (f - anchor) / period + (start + shift - 6) / hours
     return math.floor(days)
 end
@@ -277,7 +278,7 @@ end
 -- 当天月相：0 新月 .. 4 满月 .. 7 残月；返回 phase, illumination(0-1)
 -- 同一天全端按共同锚点 + 游戏日序号确定性哈希出同一相位，每天随机变化
 function N.MoonPhaseFor(frame)
-    local day = ClockDayIndex(frame) or 0
+    local day = ClockDayIndex(frame, true) or 0
     local anchor = math.floor(tonumber(N.anchor) or 0)
     local d = day % 100003
     if d < 0 then d = d + 100003 end
@@ -795,21 +796,25 @@ local function HeldTorchConfig()
     local enabled = true -- 手持火把发光开关
     local level = 14 -- 手持火把亮度等级
     local maxPlayers = 16 -- 同屏最多手持火把玩家数
+    local headCells = 1.65 -- 光源中心相对脚底的头部高度（格）
     if type(ht) == "table" then
         if ht.Enabled == false then enabled = false end
         local lv = tonumber(ht.Level)
         if lv ~= nil and lv >= 1 then level = math.floor(lv) end
         local mp = tonumber(ht.MaxPlayers)
         if mp ~= nil and mp >= 1 then maxPlayers = math.floor(mp) end
+        local hc = tonumber(ht.HeadOffset)
+        if hc ~= nil and hc >= 0 then headCells = hc end
     end
     if level > 15 then level = 15 end
     if maxPlayers > 64 then maxPlayers = 64 end
-    return enabled, level, maxPlayers
+    if headCells > 4 then headCells = 4 end
+    return enabled, level, maxPlayers, headCells
 end
 -- 方块光源配置（dynamic 非空时附带当帧动态光源与变化签名）
 local function BlockLightState(dynamic)
     if blockLightCache == nil then
-        local out = { enabled = true, maxLevel = 15, falloff = 1, maxSources = 512,
+        local out = { enabled = true, maxLevel = 15, falloff = 2.5, maxSources = 512,
             sources = {}, transparent = {}, key = "default" }
         local raw = (type(C) == "table" and type(C.BlockLight) == "table") and C.BlockLight or nil
         if raw ~= nil then
@@ -820,7 +825,10 @@ local function BlockLightState(dynamic)
                 if out.maxLevel > 15 then out.maxLevel = 15 end
             end
             local fo = tonumber(raw.Falloff)
-            if fo ~= nil and fo >= 1 then out.falloff = math.floor(fo) end
+            if fo ~= nil and fo >= 1 then
+                out.falloff = fo
+                if out.falloff > 15 then out.falloff = 15 end
+            end
             local ms = tonumber(raw.MaxSources)
             if ms ~= nil and ms >= 1 then out.maxSources = math.floor(ms) end
             local names = {}
@@ -1000,7 +1008,7 @@ local function CollectLights(box)
 end
 -- 收集当前维度手持火把的玩家格（返回按格子排序去重后的动态光源列表）
 local function CollectHeldTorchLights()
-    local enabled, level, maxPlayers = HeldTorchConfig()
+    local enabled, level, maxPlayers, headCells = HeldTorchConfig()
     if not enabled then return nil end
     if type(data) ~= "table" then return nil end
     local players = data.mcfPlayers
@@ -1013,6 +1021,7 @@ local function CollectHeldTorchLights()
     local cols, rows = tonumber(GG.columns) or 0, tonumber(GG.rows) or 0
     if cell <= 0 or gx == nil or gy == nil or cols < 1 or rows < 1 then return nil end
     local viewDim = ViewDim() -- 当前查看维度
+    local up = DefaultUpSign() -- 世界 y 轴向上方向
     local cand = {} -- 候选光源格
     local key -- 遍历键
     local rec -- 当前玩家记录
@@ -1032,7 +1041,8 @@ local function CollectHeldTorchLights()
             local rx, ry = tonumber(rec.x), tonumber(rec.y)
             if not dead and rdim == viewDim and rx ~= nil and ry ~= nil then
                 local cc = math.floor((rx - gx) / cell)
-                local cr = math.floor((ry - gy) / cell)
+                local headY = ry + up * headCells * cell -- 从脚底上移到头部中心再取格
+                local cr = math.floor((headY - gy) / cell)
                 if cc >= 0 and cr >= 0 and cc < cols and cr < rows then
                     local pid = tonumber(rec.id) or tonumber(key) or 0 -- 玩家编号
                     cand[#cand + 1] = { pid = pid, col = cc, row = cr }

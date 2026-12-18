@@ -836,6 +836,22 @@ local function IsHostClient()
     end
     return true
 end
+--  当前共同帧是否处于夜间时段（默认 18:00 含到次日 06:00 不含）
+local function NightHours(frame)
+    if type(MCFNight) ~= "table" or type(MCFNight.ClockHour) ~= "function" then return false end
+    local ok, h = MCF_Invoke(MCFNight.ClockHour, frame)
+    if not ok then return false end
+    h = tonumber(h)
+    if h == nil then return false end
+    local cfg = MCFSkyBurn
+    local startH = tonumber(cfg and cfg.nightStartHour) or 18
+    local endH = tonumber(cfg and cfg.nightEndHour) or 6
+    h = math.floor(h) % 24
+    startH = math.floor(startH) % 24
+    endH = math.floor(endH) % 24
+    if startH > endH then return h >= startH or h < endH end
+    return h >= startH and h < endH
+end
 --  头顶往上数 height 格全空才算露天；走出地图上边界也算（上面就是天）
 local function SkyOpen(col, row, up, height)
     if type(Grid) ~= "table" or type(Grid.Grid) ~= "table" or type(Blocks) ~= "table" then
@@ -864,6 +880,11 @@ function M.StepBurn(rec, def, f, unit)
     local key = tostring(def.id or "")
     local short = string.match(key, "^monster_(.+)$") or key
     if cfg.ids[key] ~= true and cfg.ids[short] ~= true then return end
+--  夜间时段不给阳光续火并熄灭已有阳光灼烧，避免 18-6 点仍结算灼烧伤害。
+    if NightHours(f) then
+        M.burn[rec.id] = nil
+        return
+    end
     if type(Grid) ~= "table" or type(Grid.Grid) ~= "table" then return end
     local h = tonumber(def.height)
 --  Register 只留白名单字段，身高实际存在皮肤里（与 BarLift 同一口径）
@@ -895,6 +916,16 @@ function M.StepBurn(rec, def, f, unit)
     if not IsHostClient() then return end
 --  quiet = true：灼烧不掉击退、不给受击僵直，只掉血 + 闪一下
     M.RequestHit(rec.id, math.max(1, math.floor(dps + 0.5)), (rec.facing == -1) and 1 or -1, true)
+end
+--  指定共同帧是否处于燃烧状态（供近战命中与箭矢结算查询）。
+function M.IsBurning(id, frame)
+    if type(M.burn) ~= "table" then return false end
+    local st = M.burn[id]
+    if type(st) ~= "table" then return false end
+    local untilF = tonumber(st.untilF) or 0
+    local ff = tonumber(frame)
+    if ff == nil then return untilF > 0 end
+    return ff < untilF
 end
 --  岩浆接触伤害：泡在岩浆里每 lavaBurnFrames 帧掉一次血（与玩家同一组配置）。
 --  生物没有 actor.inLava，只能按身体上的两个点查液体；只让房主发共同受击事件。
@@ -1480,7 +1511,18 @@ local function ApplyLocalHit(rec, view)
     if type(actor) ~= "table" then return end
     local vitals = MCFPlayers.Vitals
     if type(vitals) ~= "table" or type(vitals.HurtLocal) ~= "function" then return end
-    MCF_Invoke(vitals.HurtLocal, actor, def.attackDamage, "mob:" .. tostring(rec.def or "mob"), tonumber(data.mcfFrame) or 0)
+    local frameNow = tonumber(data.mcfFrame) or 0
+    local source = "mob:" .. tostring(rec.def or "mob")
+    local burnSec = nil
+    if type(MCFSkyBurn) == "table" then
+        local sec = tonumber(MCFSkyBurn.contactBurnSeconds)
+        if sec ~= nil and sec > 0 and M.IsBurning(rec.id, frameNow) then burnSec = sec end
+    end
+    if burnSec ~= nil then
+        MCF_Invoke(vitals.HurtLocal, actor, def.attackDamage, source, frameNow, 0, burnSec)
+    else
+        MCF_Invoke(vitals.HurtLocal, actor, def.attackDamage, source, frameNow)
+    end
 end
 --  村民死亡音效：按 mobId 记账，每只只播一次（Reset 清表）。
 --  记账不能挂在 view 上：view 会随维度切换 / 播完被销毁。

@@ -244,12 +244,12 @@ function LoadUI.Update(frame)
     -- 只有显式关掉加载界面（LoadScreen == false）才整体跳过；
     -- nil / 缺字段一律当成"开着"。
     if type(cfg) == "table" and cfg.LoadScreen == false then return end
-    -- 投票页与加载界面共用这条驱动：界面当前没显示时投票页也要照常步进
-    LoadUI.RefreshVote()
+    -- 屏幕尺寸未就绪时 Show 会跳过；先确保加载界面（以及根控件）按实测尺寸建好，再驱动投票页
     if not LoadUI.shown then
         if type(LoadUI.EnsureShown) == "function" then LoadUI.EnsureShown() end
-        if not LoadUI.shown then return end
     end
+    LoadUI.RefreshVote()
+    if not LoadUI.shown then return end
     local now = tonumber(frame) or 0
     if LoadUI.shownAtFrame == nil then LoadUI.shownAtFrame = now end
     -- 诊断行里的帧号沿用物理帧口径（字段含义与旧实现一致）

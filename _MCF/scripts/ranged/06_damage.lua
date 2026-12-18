@@ -246,7 +246,25 @@ function DM.OnHitPlayer(rec, hit, frame)
     local punchLv = math.floor(tonumber(rec.punch) or 0)
     if punchLv > 2 then punchLv = 2 end
     local hitSource = (punchLv > 0) and ("arrow_punch" .. tostring(punchLv)) or "arrow"
-    local ok, err = MCF_Invoke(sender, hit.pid, dmg, hitSource, frame or 0, dir)
+    local igniteSec = nil
+    if rec.mobShot == true then
+        local burning = (rec.mobBurn == true)
+        if not burning and type(MCFMob) == "table" and type(MCFMob.IsBurning) == "function" then
+            local okB, b = MCF_Invoke(MCFMob.IsBurning, rec.mobId, frame)
+            burning = (okB and b == true)
+        end
+        if burning then
+            local sec = (type(MCFSkyBurn) == "table") and tonumber(MCFSkyBurn.contactBurnSeconds) or nil
+            if sec == nil or sec <= 0 then sec = 3.0 end
+            igniteSec = sec
+        end
+    end
+    local ok, err
+    if igniteSec ~= nil then
+        ok, err = MCF_Invoke(sender, hit.pid, dmg, hitSource, frame or 0, dir, igniteSec)
+    else
+        ok, err = MCF_Invoke(sender, hit.pid, dmg, hitSource, frame or 0, dir)
+    end
     if not ok then
         PJ.Warn("hitfail", "SendHit failed: " .. tostring(err))
     end

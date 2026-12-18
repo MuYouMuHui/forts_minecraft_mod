@@ -327,13 +327,14 @@ function Camera.Begin()
     Camera.Lock()
 end
 -- 每帧把镜头推到 (x, y)（世界坐标）
-function Camera.Follow(x, y, force)
+function Camera.Follow(x, y, force, direct)
     if not Camera.Available() then return false end
     if x == nil or y == nil then return false end
     if not Camera.active then Camera.Begin() end
     if not Camera.active then return false end
 -- 目标几乎没动、缩放也没变就不写，省掉每帧两次跨引擎调用
     local eps = tonumber(Camera.FOLLOW_EPS) or DEFAULT.FOLLOW_EPS
+    if direct then eps = 0.05 end
     local moved = force or Camera.lastX == nil
         or math.abs(x - Camera.lastX) >= eps or math.abs(y - Camera.lastY) >= eps
     if not moved and not Camera.zoomDirty then return true end
@@ -342,11 +343,11 @@ function Camera.Follow(x, y, force)
     local zoom = Camera.GetZoom()
     local ok = MCF_Invoke(SetNamedScreenByZoom, Camera.FOLLOW_NAME, { x = x, y = y, z = 0 }, zoom)
     if not ok then return false end
--- dur = 0：每帧直接对齐，不产生"追过去"的滞后。
--- ease > 0：引擎文档明确写着 easePeriod "0 is jerky, 0.5 is smooth"，
--- 传 0 会让每次重写都硬切一下，慢走时表现为画面左右抽搐。
--- 用一个很小的平滑值既能消抖，又不会让镜头落后人物。
-    local ease = tonumber(Camera.FOLLOW_EASE) or DEFAULT.FOLLOW_EASE
+-- 物理帧直连：镜头与人物 rig/血条使用同一物理坐标，不叠加额外的 25Hz 缓动
+    local ease = 0
+    if not direct then
+        ease = tonumber(Camera.FOLLOW_EASE) or DEFAULT.FOLLOW_EASE
+    end
     MCF_Invoke(RestoreScreen, Camera.FOLLOW_NAME, 0, ease, true)
     return true
 end

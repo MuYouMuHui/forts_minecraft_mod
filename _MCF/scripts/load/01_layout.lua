@@ -382,6 +382,11 @@ function LoadUI.Show()
     if Panel ~= nil and type(Panel.MeasureScreen) == "function" then
         Panel.MeasureScreen(false)
     end
+-- 真实屏幕尺寸还没量完：本帧不建任何控件，避免用兜底 1600x900 先闪出一帧过大偏位的面板
+    if type(MCF_ScreenMeasured) == "function" and MCF_ScreenMeasured() ~= true then
+        LoadUI.shown = false
+        return
+    end
     LoadUI.DeleteControls()
     local cfg, panelCfg, width, height = __MCF_SCOPE.Layout()
     -- 自适应缩放：面板按实测屏幕等比缩小后居中，所有子控件坐标同步换算
@@ -475,6 +480,7 @@ function LoadUI.Show()
     LoadUI.shown = true
     if Panel ~= nil then
         Panel.BUILT_OX, Panel.BUILT_OY = Panel.ScreenOrigin()
+        Panel.BUILT_K = (type(Panel.FitScale) == "function") and Panel.FitScale() or 1
     end
     LoadUI.frameCounter = 0
     LoadUI.shownFrames = 0

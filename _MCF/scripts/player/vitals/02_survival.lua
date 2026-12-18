@@ -1109,17 +1109,17 @@ function __MCF_SCOPE.V.LocalReset()
     __MCF_SCOPE.Local.aimSide = nil
     __MCF_SCOPE.V.ResetFall()
 end
-function __MCF_SCOPE.SendHit(pid, damage, source, frame, kb)  -- 所有伤害请求带上共同可校验的攻击者身份
+function __MCF_SCOPE.SendHit(pid, damage, source, frame, kb, igniteSeconds)  -- 所有伤害请求带上共同可校验的攻击者身份
     if MCFNet == nil or type(MCFNet.SendHit) ~= "function" then return false end
-    return MCFNet.SendHit(pid, damage, source, frame, kb)
+    return MCFNet.SendHit(pid, damage, source, frame, kb, igniteSeconds)
 end
 __MCF_SCOPE.V.SendHit = __MCF_SCOPE.SendHit
 -- 本机主动扣自己的血（调试 / 摔伤 / 环境伤害都走这里）
-function __MCF_SCOPE.V.HurtLocal(actor, damage, source, frame)
+function __MCF_SCOPE.V.HurtLocal(actor, damage, source, frame, kb, igniteSeconds)
     if type(actor) ~= "table" then return false end
     local pid = actor.playerId or actor.id
     if pid == nil then return false end
-    return __MCF_SCOPE.SendHit(pid, damage, source, frame)
+    return __MCF_SCOPE.SendHit(pid, damage, source, frame, kb, igniteSeconds)
 end
 -- 击退
 function __MCF_SCOPE.LocalActorByPid(pid)

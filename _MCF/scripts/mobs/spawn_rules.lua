@@ -7,13 +7,13 @@ local DEFAULTS = {
     DayAnimalWeight = 1.0,
     DayMonsterWeight = 1.0,
     NightAnimalWeight = 0.0,
-    NightMonsterMul = 3.0,
+    NightMonsterMul = 10.0,
     NightSpawnAnywhere = true,
     NightThreshold = 0.5,
     BloodmoonNightWeight = 3.0,
     BloodmoonCoef = 0.1,
-    MaxBatchPerTick = 8,
-    MaxCredit = 8.0,
+    MaxBatchPerTick = 10,
+    MaxCredit = 10.0,
 }
 -- 血月筑城难度偏移兜底（困难 3 倍）
 local DEFAULT_DIFFICULTY_OFFSET = { easy = 1.0, normal = 2.0, hard = 3.0, extreme = 4.0, doom = 5.0 }
@@ -93,7 +93,7 @@ function R.BloodmoonWeight(st)
     local w = day * Num("BloodmoonNightWeight", 3.0) * offset * Num("BloodmoonCoef", 0.1)
     return w, { day = day, difficulty = diff, offset = offset }
 end
--- 怪物刷新权重：白天正常；夜晚普通模式 3 倍；血月筑城夜晚按天数公式
+-- 怪物刷新权重：白天正常；夜晚普通模式按 NightMonsterMul（默认 10 倍）；血月筑城夜晚按天数公式
 function R.MonsterWeight(frame)
     local night, mode, st = R.IsNight(frame)
     local base = Num("DayMonsterWeight", 1.0)
@@ -102,7 +102,7 @@ function R.MonsterWeight(frame)
         local w, info = R.BloodmoonWeight(st)
         return w, true, mode, "bloodmoon", info
     end
-    return base * Num("NightMonsterMul", 3.0), true, mode, "night"
+    return base * Num("NightMonsterMul", 10.0), true, mode, "night"
 end
 -- 动物刷新权重：白天正常；夜晚为 0（停止自然刷新）
 function R.AnimalWeight(frame)
@@ -120,13 +120,13 @@ function R.SpawnAnywhere(frame)
 end
 -- 单次补刷新最多尝试数
 function R.MaxBatch()
-    local n = math.floor(Num("MaxBatchPerTick", 8))
+    local n = math.floor(Num("MaxBatchPerTick", 10))
     if n < 1 then n = 1 end
     return n
 end
 -- 小数权重累积上限
 function R.MaxCredit()
-    local n = Num("MaxCredit", 8.0)
+    local n = Num("MaxCredit", 10.0)
     if n < 1 then n = 1 end
     return n
 end

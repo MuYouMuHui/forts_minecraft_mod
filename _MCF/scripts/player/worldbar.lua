@@ -10,6 +10,12 @@ local DEFAULTS = {
     prefix = "MCFP_WB_",
     trackSuffix = "_T",
     fillSuffix = "_F",
+-- 玩家名称文本控件配置
+    showName = true,
+    nameSuffix = "_N",
+    nameStyle = "Normal",
+    nameGap = 6,
+    nameZOffset = 1,
 -- 纯白可乘色精灵：MCF_GRID_TEX 是 8x8 纯白图，铺开就是纯色块
     sprite = "MCF_GRID_TEX",
 -- 世界尺寸（世界单位；1 格 = 128）
@@ -17,10 +23,9 @@ local DEFAULTS = {
     height = 9,
 -- 相对人物脚底向上多少世界单位（要高于人物贴图 ≈ 1.9 格）
     offsetY = 268,
--- 层深：世界层里"数值越大越靠前"（方块 -210 / 裂纹 -205 / 遮罩 -206 / 透视 -200）。
--- -100 是引擎文档里"画在地形之上"的临界值，取它 = 血条永远盖在所有纹理最上面
--- （用户反馈：血条被方块/遮罩贴图挡在后面看不见）。
-    z = -100,
+-- 层深：世界层控件 z 数值越大越靠前（方块 -210，遮罩 -206）；
+-- 血条取 1000 压过方块与遮罩，名称再 +1 压在血条之上。
+    z = 1000,
 -- 只显示本机队伍的人物
     localTeamOnly = false,
 -- 满血时隐藏（只看得到受过伤的）
@@ -44,8 +49,11 @@ local DEFAULTS = {
     },
 }
 Bar.settings = DEFAULTS
--- 本机缓存：stableId -> { x, y, z, width, height, fraction, visible, track, fill, teamId, localTeam }
+-- 本机缓存：stableId -> { x, y, z, width, height, fraction, visible, track, fill, name, nameClient, teamId, localTeam }
 Bar.cache = {}
+Bar.diag = { remaining = 120, started = false, lastX = nil }
+local PHYSICS_PERIOD = 1 / 25
+local MOTION_TELEPORT2 = 512 * 512
 Bar.built = 0
 Bar.frames = 0
 local function Num(v, fallback, lo, hi)
@@ -54,6 +62,68 @@ local function Num(v, fallback, lo, hi)
     if lo ~= nil and n < lo then n = lo end
     if hi ~= nil and n > hi then n = hi end
     return n
+end
+-- 统一显示帧时间差为秒，兼容引擎毫秒与测试秒两种输入
+local function DeltaSeconds(value, fallback)
+    local dt = tonumber(value)
+    if dt == nil or dt ~= dt then return fallback end
+    if dt > 1 then dt = dt / 1000 end
+    if dt < 0 then dt = 0 elseif dt > 0.25 then dt = 0.25 end
+    return dt
+end
+-- 显示帧目标追踪：每 5 个物理帧采样一次目标坐标，OnUpdate 用真实 dt 线性平滑靠近
+local SAMPLE_PHYSICS_FRAMES = 5
+local SAMPLE_SECONDS = SAMPLE_PHYSICS_FRAMES * PHYSICS_PERIOD
+Bar.motion = {}
+local function MotionPosition(key, x, y, timeDelta, physicsFrame)
+    x = tonumber(x) or 0
+    y = tonumber(y) or 0
+    local frame = tonumber(physicsFrame)
+    if frame == nil then
+        Bar.motion[key] = nil
+        return x, y, 1
+    end
+    local dt = DeltaSeconds(timeDelta, 1 / 60)
+    local st = Bar.motion[key]
+    if st == nil then
+        st = {
+            sampleFrame = frame, drawX = x, drawY = y,
+            fromX = x, fromY = y, toX = x, toY = y, alpha = 1, idle = false,
+        }
+        Bar.motion[key] = st
+        return x, y, 1
+    end
+    local jx, jy = x - st.drawX, y - st.drawY
+    local jumped = (frame < st.sampleFrame) or (jx * jx + jy * jy > MOTION_TELEPORT2)
+    if jumped then
+        st.sampleFrame = frame
+        st.drawX, st.drawY = x, y
+        st.fromX, st.fromY = x, y
+        st.toX, st.toY = x, y
+        st.alpha = 1
+        st.idle = false
+        return x, y, 1
+    end
+    local changed = (x ~= st.toX or y ~= st.toY)
+    if frame - st.sampleFrame >= SAMPLE_PHYSICS_FRAMES or (st.idle == true and changed) then
+        st.sampleFrame = frame
+        if changed then
+            st.fromX, st.fromY = st.drawX, st.drawY
+            st.toX, st.toY = x, y
+            st.alpha = 0
+            st.idle = false
+        elseif st.alpha >= 1 then
+            st.idle = true
+        end
+    end
+    if st.alpha < 1 then
+        local alpha = st.alpha + dt / SAMPLE_SECONDS
+        if alpha > 1 then alpha = 1 end
+        st.alpha = alpha
+        st.drawX = st.fromX + (st.toX - st.fromX) * alpha
+        st.drawY = st.fromY + (st.toY - st.fromY) * alpha
+    end
+    return st.drawX, st.drawY, st.alpha
 end
 local function SubLog(msg)
     if type(Log) == "function" then
@@ -101,6 +171,11 @@ function Bar.ApplySettings(cfg)
         if type(cfg.prefix) == "string" and cfg.prefix ~= "" then s.prefix = cfg.prefix end
         if type(cfg.trackSuffix) == "string" then s.trackSuffix = cfg.trackSuffix end
         if type(cfg.fillSuffix) == "string" then s.fillSuffix = cfg.fillSuffix end
+        s.showName = (cfg.showName ~= false)
+        if type(cfg.nameSuffix) == "string" and cfg.nameSuffix ~= "" then s.nameSuffix = cfg.nameSuffix end
+        if type(cfg.nameStyle) == "string" and cfg.nameStyle ~= "" then s.nameStyle = cfg.nameStyle end
+        s.nameGap = Num(cfg.nameGap, s.nameGap, -4096, 4096)
+        s.nameZOffset = Num(cfg.nameZOffset, s.nameZOffset, -100000, 100000)
         if type(cfg.sprite) == "string" and cfg.sprite ~= "" then s.sprite = cfg.sprite end
         s.trackColour = CopyColour(cfg.trackColour, s.trackColour)
         if type(cfg.colours) == "table" then
@@ -111,9 +186,8 @@ function Bar.ApplySettings(cfg)
             }
         end
     end
+    Bar.Clear()
     Bar.settings = s
--- 配置变了：清缓存，下一帧按新尺寸重建
-    Bar.cache = {}
     return s
 end
 -- 工具
@@ -130,6 +204,23 @@ local function WithWorldFrame(fn)
     end
     local ok, err = MCF_Invoke(fn)
     if not ok then SubLogFile("world frame call failed: " .. tostring(err)) end
+    if previous ~= nil and type(SetControlFrame) == "function" then
+        MCF_Invoke(SetControlFrame, previous)
+    end
+end
+-- 名称文字走屏幕层：世界层文本即使 z 再大也会被方块 sprite 盖住，屏幕层不受方块深度影响
+local function WithScreenFrame(fn)
+    if type(fn) ~= "function" then return end
+    local previous = nil
+    if type(GetControlFrame) == "function" then
+        local ok, value = MCF_Invoke(GetControlFrame)
+        if ok then previous = value end
+    end
+    if type(SetControlFrame) == "function" then
+        MCF_Invoke(SetControlFrame, (FRAME_SCREEN ~= nil) and FRAME_SCREEN or 0)
+    end
+    local ok, err = MCF_Invoke(fn)
+    if not ok then SubLogFile("screen frame call failed: " .. tostring(err)) end
     if previous ~= nil and type(SetControlFrame) == "function" then
         MCF_Invoke(SetControlFrame, previous)
     end
@@ -159,16 +250,40 @@ end
 function Bar.Name(id, suffix)
     return Bar.settings.prefix .. tostring(id) .. suffix
 end
+-- 纵轴正方向：-1 表示 y 向下为下、向上为负，1 表示 y 向上为正
+local function UpSign()
+    if type(MCFActors) == "table" and type(MCFActors.UpSign) == "function" then
+        local ok, v = MCF_Invoke(MCFActors.UpSign)
+        if ok and (v == 1 or v == -1) then return v end
+    end
+    return -1
+end
 -- 血条左上角的世界坐标（水平居中于人物，向上偏移）
 local function BarPoint(actor, width, offsetY, z)
     local x = tonumber(actor.x) or 0
     local y = tonumber(actor.y) or 0
-    local sup = -1
-    if type(MCFActors) == "table" and type(MCFActors.UpSign) == "function" then
-        local ok, v = MCF_Invoke(MCFActors.UpSign)
-        if ok and (v == 1 or v == -1) then sup = v end
-    end
-    return x - width * 0.5, y + sup * offsetY, z
+    return x - width * 0.5, y + UpSign() * offsetY, z
+end
+-- 名称文本底边中点的世界坐标（与血条同一纵轴和抬升）
+local function NamePoint(actor, offsetY, z)
+    local x = tonumber(actor.x) or 0
+    local y = tonumber(actor.y) or 0
+    return x, y + UpSign() * offsetY, z
+end
+-- 名称文本底边中点的屏幕坐标：世界坐标经 WorldToScreen 投影，每显示帧重算跟随镜头
+local function NameScreen(actor, offsetY, z)
+    local wx, wy = NamePoint(actor, offsetY, z)
+    if type(WorldToScreen) ~= "function" then return nil, nil, z end
+    local ok, pt = MCF_Invoke(WorldToScreen, { x = wx, y = wy, z = 0 })
+    if not ok or type(pt) ~= "table" then return nil, nil, z end
+    local sx, sy = tonumber(pt.x), tonumber(pt.y)
+    if sx == nil or sy == nil then return nil, nil, z end
+    return sx, sy, z
+end
+-- 屏幕坐标文本锚点：底边居中，缺常量时退回引擎枚举值 4
+local function NameAnchor()
+    if ANCHOR_BOTTOM_CENTER ~= nil then return ANCHOR_BOTTOM_CENTER end
+    return 4
 end
 -- 按人物与本机的关系选颜色（自己 / 友军 / 敌军）
 -- target = NormalizeTarget 归一化后的对象（一定有 teamId，通常有 playerId）
@@ -213,15 +328,124 @@ local function ControlExistsSafe(parent, name)
     if not ok then return nil end
     return exists == true
 end
+local function OwnerClientOf(target)
+    if type(target) ~= "table" or target.mob ~= nil or target.isTestDummy == true then return nil end
+    local pid = tonumber(target.playerId)
+    if pid == nil or pid < 1 then return nil end
+    local rec = nil
+    if type(P.RawRecord) == "function" then
+        local ok, got = MCF_Invoke(P.RawRecord, pid)
+        if ok and type(got) == "table" then rec = got end
+    end
+    if rec ~= nil and rec.isTestDummy == true then return nil end
+    local owner = nil
+    if rec ~= nil then owner = tonumber(rec.owner) end
+-- 旧记录缺少 owner 时按 playerId = clientIndex * 10000 + actorId 反推
+    if owner == nil then owner = math.floor(pid / 10000) end
+    if owner == nil or owner < 0 or owner ~= math.floor(owner) then return nil end
+    return math.floor(owner)
+end
+-- 按 0 基客户端槽位查 GetClientTable 条目：优先显式 clientIndex，其次 1 基 ClientId 键
+local function FindClientEntry(owner, tbl)
+    local idx = math.floor(tonumber(owner) or -1)
+    if idx < 0 or type(tbl) ~= "table" then return nil, nil end
+    for k, v in pairs(tbl) do
+        if type(v) == "table" then
+            local slot = tonumber(v.clientIndex or v.index or v.slot or v.localIndex)
+            if slot ~= nil and math.floor(slot) == idx then return v, k end
+        end
+    end
+-- Forts 客户端槽位从 0 开始、ClientId 从 1 开始，表键就是 ClientId
+    local key = idx + 1
+    local entry = tbl[key]
+    if type(entry) == "table" then return entry, key end
+    return nil, key
+end
+-- 解析真实 ClientId；原版 GetClientTable 只保证 teamId，键才是 1 基 ClientId
+local function ResolveClientId(owner, tbl)
+    local idx = math.floor(tonumber(owner) or -1)
+    if idx < 0 then return nil end
+    local entry, key = FindClientEntry(idx, tbl)
+    if type(entry) == "table" then
+        local idv = tonumber(entry.id or entry.clientId or key)
+        if idv ~= nil then return math.floor(idv) end
+    end
+    return idx + 1
+end
+-- 从 GetClientTable 查客户端名称与真实 ClientId；拿不到名称时回退 owner 序号占位
+local function ResolveClientLabel(owner)
+    local idx = tonumber(owner)
+    if idx == nil then return "", nil end
+    local text, cid = "", nil
+    local tbl = nil
+    if type(GetClientTable) == "function" then
+        local ok, got = MCF_Invoke(GetClientTable)
+        if ok and type(got) == "table" then tbl = got end
+    end
+    cid = ResolveClientId(idx, tbl)
+    local entry = FindClientEntry(idx, tbl)
+    if type(entry) == "table" then
+        local keys = { "name", "clientName", "playerName", "displayName" }
+        local i
+        for i = 1, #keys do
+            local v = entry[keys[i]]
+            if type(v) == "string" and v ~= "" then text = v; break end
+        end
+    end
+    return text, cid
+end
+-- 调用文档接口把文本控件内容设为指定客户端名称；优先直接写解析到的名称，其次 SetControlTextToClientName
+local function SetNameClient(controlName, ownerIndex)
+    if controlName == nil then return false end
+    local text, clientId = ResolveClientLabel(ownerIndex)
+    local applied = false
+    WithScreenFrame(function()
+        if text ~= "" and type(SetControlText) == "function" then
+            local okT = MCF_Invoke(SetControlText, "", controlName, text)
+            if okT then applied = true end
+        end
+        if not applied and clientId ~= nil and type(SetControlTextToClientName) == "function" then
+            local ok = MCF_Invoke(SetControlTextToClientName, "", controlName, clientId)
+            if ok then applied = true end
+        end
+    end)
+    return applied
+end
+-- 创建屏幕坐标名称文本控件并尝试写入客户端名称
+local function CreateNameControl(id, x, y, z, style, ownerIndex)
+    if type(AddTextControl) ~= "function" then
+        return nil, false
+    end
+    local name = Bar.Name(id, Bar.settings.nameSuffix)
+    local resolved = ResolveClientLabel(ownerIndex)
+    local initial = resolved
+    if initial == "" then initial = "P" .. tostring((tonumber(ownerIndex) or 0) + 1) end
+    local created = false
+    WithScreenFrame(function()
+-- 同名残留先删，避免重复创建静默失败
+        if type(DeleteControl) == "function" then MCF_Invoke(DeleteControl, "", name) end
+        MCF_Invoke(AddTextControl, "", name, initial, NameAnchor(),
+            { x = x, y = y, z = z }, false, style)
+        if ControlExistsSafe("", name) == true then created = true end
+    end)
+    if not created then return nil, false end
+    return name, SetNameClient(name, ownerIndex)
+end
 local function DeleteBar(id)
     local cache = Bar.cache[id]
     if cache == nil then return end
     Bar.cache[id] = nil
+    Bar.motion[id] = nil
     if type(DeleteControl) ~= "function" then return end
     WithWorldFrame(function()
         MCF_Invoke(DeleteControl, "", cache.track)
         MCF_Invoke(DeleteControl, "", cache.fill)
     end)
+    if cache.name ~= nil then
+        WithScreenFrame(function()
+            MCF_Invoke(DeleteControl, "", cache.name)
+        end)
+    end
 end
 local function DrawBar(target, id, hp, hpMax, visible, localTeam, lift, selfPid)
     local s = Bar.settings
@@ -235,7 +459,16 @@ local function DrawBar(target, id, hp, hpMax, visible, localTeam, lift, selfPid)
     if s.hideFull == true and fraction >= 1 then visible = false end
 -- 怪物 / 动物可以带自己的抬升高度（target.liftY），否则用玩家那套 offsetY
     local liftBase = tonumber(target and target.liftY) or s.offsetY
-    local x, y, z = BarPoint(target, width, liftBase + (tonumber(lift) or 0), s.z)
+    local barOffset = liftBase + (tonumber(lift) or 0)
+    local x, y, z = BarPoint(target, width, barOffset, s.z)
+    local nameClient = nil
+    if s.showName ~= false and target ~= nil and target.mob == nil then
+        nameClient = OwnerClientOf(target)
+    end
+    local nameX, nameY, nameZ = nil, nil, nil
+    if nameClient ~= nil then
+        nameX, nameY, nameZ = NameScreen(target, barOffset + s.nameGap, s.nameZOffset)
+    end
     local cache = Bar.cache[id]
     localTeam = tonumber(localTeam) or 0
     if cache == nil then
@@ -278,8 +511,19 @@ local function DrawBar(target, id, hp, hpMax, visible, localTeam, lift, selfPid)
             created = true
         end)
         if not created then return end
+        local nameControl, nameApplied = nil, false
+        if nameClient ~= nil and nameX ~= nil then
+            nameControl, nameApplied = CreateNameControl(id, nameX, nameY, nameZ, s.nameStyle, nameClient)
+            if nameControl ~= nil and type(ShowControl) == "function" then
+                WithScreenFrame(function()
+                    MCF_Invoke(ShowControl, "", nameControl, true)
+                end)
+            end
+        end
         Bar.cache[id] = {
             track = track, fill = fill,
+            name = nameControl, nameClient = (nameApplied and nameClient or nil),
+            nameX = nameX, nameY = nameY, nameZ = nameZ,
             x = x, y = y, z = z, width = width, height = height,
             fraction = fraction, visible = visible,
             teamId = tonumber(target.teamId) or 0, localTeam = localTeam,
@@ -298,6 +542,13 @@ local function DrawBar(target, id, hp, hpMax, visible, localTeam, lift, selfPid)
                 MCF_Invoke(ShowControl, "", cache.fill, visible)
             end
         end)
+        if cache.name ~= nil then
+            WithScreenFrame(function()
+                if type(ShowControl) == "function" then
+                    MCF_Invoke(ShowControl, "", cache.name, visible)
+                end
+            end)
+        end
         cache.visible = visible
     end
     if not visible then return end
@@ -318,6 +569,42 @@ local function DrawBar(target, id, hp, hpMax, visible, localTeam, lift, selfPid)
         end)
         cache.x, cache.y, cache.z = x, y, z
         cache.width, cache.height = width, height
+    end
+-- 名称控件：首次缺失时补建，位置变化时跟随血条移动，客户端号变化时重设名称
+    if nameClient ~= nil and nameX ~= nil then
+        if cache.name == nil then
+            local nameControl, nameApplied = CreateNameControl(id, nameX, nameY, nameZ, s.nameStyle, nameClient)
+            if nameControl ~= nil then
+                cache.name = nameControl
+                cache.nameClient = (nameApplied and nameClient or nil)
+                cache.nameX, cache.nameY, cache.nameZ = nameX, nameY, nameZ
+                if type(ShowControl) == "function" then
+                    WithScreenFrame(function()
+                        MCF_Invoke(ShowControl, "", nameControl, visible)
+                    end)
+                end
+            end
+        end
+        if cache.name ~= nil then
+            if cache.nameX ~= nameX or cache.nameY ~= nameY or cache.nameZ ~= nameZ then
+                WithScreenFrame(function()
+                    if type(SetControlAbsolutePos) == "function" then
+                        MCF_Invoke(SetControlAbsolutePos, "", cache.name,
+                            { x = nameX, y = nameY, z = nameZ })
+                    end
+                end)
+                cache.nameX, cache.nameY, cache.nameZ = nameX, nameY, nameZ
+            end
+            if cache.nameClient ~= nameClient then
+                if SetNameClient(cache.name, nameClient) then cache.nameClient = nameClient end
+            end
+        end
+    elseif cache.name ~= nil then
+        if type(ShowControl) == "function" then
+            WithScreenFrame(function()
+                MCF_Invoke(ShowControl, "", cache.name, false)
+            end)
+        end
     end
 -- 血量比例变化：缩放填充宽度
     if cache.fraction ~= fraction then
@@ -478,16 +765,17 @@ local function NormalizeTarget(t)
     if t.remote ~= nil then
         local r = t.remote
         local pid = tonumber(r.playerId)
-        local teamId = 0
+        local teamId, isDummy = 0, false
         if type(MCFPlayers.RawRecord) == "function" then
             local ok, rec = MCF_Invoke(MCFPlayers.RawRecord, pid)
             if ok and type(rec) == "table" then
                 teamId = tonumber(rec.teamId) or 0
+                isDummy = (rec.isTestDummy == true)
             end
         end
         return {
             key = t.key, x = tonumber(r.x) or 0, y = tonumber(r.y) or 0,
-            teamId = teamId, playerId = pid,
+            teamId = teamId, playerId = pid, isTestDummy = isDummy,
         }
     end
 -- 本机人物：从 State 里拿真对象（List 返回的是快照，没有 teamId/vitals）
@@ -502,10 +790,18 @@ local function NormalizeTarget(t)
         x = tonumber(actor.x) or 0, y = tonumber(actor.y) or 0,
         teamId = tonumber(actor.teamId) or 0,
         playerId = tonumber(actor.playerId),
+        isTestDummy = (actor.isTestDummy == true),
     }
 end
+-- 每 5 物理帧采样目标，显示帧按真实 dt 平滑移动控件
+local function SmoothPosition(t, timeDelta, physicsFrame)
+    local x = tonumber(t.x) or 0
+    local y = tonumber(t.y) or 0
+    if t.mob ~= nil then return x, y, 1 end
+    return MotionPosition(t.key, x, y, timeDelta, physicsFrame)
+end
 -- 每显示帧入口（由 script.lua 的 OnUpdate 调用）
-function Bar.OnFrame(timeDelta)
+function Bar.OnFrame(timeDelta, interpolationFactor, physicsFrame, displayTick)
     local s = Bar.settings
     if s.enabled ~= true then
         Bar.Clear()
@@ -530,8 +826,8 @@ function Bar.OnFrame(timeDelta)
             local chp, chpMax = HealthOf(controlled)
             local cratio = 1
             if chpMax > 0 then cratio = chp / chpMax end
-            local okL, vL = MCF_Invoke(SRB.WorldBeatStep,
-                tonumber(timeDelta) or (1 / 60), cratio)
+            local dt = DeltaSeconds(timeDelta, 1 / 60)
+            local okL, vL = MCF_Invoke(SRB.WorldBeatStep, dt, cratio)
             if okL and type(vL) == "number" and vL == vL then lift = vL end
         end
     end
@@ -565,6 +861,8 @@ function Bar.OnFrame(timeDelta)
         end
 -- 死亡 / 没有血量上限：不画
         local visible = (hpMax > 0) and (hp > 0) and (t.actor == nil or t.actor.vitalsDown ~= true)
+        local sx, sy = SmoothPosition(t, timeDelta, physicsFrame)
+        t.x, t.y = sx, sy
         if visible and s.hideMasked ~= false and MaskedAt(t.x, t.y) then
             visible = false
         end
@@ -595,6 +893,9 @@ function Bar.OnFrame(timeDelta)
     if stale ~= nil then
         for i = 1, #stale do DeleteBar(stale[i]) end
     end
+    for id in pairs(Bar.motion) do
+        if not seen[id] then Bar.motion[id] = nil end
+    end
 end
 -- 换局 / 关闭界面：清掉全部血条控件
 function Bar.Clear()
@@ -602,6 +903,7 @@ function Bar.Clear()
     for id in pairs(Bar.cache) do ids[#ids + 1] = id end
     for i = 1, #ids do DeleteBar(ids[i]) end
     Bar.cache = {}
+    Bar.motion = {}
     Bar.built = 0
 end
 -- 调试：当前血条数量

@@ -1550,6 +1550,9 @@ function MON.FireArrow(rec, def, c, px, py, frame, unit)
 --   多人局会各端各发一次事件 = 一箭扣 N 次血）。
     arrow.mobShot = true
     arrow.damage = Num(c.damage, 3)
+    arrow.mobId = rec.id
+    arrow.mobBurn = (type(MCFMob) == "table" and type(MCFMob.IsBurning) == "function"
+        and MCFMob.IsBurning(rec.id, frame) == true)
     PlaySkeletonShot(rec, frame)
     return true
 end
@@ -2078,7 +2081,14 @@ local function FarFromMonsters(x, unit)
     local minGap = MON.MIN_GAP * unit
     if type(list) == "table" then
         for _, rec in pairs(list) do
-            if type(rec) == "table" and rec.alive == true then
+--  只统计同一维度的存活怪物，动物和村民不参与刷怪间距排斥
+            local dim = nil
+            if type(rec) == "table" then
+                dim = tonumber(rec.dim)
+                if dim == nil then dim = tonumber(rec.worldIndex) end
+            end
+            if type(rec) == "table" and rec.alive == true and rec.tag == "monster"
+                and (dim == nil or math.floor(dim) == 0) then
                 local rx = tonumber(rec.x)
                 if rx ~= nil and math.abs(rx - x) < minGap then return false end
             end

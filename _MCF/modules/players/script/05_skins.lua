@@ -527,9 +527,25 @@ function MCFActors.Update(frame)
         end
     end
 end
+-- OnUpdate 第一参是物理插值时间（秒）；用相邻显示帧差值还原真实 delta（秒）
+local function DisplaySeconds(time)
+    local now = tonumber(time)
+    if now == nil or now ~= now then return 1 / 60 end
+    if now > 1000 then now = now / 1000 end
+    local last = tonumber(__MCF_SCOPE.State.lastDisplayTime)
+    __MCF_SCOPE.State.lastDisplayTime = now
+    if last == nil then return 1 / 60 end
+    local dt = now - last
+    if dt <= 0 or dt > 0.25 then return 1 / 60 end
+    return dt
+end
 -- 渲染帧：背包的鼠标跟随 / 悬停提示只影响本机表现
-function MCFActors.OnUpdate(timeDelta)
+function MCFActors.OnUpdate(timeDelta, interpolationFactor)
     if __MCF_SCOPE.ScriptDisabled() then return end
+    local dtSec = DisplaySeconds(timeDelta)
+    timeDelta = dtSec * 1000
+    local displayTick = (tonumber(__MCF_SCOPE.State.displayTick) or 0) + 1
+    __MCF_SCOPE.State.displayTick = displayTick
 -- 皮肤面板：延迟显示 / 隐藏 / 头像补建都在显示帧兑现（见 04_movement 的
 -- SkinPanelFrameTick 注释——按键回调里建控件会被引擎丢，且不能碰世界帧）
     if __MCF_SCOPE.State.skinPanel ~= nil then
@@ -633,7 +649,8 @@ function MCFActors.OnUpdate(timeDelta)
 -- 世界血条（头顶血条）：画在每个"人物 / 远端 ghost"头上
         if MCFPlayers ~= nil and type(MCFPlayers.WorldBar) == "table"
             and type(MCFPlayers.WorldBar.OnFrame) == "function" then
-            MCF_Invoke(MCFPlayers.WorldBar.OnFrame, timeDelta)
+            MCF_Invoke(MCFPlayers.WorldBar.OnFrame, timeDelta, interpolationFactor,
+                __MCF_SCOPE.State.engineFrame, displayTick)
         end
 -- 攻击蓄力条：跟随鼠标的白色进度条
         if MCFPlayers ~= nil and type(MCFPlayers.AttackBar) == "table"

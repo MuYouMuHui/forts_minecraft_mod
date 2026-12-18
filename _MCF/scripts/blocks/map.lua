@@ -470,6 +470,16 @@ local function SkyStepSign()
     end
     return -1
 end
+function Blocks.BelowCell(col, row)
+    return col, row - SkyStepSign()
+end
+function Blocks.HasSolidSupport(col, row)
+    if col == nil or row == nil then return false end
+    local belowCol, belowRow = Blocks.BelowCell(col, row)
+    if not GridGrid.InRange(belowCol, belowRow) then return false end
+    local belowDef = Blocks.byId[Blocks.At(belowCol, belowRow)]
+    return belowDef ~= nil and belowDef.solid == true
+end
 -- 支撑破坏：上方那格如果是“需要支撑”的植物，而当前写入的方块名不在它的
 -- support 白名单里，就把植物一起移除。菌 / 菌索 / 苗 / 藤都靠这条规则。
 -- supportGone = true 用于“支撑格被挖掉”的场合：此时白名单天然包含被挖的方块名，
@@ -500,6 +510,15 @@ local function RemoveHangingBelow(col, row, silent, source, heldTool, heldEnch)
     local belowDef = Blocks.byId[Blocks.At(col, belowRow)]
     if belowDef ~= nil and belowDef.hangs == true then
         Blocks.Remove(col, belowRow, silent, source, heldTool, heldEnch)
+    end
+end
+-- 依赖下方实心支撑的方块（火把）：下方格被拆除或改成非实心时一并移除。
+local function RemoveRestingAbove(col, row, silent, source, heldTool, heldEnch)
+    local aboveRow = row + SkyStepSign()
+    if not GridGrid.InRange(col, aboveRow) then return end
+    local aboveDef = Blocks.byId[Blocks.At(col, aboveRow)]
+    if aboveDef ~= nil and aboveDef.restsOnSolid == true then
+        Blocks.Remove(col, aboveRow, silent, source, heldTool, heldEnch)
     end
 end
 -- 方块总数硬上限（0 = 不封顶）：饥饿游戏每局 9000 格。
@@ -540,6 +559,9 @@ function Blocks.Place(col, row, blockType, layer)
 -- 每个客户端各自掉一份植物（Place 没有 silent 参数可透传）。
         RemoveUnsupportedAbove(col, row, newDef and newDef.name, true, "place")
         RemoveHangingBelow(col, row, true, "place")
+        if newDef == nil or newDef.solid ~= true then
+            RemoveRestingAbove(col, row, true, "place", nil, nil)
+        end
     end
     if old == nil then
 -- 新的一块：占一个槽位、发一个 id、总数 +1
@@ -834,6 +856,7 @@ function Blocks.Remove(col, row, silent, source, heldTool, heldEnch)
 -- 支撑格没了（不是被换成别的方块）：上方植物必须一起掉，不能再按白名单放行
         RemoveUnsupportedAbove(col, row, def.name, silent, source, heldTool, true, heldEnchTable)
         RemoveHangingBelow(col, row, silent, source, heldTool, heldEnchTable)
+        RemoveRestingAbove(col, row, silent, source, heldTool, heldEnchTable)
     end
 -- 草方块上面的树苗跟着草一起被破坏：
 -- 行号大的方向不一定是天空，用地形模块算出来的 skyStep 判断“上方”。

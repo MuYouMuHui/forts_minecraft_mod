@@ -753,15 +753,34 @@ local function StampBlueprint(bp, def, baseCol, baseRow, dir, seed)
     return cells, mirror
 end
 -- put saplings on grass blocks, capped per biome
--- 等于每秒平均冒出 10 棵树苗，挖掉的格子几秒内又被种回去，看着像"原地复活"。
--- 现在改成每个刷新波次只随机探几个格子（位置随帧变化，像在地图上乱走），
--- 并且每列种完进冷却，同一格短时间内不会再长。
+-- 每波只做预算数量的随机列探测（全图合计，不再每个群系各跑一遍）；
+-- 预算按地图列数相对参考列数缩放，小图降频、大图保持树木密度。
 local SAPLING_WAVE_FRAMES = math.max(1, math.floor((tonumber(CFG.saplingWaveSeconds) or 2) * FPS))  -- 波次间隔由 config 的 saplingWaveSeconds 决定
-local SAPLING_PROBES = math.max(1, math.floor(tonumber(CFG.saplingProbes) or 8))  -- 每波随机探几格
+local SAPLING_PROBES = math.max(1, math.floor(tonumber(CFG.saplingProbes) or 8))  -- 参考地图每波总探测数
+local SAPLING_REF_COLUMNS = math.max(1, tonumber(CFG.saplingReferenceColumns) or 161)  -- 参考地图列数（标准图 161 列）
+local SAPLING_MIN_MAP_SCALE = math.max(0.1, tonumber(CFG.saplingMinMapScale) or 0.40)  -- 小图缩放下限
+local SAPLING_MAX_MAP_SCALE = math.max(SAPLING_MIN_MAP_SCALE, tonumber(CFG.saplingMaxMapScale) or 1.75)  -- 大图缩放上限
 local SAPLING_PROBE_CHANCE = tonumber(CFG.saplingProbeChance) or 0.25  -- 被探到的格子成为树苗的概率
 local SAPLING_CAP_SCALE = math.max(0.1, tonumber(CFG.saplingCapScale) or 1.4)  -- 各群系树苗上限的倍率
 local SAPLING_COOLDOWN_MIN = math.max(1, math.floor((tonumber(CFG.saplingCooldownMinSeconds) or 30) * FPS))  -- 种过之后这一列多久内不再种（最短）
 local SAPLING_COOLDOWN_MAX = math.max(1, math.floor((tonumber(CFG.saplingCooldownMaxSeconds) or 90) * FPS))
+-- 地图大小缩放系数：按列数 / 参考列数，夹在 [min, max] 之间
+local function SaplingMapScale(columns)
+    local cols = tonumber(columns) or 0
+    if cols <= 0 then return 1 end
+    local s = cols / SAPLING_REF_COLUMNS
+    if s < SAPLING_MIN_MAP_SCALE then s = SAPLING_MIN_MAP_SCALE end
+    if s > SAPLING_MAX_MAP_SCALE then s = SAPLING_MAX_MAP_SCALE end
+    return s
+end
+-- 每波总探测预算：至少 1 次，随地图宽度单调缩放
+local function SaplingProbeBudget(columns)
+    local budget = math.floor(SAPLING_PROBES * SaplingMapScale(columns) + 0.5)
+    if budget < 1 then budget = 1 end
+    return budget
+end
+MCFBiomes.SaplingMapScale = SaplingMapScale
+MCFBiomes.SaplingProbeBudget = SaplingProbeBudget
 -- 自然生成倍率：框架按玩法模式给出（饥饿游戏 = 0.5 = 所有自然生成砍半）。
 -- 与模式缓存同一节奏刷新：改倍率只在换局时发生，换局时模式也会变。
 local function NatureScale()
@@ -793,59 +812,71 @@ end
 local function TickSaplingSpawn(frame)
     if frame % SAPLING_WAVE_FRAMES ~= 0 then return end
     State.lastRespawn = frame
-    if State.columns < 1 then return end
-    for _, def in ipairs(B.All()) do
-        local cap = SaplingCap(def)
-        if def.saplingId ~= 0 and SaplingCount() < cap then
-            for n = 1, SAPLING_PROBES do
-                if SaplingCount() >= cap then break end
+    local cols = math.floor(tonumber(State.columns) or 0)
+    if cols < 1 then return end
+-- 当帧索引：草皮方块 id -> 该群系定义（只收会出树苗的群系）
+    local byGrass = {}
+    local defs = B.All()
+    local di
+    for di = 1, #defs do
+        local def = defs[di]
+        if (tonumber(def.saplingId) or 0) ~= 0 and def.grassId ~= nil then
+            byGrass[def.grassId] = def
+        end
+    end
+    local budget = SaplingProbeBudget(cols)
+    State.saplingBudget = budget
+    local total = SaplingCount()
+    local n
+    for n = 1, budget do
 -- 探测列：一次性骰（每波全新抽取，全端同帧取池 → 同值），不进键控映射
-                local h = U.Rand()
-                local col = math.floor(h * State.columns)
-                if col < 0 then col = 0 end
-                if col > State.columns - 1 then col = State.columns - 1 end
-                local key = ColKey(BIOME_DIM, col)
-                local cool = State.saplingCool[key]
-                local occupied = State.saplingSet[key] == true
-                if not occupied and (cool == nil or frame >= cool)
-                    and State.surfaceType[col] == def.grassId then
-                    local row = State.surface[col]
-                    if row ~= nil and row >= 0 then
-                        local roll = U.Rand()
-                        if roll < SAPLING_PROBE_CHANCE then
-                            local saplingRow = CellAbove(row)
+        local h = U.Rand()
+        local col = math.floor(h * cols)
+        if col < 0 then col = 0 end
+        if col > cols - 1 then col = cols - 1 end
+        local def = byGrass[State.surfaceType[col]]
+        if def ~= nil and total < SaplingCap(def) then
+            local key = ColKey(BIOME_DIM, col)
+            local cool = State.saplingCool[key]
+            local occupied = State.saplingSet[key] == true
+            if not occupied and (cool == nil or frame >= cool) then
+                local row = State.surface[col]
+                if row ~= nil and row >= 0 then
+                    local roll = U.Rand()
+                    if roll < SAPLING_PROBE_CHANCE then
+                        local saplingRow = CellAbove(row)
 -- 目标格必须真的是空的：地表缓存可能已经过期
 -- （树冠盖过来、玩家放方块），直接放会顶掉别人的方块。
-                            local live = CellsAt(BIOME_DIM, { { col, saplingRow } })
-                            local blocked = false
-                            if live ~= nil then
-                                if Num(live[1]) ~= 0 then blocked = true end
-                            end
-                            local placed = 0
-                            if not blocked then
-                                placed = BlocksSet({ { col, saplingRow, def.saplingId } }, BIOME_DIM)
-                            else
+                        local live = CellsAt(BIOME_DIM, { { col, saplingRow } })
+                        local blocked = false
+                        if live ~= nil then
+                            if Num(live[1]) ~= 0 then blocked = true end
+                        end
+                        local placed = 0
+                        if not blocked then
+                            placed = BlocksSet({ { col, saplingRow, def.saplingId } }, BIOME_DIM)
+                        else
 -- 缓存过期了，稍后重新量这一列，别立刻反复试同一格
-                                State.surfaceType[col] = 0
-                                State.saplingCool[key] = frame + 2 * FPS
-                            end
-                            if placed > 0 then
-                                local grow = U.RandRange(
-                                    def.growMin * FPS, def.growMax * FPS)
-                                State.saplings[#State.saplings + 1] = {
-                                    col = col,
-                                    row = saplingRow,
-                                    dim = BIOME_DIM,
-                                    due = frame + grow,
-                                    biome = def,
-                                    src = "spawn",
-                                }
+                            State.surfaceType[col] = 0
+                            State.saplingCool[key] = frame + 2 * FPS
+                        end
+                        if placed > 0 then
+                            total = total + 1
+                            local grow = U.RandRange(
+                                def.growMin * FPS, def.growMax * FPS)
+                            State.saplings[#State.saplings + 1] = {
+                                col = col,
+                                row = saplingRow,
+                                dim = BIOME_DIM,
+                                due = frame + grow,
+                                biome = def,
+                                src = "spawn",
+                            }
 -- 种下后这一列进冷却：挖掉也不会马上原地再长（一次性骰，取池）
-                                State.saplingCool[key] = frame + U.RandRange(
-                                    SAPLING_COOLDOWN_MIN, SAPLING_COOLDOWN_MAX)
-                                State.saplingSet[key] = true
-                                State.saplingAt[key] = saplingRow
-                            end
+                            State.saplingCool[key] = frame + U.RandRange(
+                                SAPLING_COOLDOWN_MIN, SAPLING_COOLDOWN_MAX)
+                            State.saplingSet[key] = true
+                            State.saplingAt[key] = saplingRow
                         end
                     end
                 end

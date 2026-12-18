@@ -1309,6 +1309,31 @@ function UI.Hide()
         if type(DeleteControl) == "function" then MCF_Invoke(DeleteControl, "", root) end
     end
 end
+-- 屏幕原点或缩放变化时立即清掉旧坐标的投票页，让下一次 Step 用新屏幕尺寸重建归位
+function UI.ForceRebuild()
+    if UI.page == 0 and next(UI.controls or {}) == nil then return end
+    DeleteTracked()
+    DestroyPanelPrefixes()
+    UI.page = 0
+    UI.builtFor = nil
+    UI.modeCards = {}
+    UI.tiles = {}
+    UI.texts = {}
+    UI.centerInfo = {}
+    UI.centerDirty = 0
+    UI.headerParts = nil
+    UI.footerParts = nil
+    UI.groupHeaderParts = nil
+    UI.detailProgress = {}
+    UI.context = nil
+    UI.activeLayout = nil
+    if type(Grid) == "table" and (Grid.Load == nil or Grid.Load.shown ~= true) then
+        local root = (Grid.Load and Grid.Load.NAME_ROOT) or "mcf_load_root"
+        if type(DeleteControl) == "function" then
+            WithScreen(function() MCF_Invoke(DeleteControl, "", root) end)
+        end
+    end
+end
 -- 决策：现在该显示哪一页（0 = 不显示）
 function UI.WantedPage()
     if type(Vote) ~= "table" or type(Vote.IsActive) ~= "function" then return 0 end
@@ -1320,6 +1345,13 @@ end
 -- 每帧驱动（由 load.lua 的 Update 调）
 function UI.Step(frame)
     UI.lastFrame = tonumber(frame) or UI.lastFrame or 0
+-- 屏幕尺寸未量完时不建投票页，等真实尺寸就绪再一次性按正确缩放/居中位置建好
+    if type(MCF_ScreenMeasured) == "function" and MCF_ScreenMeasured() ~= true then
+        if Panel ~= nil and type(Panel.MeasureScreen) == "function" then
+            Panel.MeasureScreen(false)
+        end
+        return
+    end
     local want = UI.WantedPage()
     if want == 0 then
         if UI.page ~= 0 then UI.Hide() end

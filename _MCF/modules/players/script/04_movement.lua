@@ -567,33 +567,37 @@ function __MCF_SCOPE.Actors.Tick(nowSec)
         and type(MCFPlayers.DeathFeed.Update) == "function" then
         MCF_Invoke(MCFPlayers.DeathFeed.Update, __MCF_SCOPE.State.sharedFrame or tick)
     end
--- 镜头跟随（在姿态之后：位置已经是这一帧的最终值）
-    if __MCF_SCOPE.Config.followCamera then
--- 死亡观战：镜头跟被跟踪的玩家；活着 / 观战为空时跟自己的操控人物
-        local focus = nil
-        if spectate ~= nil and type(spectate.FocusActor) == "function" then
-            local okFocus, got = MCF_Invoke(spectate.FocusActor)
-            if okFocus then focus = got end
-        end
-        local spectating = (spectate ~= nil and spectate.active == true)
-        local camActor = focus
-        if camActor == nil and not spectating then camActor = controlled end
-        if camActor ~= nil then __MCF_SCOPE.Actors.FollowCamera(camActor) end
-    else
--- 关掉跟随时确保镜头控制权已经交还
+-- 镜头在物理帧末尾更新：此时人物坐标、落地吸附和姿态已全部确定
+    MCF_Invoke(__MCF_SCOPE.Actors.UpdateFollowCamera, dt)
+end
+-- 物理帧镜头跟随：镜头、人物 rig、血条统一使用同一个物理坐标，不做任何额外缓动
+function __MCF_SCOPE.Actors.UpdateFollowCamera(stepDt)
+    if not __MCF_SCOPE.Config.followCamera then
         __MCF_SCOPE.Actors.ReleaseCamera()
+        return false
     end
+    local spectate = (MCFPlayers ~= nil) and MCFPlayers.Spectate or nil
+    local focus = nil
+    if spectate ~= nil and type(spectate.FocusActor) == "function" then
+        local okFocus, got = MCF_Invoke(spectate.FocusActor)
+        if okFocus then focus = got end
+    end
+    local spectating = (spectate ~= nil and spectate.active == true)
+    local camActor = focus
+    if camActor == nil and not spectating then camActor = __MCF_SCOPE.State.controlled end
+    if camActor == nil then return false end
+    return __MCF_SCOPE.Actors.FollowCamera(camActor, camActor.x, camActor.y, true, stepDt)
 end
 -- 镜头跟随被操控的人物
-function __MCF_SCOPE.Actors.FollowCamera(actor)
+function __MCF_SCOPE.Actors.FollowCamera(actor, footX, footY, direct, stepDt)
     if actor == nil then return false end
     local Camera = MCFActors.Camera
     if Camera == nil then return false end
     local unit = __MCF_SCOPE.Control.UnitOf(actor)
     local sup = __MCF_SCOPE.Actors.UpSign()
 -- 人物坐标是脚底，镜头对准腰部（cameraFocusLift 格）才在画面正中
-    local x = actor.x
-    local y = actor.y + sup * (__MCF_SCOPE.Config.cameraFocusLift * unit)
+    local x = tonumber(footX) or actor.x
+    local y = (tonumber(footY) or actor.y) + sup * (__MCF_SCOPE.Config.cameraFocusLift * unit)
     local st = __MCF_SCOPE.State.follow
 -- 还有操控键按着（尤其是蹲下的 S）：不算静止，镜头必须留在脚本手里。
     local inputHeld = __MCF_SCOPE.Control.AnyActionKeyHeld(__MCF_SCOPE.Config)
@@ -613,6 +617,7 @@ function __MCF_SCOPE.Actors.FollowCamera(actor)
         return false
     end
     local thr = tonumber(__MCF_SCOPE.Config.cameraMoveEps) or 0.5
+    if direct then thr = 0.05 end
     local moved
     if st.x == nil then
         moved = true
@@ -639,16 +644,18 @@ function __MCF_SCOPE.Actors.FollowCamera(actor)
                 Camera.FocusOnActor(x, y)
             end
         end
-        return Camera.Follow(x, y, relock)
+        return Camera.Follow(x, y, relock, direct)
     end
-    st.still = st.still + (__MCF_SCOPE.State.lastDt or 0)
+    local dtStill = tonumber(stepDt)
+    if dtStill == nil then dtStill = __MCF_SCOPE.State.lastDt or 0 end
+    st.still = st.still + dtStill
     if __MCF_SCOPE.Config.cameraAutoRelease == true
         and st.still >= (__MCF_SCOPE.Config.cameraReleaseSeconds or 3) then
 -- 静止够久且没有按键：交还镜头让玩家自己缩放/平移，这时也不再写镜头
         Camera.Unlock()
         return true
     end
-    return Camera.Follow(x, y, false)
+    return Camera.Follow(x, y, false, direct)
 end
 -- 停止跟随（交还镜头）
 function __MCF_SCOPE.Actors.ReleaseCamera()

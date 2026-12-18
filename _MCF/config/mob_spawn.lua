@@ -5,7 +5,7 @@ MCFMobSpawnConfig = {
     DayAnimalWeight = 1.0,       -- 白天动物刷新权重 / daytime animal weight
     DayMonsterWeight = 1.0,      -- 白天怪物刷新权重 / daytime monster weight
     NightAnimalWeight = 0.0,     -- 夜晚动物刷新权重（0 = 停止自然刷新）/ nighttime animal weight
-    NightMonsterMul = 3.0,       -- 夜晚怪物权重 = 白天怪物权重 × 该倍率 / night monster multiplier
+    NightMonsterMul = 10.0,      -- 夜晚怪物权重 = 白天怪物权重 × 该倍率 / night monster multiplier
     NightSpawnAnywhere = true,   -- 夜晚怪物可在任意实心方块顶面刷新（白天仍只认岩石 / 矿物）/ night anywhere spawn
     NightThreshold = 0.5,        -- 黑夜程度达到该值算夜晚（0-1）/ darkness threshold for night
     BloodmoonNightWeight = 3.0,  -- 血月筑城夜晚权重公式里的"夜晚权重"/ bloodmoon formula night weight
@@ -17,6 +17,6 @@ MCFMobSpawnConfig = {
         extreme = 4.0,
         doom = 5.0,
     },
-    MaxBatchPerTick = 8,         -- 单次补刷新最多尝试生成的怪物数 / max spawn attempts per interval
-    MaxCredit = 8.0,             -- 小数权重的累积上限，避免长时间卡上限后一次爆发 / max stored credit
+    MaxBatchPerTick = 10,        -- 单次补刷新最多尝试生成的怪物数 / max spawn attempts per interval
+    MaxCredit = 10.0,            -- 小数权重的累积上限，避免长时间卡上限后一次爆发 / max stored credit
 }

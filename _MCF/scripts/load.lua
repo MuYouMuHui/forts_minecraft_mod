@@ -47,6 +47,7 @@ end
 local MCF_SCREEN_W, MCF_SCREEN_H = nil, nil
 local MCF_SCREEN_PROBE = "mcf_screen_probe_load"
 local MCF_SCREEN_PROBE_FRAME = nil
+local MCF_SCREEN_FIRST_TRY = nil
 local MCF_SCREEN_PROBE_LOGGED = false
 local function MCF_CurrentFrame()
     local Scope = MCFModules and MCFModules.loading_ui
@@ -101,6 +102,7 @@ local function MCF_ProbeRead()
     return nil
 end
 function MCF_ScreenSize(force)
+    if MCF_SCREEN_FIRST_TRY == nil then MCF_SCREEN_FIRST_TRY = MCF_CurrentFrame() end
     if force ~= true and MCF_SCREEN_W ~= nil and MCF_SCREEN_H ~= nil then
         return MCF_SCREEN_W, MCF_SCREEN_H
     end
@@ -165,6 +167,13 @@ function MCF_ScreenSize(force)
     end
     return MCF_SCREEN_W or 1600, MCF_SCREEN_H or 900
 end
+-- 是否已经拿到真实屏幕尺寸：首帧探针还没算好时返回 false，界面先不建，避免闪一帧兜底大面板。
+-- 探针异常时最多等 30 帧（约 1.2 秒）后退回兜底尺寸，避免界面永远不出现。
+function MCF_ScreenMeasured()
+    if MCF_SCREEN_W ~= nil and MCF_SCREEN_H ~= nil then return true end
+    if MCF_SCREEN_FIRST_TRY == nil then return false end
+    return (MCF_CurrentFrame() - MCF_SCREEN_FIRST_TRY) >= 30
+end
 -- 九宫格清单必须在初始化期读进本脚本环境：运行期 dofile 会被引擎拒绝
 if type(MCF_UI_MANIFEST) ~= "table" then
     local okManifest, manifestRet = pcall(SID.Load, "ui/vote/manifest.lua")
@@ -207,22 +216,30 @@ do
     function MCF_CheckRebuild()
         if Panel == nil or type(Panel.ScreenOrigin) ~= "function" then return false end
         if type(Grid) ~= "table" or type(Grid.Load) ~= "table" then return false end
-        if type(Grid.Load.Show) ~= "function" then return false end
-        if Grid.Load.shown ~= true or Grid.Load.userHidden == true
-            or Grid.Load.timeoutHidden == true then
-            return false
-        end
+        local loadShown = (Grid.Load.shown == true and Grid.Load.userHidden ~= true
+            and Grid.Load.timeoutHidden ~= true)
+        local V = Grid.VoteUI
+        local voteVisible = (type(V) == "table" and type(V.IsVisible) == "function"
+            and V.IsVisible() == true)
+        if not loadShown and not voteVisible then return false end
+        if loadShown and type(Grid.Load.Show) ~= "function" then return false end
         local ox, oy = Panel.ScreenOrigin()
-        if Panel.BUILT_OX == nil or Panel.BUILT_OY == nil then
-            Panel.BUILT_OX, Panel.BUILT_OY = ox, oy
+        local k = 1
+        if type(Panel.FitScale) == "function" then k = Panel.FitScale() end
+        if Panel.BUILT_OX == nil or Panel.BUILT_OY == nil or Panel.BUILT_K == nil then
+            Panel.BUILT_OX, Panel.BUILT_OY, Panel.BUILT_K = ox, oy, k
             return false
         end
-        if math.abs(Panel.BUILT_OX - ox) > 1 or math.abs(Panel.BUILT_OY - oy) > 1 then
-            Panel.BUILT_OX, Panel.BUILT_OY = ox, oy
-            MCF_Invoke(Grid.Load.Show)
-            return true
+        local changed = math.abs(Panel.BUILT_OX - ox) > 1
+            or math.abs(Panel.BUILT_OY - oy) > 1
+            or math.abs(Panel.BUILT_K - k) > 0.002
+        if not changed then return false end
+        Panel.BUILT_OX, Panel.BUILT_OY, Panel.BUILT_K = ox, oy, k
+        if loadShown then MCF_Invoke(Grid.Load.Show) end
+        if voteVisible and type(V.ForceRebuild) == "function" then
+            MCF_Invoke(V.ForceRebuild)
         end
-        return false
+        return true
     end
     local function RealDone(key)
         if type(MCF_LOAD_TRACE) ~= "table" then return false end
@@ -482,6 +499,11 @@ do
         end)
         FV.buttons[#FV.buttons + 1] = name
     end
+    function FV.ForceRebuild()
+        FV.DeleteButtons()
+        FV.page = 0
+        FV.lastRefresh = -1
+    end
     function FV.Rebuild()
         FV.DeleteButtons()
         if FV.page == 1 and type(Vote) == "table" then
@@ -616,6 +638,7 @@ do
     if type(VUI.OnKey) ~= "function" or not voteDone then VUI.OnKey = FV.OnKey end
     if type(VUI.CycleFocus) ~= "function" or not voteDone then VUI.CycleFocus = FV.CycleFocus end
     if type(VUI.IsVisible) ~= "function" or not voteDone then VUI.IsVisible = FV.IsVisible end
+    if type(VUI.ForceRebuild) ~= "function" or not voteDone then VUI.ForceRebuild = FV.ForceRebuild end
     if VUI.page == nil then VUI.page = 0 end
     -- 装载结果自检 ---------------------------------------------------------
     BootLog("scope util=" .. type(Scope.Util) .. " config=" .. type(Scope.Config)

@@ -11,13 +11,15 @@ MCFBiomes.Config = {
     bandWidthMax = 34,
     bandAllowSameNeighbour = false,
     bandAllowDefault = true,
---  自然树木生成（每波探几个格子 / 命中几率 / 波次间隔秒 / 树苗上限倍率 /
---   同列再种冷却秒数）。想更密就调大 probes/chance/capScale，或调小间隔。
---  波次间隔 2 → 4.44 → 8.88 秒：生成节奏两次放缓，当前速率为最初的
---   50/222 ≈ 22.5%（8.88×25帧=222帧）。探测数与命中率不变，每波的空间
---   分布手感不变：平均约每 5 秒冒 1 株。
+--  自然树木生成（每波总探测次数 / 命中几率 / 波次间隔秒 / 树苗上限倍率 /
+--  同列再种冷却秒数）。每波总探测数会按地图列数相对参考列数动态缩放，
+--  小图降频、大图保持密度；想更密就调大 probes/chance/capScale，或调小间隔。
+--  saplingProbes 现在是"每波全图总探测数"（之前被每个群系各跑一遍，实际约 7 倍）。
     saplingWaveSeconds = 8.88,
     saplingProbes = 8,
+    saplingReferenceColumns = 161,
+    saplingMinMapScale = 0.40,
+    saplingMaxMapScale = 1.75,
     saplingProbeChance = 0.22,
     saplingCapScale = 1.2,
     saplingCooldownMinSeconds = 20,

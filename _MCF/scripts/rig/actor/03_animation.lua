@@ -306,7 +306,7 @@ function __MCF_SCOPE.ActorMT:PlaceAttachments(nowSec, facing, sup, unit, ox, oy)
         end
     end
 end
--- 每显示帧调用：算姿态 + 写特效
+-- 每物理帧调用：算姿态 + 写特效（显示帧不重复写，避免引擎按新原点重算粒子）
 function __MCF_SCOPE.ActorMT:ApplyPose(nowSec, dt)
     local skin = self.skin
     local parts = skin.parts

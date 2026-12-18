@@ -334,6 +334,12 @@ function Blocks.Mining.CanPlaceAt(col, row, name)  -- 检查这一格能不能�
             return false, "sapling_needs_soil"
         end
     end
+-- 火把等依赖下方实心支撑的方块：悬空、下方是液体/树苗/火把时不允许放置。
+    if def ~= nil and def.restsOnSolid == true then
+        if type(Blocks.HasSolidSupport) ~= "function" or not Blocks.HasSolidSupport(col, row) then
+            return false, "needs_support"
+        end
+    end
 -- 背包里得真的有这个物品（由玩家模块判定）
     if not CanPlaceHook(name) then return false, "no_item" end
     return true, nil
@@ -456,6 +462,8 @@ function Blocks.Mining.PlaceAtMouse(name)
         Blocks.Mining.lastPlaceReason = reason
         if reason == "sapling_needs_soil" then
             Blocks.Mining.blockedSapling = (Blocks.Mining.blockedSapling or 0) + 1
+        elseif reason == "needs_support" then
+            Blocks.Mining.blockedSupport = (Blocks.Mining.blockedSupport or 0) + 1
         elseif reason == "blocked_by_actor" then
             Blocks.Mining.blockedPlace = (Blocks.Mining.blockedPlace or 0) + 1
         elseif reason == "no_item" then
@@ -508,6 +516,7 @@ function Blocks.Mining.Reset()
     Blocks.Mining.lastPlaceItem = nil
     Blocks.Mining.blockedPlace = 0
     Blocks.Mining.blockedSapling = 0
+    Blocks.Mining.blockedSupport = 0
     Blocks.Mining.blockedNoItem = 0
 -- 破坏 / 放置检查的状态
     Blocks.Mining.blockedPath = 0

@@ -19,15 +19,21 @@ do
     W.height = 9
 -- 相对人物脚底向上多少世界单位：人物高约 1.9 格 = 243，留点空隙取 268
     W.offsetY = 268
--- 层深：世界层"数值越大越靠前"（方块 -210、裂纹 -205、遮罩 -206、透视 -200）。
--- -100 是引擎文档"画在地形之上"的临界值 → 血条压在所有权重纹理最上面。
-    W.z = -100
+-- 层深：世界层控件 z 数值越大越靠前（方块 -210、遮罩 -206、火焰 -190）。
+-- 血条取 1000 压在方块与遮罩之上；名称再 +1 压在血条之上。
+    W.z = 1000
 -- 纯白可乘色精灵（_MCF/db/sprites.lua 注册的 8x8 纯白图）
     W.sprite = "MCF_GRID_TEX"
 -- 控件名：前缀 + 稳定编号 + 后缀（参考版同款命名法）
     W.prefix = "MCFP_WB_"
     W.trackSuffix = "_T"
     W.fillSuffix = "_F"
+-- 玩家名称文本控件：显示开关、控件后缀、文字样式、与血条顶边间距、层深偏移
+    W.showName = true
+    W.nameSuffix = "_N"
+    W.nameStyle = "Normal"
+    W.nameGap = 6
+    W.nameZOffset = 1
 -- 颜色：0..255，第四个是透明度
     W.trackColour = { 0, 0, 0, 180 }
     W.colours = {

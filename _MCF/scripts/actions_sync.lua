@@ -284,6 +284,13 @@ local function ApplyBlockAction(params)  -- 所有实例共同验证生命代数
             RejectAction(actionKind, "body_overlap", col, row, name, pid, slot)
             return false
         end
+        local placingDef = Blocks.byId[id]
+        if type(placingDef) == "table" and placingDef.restsOnSolid == true then
+            if type(Blocks.HasSolidSupport) ~= "function" or not Blocks.HasSolidSupport(col, row) then
+                RejectAction(actionKind, "needs_support", col, row, name, pid, slot)
+                return false
+            end
+        end
 -- 扣物按共同记录尽力扣；扣不到也照放（发起端的本机预检已经拦过"手里没有"）
         local paid = ActorCall("mcf_players_shared_consume", { pid, slot, name, generation }, false)
         if not Blocks.Place(col, row, id) then

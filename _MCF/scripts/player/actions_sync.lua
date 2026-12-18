@@ -376,7 +376,7 @@ function V.OnEat(params)  -- 共同验证存活 食物 槽位 冷却后一起扣
     end
     return true
 end
-function N.SendHit(pid, damage, source, frame, kb)  -- 将攻击者身份和生命代数与命中输入一起发送
+function N.SendHit(pid, damage, source, frame, kb, igniteSeconds)  -- 将攻击者身份和生命代数与命中输入一起发送
     local actor = A.GetControlled()  -- 当前本地操作者
     if not actor or type(SendScriptEvent) ~= "function" then
         if MCF_KB_DEBUG == true and IsExplosionSource(source) and type(LogToFile) == "function" then
@@ -427,7 +427,12 @@ function N.SendHit(pid, damage, source, frame, kb)  -- 将攻击者身份和生�
     else
         kbText = tostring(math.floor(tonumber(kb) or 0))
     end
-    local packet = table.concat({ tostring(attacker), tostring(rec and rec.actionGeneration or 0), tostring(pid), tostring(sequence), tostring(math.floor(tonumber(damage) or 0)), tostring(source or ""), kbText, tostring(math.floor(tonumber(A.SelectedBagSlot(actor)) or 0)) }, "|")  -- 完整共同命中输入（末段=攻击者手持背包槽，扣武器耐久用）
+    local packet = table.concat({ tostring(attacker), tostring(rec and rec.actionGeneration or 0), tostring(pid), tostring(sequence), tostring(math.floor(tonumber(damage) or 0)), tostring(source or ""), kbText, tostring(math.floor(tonumber(A.SelectedBagSlot(actor)) or 0)) }, "|")  -- 完整共同命中输入（第8段=攻击者手持背包槽，扣武器耐久用）
+    local burn = tonumber(igniteSeconds)
+    if burn ~= nil and burn == burn and burn > 0 then
+        if burn > 60 then burn = 60 end
+        packet = packet .. "|" .. string.format("%.2f", burn)  -- 第9段可选：命中后传递的燃烧秒数
+    end
     if #packet > 120 then
         if MCF_KB_DEBUG == true and IsExplosionSource(source) and type(LogToFile) == "function" then
             MCF_Invoke(LogToFile, "[MCF:KB] SEND FAIL packet-too-long len=" .. tostring(#packet))
@@ -564,6 +569,36 @@ function V.DeathToastForCause(pid)
         DeathToastText(false, cause, nil), 4.0, nil)
     return true
 end
+local function ApplyHitIgnite(pid, seconds)
+    seconds = tonumber(seconds)
+    if seconds == nil or seconds <= 0 then return false end
+    if seconds > 60 then seconds = 60 end
+    if type(V.IsFireImmune) == "function" then
+        local okI, immune = MCF_Invoke(V.IsFireImmune, pid)
+        if okI and immune == true then return false end
+    end
+    local rec = N.Canonical(pid)
+    if type(rec) == "table" and type(rec.vitals) == "table" and rec.vitals.dead == true then
+        return false
+    end
+    local Buffs = P.Buffs
+    if type(Buffs) ~= "table" or type(Buffs.Apply) ~= "function" then return false end
+    local actor = A.GetControlled()
+    local localPid = (type(actor) == "table") and tonumber(actor.playerId) or nil
+    if actor ~= nil and localPid ~= pid then actor = nil end
+    if actor == nil and type(P.Remote) == "table" and type(P.Remote.ghosts) == "table" then
+        local g = P.Remote.ghosts[pid]
+        if type(g) == "table" and type(g.actor) == "table" then actor = g.actor end
+    end
+    if actor == nil and type(P.ActorOf) == "function" then
+        local okA, got = MCF_Invoke(P.ActorOf, pid)
+        if okA and type(got) == "table" then actor = got end
+    end
+    if type(actor) ~= "table" then return false end
+    if localPid ~= pid then actor.mcfNoBroadcastFx = true end
+    local okB, applied = MCF_Invoke(Buffs.Apply, actor, "fire", seconds, "mob")
+    return okB and applied == true
+end
 function V.OnHit(params, frame)  -- 在共同结算前阻止死亡攻击和不同攻击者的序号冲突
     if type(params) ~= "string" then return false end
 -- ★ 击退调试：所有命中包落盘（MCF_KB_DEBUG 见 config/explosion.lua）
@@ -573,12 +608,20 @@ function V.OnHit(params, frame)  -- 在共同结算前阻止死亡攻击和不�
         end
     end
 -- kb 段两种口径：整数（±1 水平）或 "x:y" 小数向量（360° 击退，爆炸系统）
--- 末段可选 = 攻击者手持背包槽（1..36，扣武器耐久用；旧 7 段包没有这一段）
-    local as, gs, ps, ss, ds, source, ks, slotText =
-        params:match("^(%d+)|(%d+)|(%d+)|(%d+)|(%d+)|([^|]+)|([%-%.%d:]+)|(%d+)$")  -- 新命中协议字段
+-- 第8段可选 = 攻击者手持背包槽（扣武器耐久用）；第9段可选 = 命中传递的燃烧秒数
+    local as, gs, ps, ss, ds, source, ks, slotText, burnText =
+        params:match("^(%d+)|(%d+)|(%d+)|(%d+)|(%d+)|([^|]+)|([%-%.%d:]+)|(%d+)|([%d%.]+)$")  -- 新命中协议字段
+    if slotText == nil then
+        as, gs, ps, ss, ds, source, ks, slotText =
+            params:match("^(%d+)|(%d+)|(%d+)|(%d+)|(%d+)|([^|]+)|([%-%.%d:]+)|(%d+)$")
+    end
     if slotText == nil then
         as, gs, ps, ss, ds, source, ks =
             params:match("^(%d+)|(%d+)|(%d+)|(%d+)|(%d+)|([^|]+)|([%-%.%d:]+)$")  -- 7 段旧格式
+    end
+    local igniteSeconds = tonumber(burnText)
+    if igniteSeconds == nil or igniteSeconds ~= igniteSeconds or igniteSeconds <= 0 or igniteSeconds > 60 then
+        igniteSeconds = nil
     end
 -- ★ 保护门必须在解析出 source **之后**再判：旧代码在解析前就 return false，
 -- 把"毒圈伤害"这类环境伤害也一起挡了 —— 表现就是"玩家在毒圈外不掉血"。
@@ -746,6 +789,14 @@ function V.OnHit(params, frame)  -- 在共同结算前阻止死亡攻击和不�
     end
     local legacy = table.concat({ tostring(pid), tostring((vitals.hitSeq or 0) + 1), tostring(damage), source, tostring(knockback) }, "|")  -- 交给既有护甲结算的内部参数
     oldHit(legacy, data.mcfFrame or frame or 0, attacker)
+    if igniteSeconds ~= nil then
+        local tv = (type(target) == "table" and type(target.vitals) == "table") and target.vitals or nil
+        local deadNow = (tv ~= nil and tv.dead == true)
+        local hpNow = tv ~= nil and tonumber(tv.hp) or nil
+        if not deadNow and (hpNow == nil or hpNow > 0) then
+            ApplyHitIgnite(pid, igniteSeconds)
+        end
+    end
     if type(target.vitals) == "table" and target.vitals.dead == true then
         local client = 0  -- 本机客户端号（拿不到按 0 = 房主）
         if type(GetLocalClientIndex) == "function" then
