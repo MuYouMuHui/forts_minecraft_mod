@@ -37,11 +37,12 @@ Mode.config = {
 -- 起床战争 → 饥饿游戏 → 生存对抗。
     Modes = {
         {
-            id = "bedwars",
-            label_key = "mode_bedwars",
-            desc_key = "mode_bedwars_desc",
-            thumb = "MCFV_THUMB_MODE_BEDWARS",
-            terrain = "skyisland",
+            id = "survival",
+            label_key = "mode_survival",
+            desc_key = "mode_survival_desc",
+            thumb = "MCFV_THUMB_MODE_SURVIVAL",
+            terrain = "detail",
+            layout = "survival_warroom",
         },
         {
             id = "hunger",
@@ -49,13 +50,24 @@ Mode.config = {
             desc_key = "mode_hunger_desc",
             thumb = "MCFV_THUMB_MODE_HUNGER",
             terrain = "hunger_hills",
+            layout = "hunger_arena",
         },
         {
-            id = "survival",
-            label_key = "mode_survival",
-            desc_key = "mode_survival_desc",
-            thumb = "MCFV_THUMB_MODE_SURVIVAL",
-            terrain = "detail",
+            id = "bedwars",
+            label_key = "mode_bedwars",
+            desc_key = "mode_bedwars_desc",
+            thumb = "MCFV_THUMB_MODE_BEDWARS",
+            terrain = "skyisland",
+            layout = "bedwars_loadout",
+        },
+-- 血月筑城（守夜指挥台）：白天补给筑城 → 夜晚守城 → 血月高压波 → 夜烬买装备 / 加固。
+        {
+            id = "bloodmoon",
+            label_key = "mode_bloodmoon",
+            desc_key = "mode_bloodmoon_desc",
+            thumb = "MCFV_THUMB_MODE_BLOODMOON",
+            terrain = "siege",
+            layout = "bloodmoon_command",
         },
     },
 -- 第二轮：详情分组
@@ -304,12 +316,107 @@ Mode.config = {
                       thumb = "MCFV_THUMB_OPT_SIZE_LARGE", value = "large" },
                 },
             },
--- 波动高度投票**整组移除**（用户反馈：高度起伏还是太大，不想再投票）：
--- 空岛高度固定走 HeightTierDefault（当前 "medium"）。
--- 档位表 HeightTiers 仍保留在 BedWars 配置里，手工改 HeightTierDefault
--- 或 detail.lua 的固定值即可调整；投票 UI 按配置动态生成，删组即少一组。
+        },
+-- 血月筑城：详情轮 6 组 —— 对局形态 / 目标波次 / 血月周期 / 备战时长 / 世界群系 / 难度。
+-- options[1] 都是默认档（无人投票 / 平票时取第一个）。
+        bloodmoon = {
+            {
+                id = "formation",
+                label_key = "detail_group_formation",
+                hint_key = "detail_group_formation_hint",
+                thumb = "MCFV_THUMB_GROUP_FORMATION",
+                options = {
+                    { id = "coop", label_key = "detail_opt_coop", desc_key = "detail_opt_coop_desc",
+                      thumb = "MCFV_THUMB_OPT_COOP", value = "coop" },
+                    { id = "versus", label_key = "detail_opt_versus", desc_key = "detail_opt_versus_desc",
+                      thumb = "MCFV_THUMB_OPT_VERSUS", value = "versus" },
+                },
+            },
+            {
+                id = "waves",
+                label_key = "detail_group_waves",
+                hint_key = "detail_group_waves_hint",
+                thumb = "MCFV_THUMB_GROUP_WAVES",
+                options = {
+                    { id = "w10", label_key = "detail_opt_w10", desc_key = "detail_opt_w10_desc",
+                      thumb = "MCFV_THUMB_OPT_W10", value = 10 },
+                    { id = "w12", label_key = "detail_opt_w12", desc_key = "detail_opt_w12_desc",
+                      thumb = "MCFV_THUMB_OPT_W12", value = 12 },
+                    { id = "wendless", label_key = "detail_opt_wendless", desc_key = "detail_opt_wendless_desc",
+                      thumb = "MCFV_THUMB_OPT_WENDLESS", value = 0 },
+                },
+            },
+            {
+                id = "bloodmoon",
+                label_key = "detail_group_bloodmoon",
+                hint_key = "detail_group_bloodmoon_hint",
+                thumb = "MCFV_THUMB_GROUP_BLOODMOON",
+                options = {
+                    { id = "bm3", label_key = "detail_opt_bm3", desc_key = "detail_opt_bm3_desc",
+                      thumb = "MCFV_THUMB_OPT_BM3", value = 3 },
+                    { id = "bm5", label_key = "detail_opt_bm5", desc_key = "detail_opt_bm5_desc",
+                      thumb = "MCFV_THUMB_OPT_BM5", value = 5 },
+                    { id = "bm8", label_key = "detail_opt_bm8", desc_key = "detail_opt_bm8_desc",
+                      thumb = "MCFV_THUMB_OPT_BM8", value = 8 },
+                },
+            },
+            {
+                id = "prep",
+                label_key = "detail_group_prep",
+                hint_key = "detail_group_prep_hint",
+                thumb = "MCFV_THUMB_GROUP_PREP",
+                options = {
+                    { id = "prep2", label_key = "detail_opt_prep2", desc_key = "detail_opt_prep2_desc",
+                      thumb = "MCFV_THUMB_OPT_PREP2", value = 120 },
+                    { id = "prep3", label_key = "detail_opt_prep3", desc_key = "detail_opt_prep3_desc",
+                      thumb = "MCFV_THUMB_OPT_PREP3", value = 180 },
+                    { id = "prep5", label_key = "detail_opt_prep5", desc_key = "detail_opt_prep5_desc",
+                      thumb = "MCFV_THUMB_OPT_PREP5", value = 300 },
+                },
+            },
+            {
+                id = "world",
+                label_key = "detail_group_world",
+                hint_key = "detail_group_world_hint",
+                thumb = "MCFV_THUMB_GROUP_WORLD",
+                options = {
+                    { id = "world_random", label_key = "detail_opt_world_random", desc_key = "detail_opt_world_random_desc",
+                      thumb = "MCFV_THUMB_OPT_WORLD_RANDOM", value = "random" },
+                    { id = "world_classic", label_key = "detail_opt_world_classic", desc_key = "detail_opt_world_classic_desc",
+                      thumb = "MCFV_THUMB_OPT_WORLD_CLASSIC", value = "classic" },
+                    { id = "world_chaos", label_key = "detail_opt_world_chaos", desc_key = "detail_opt_world_chaos_desc",
+                      thumb = "MCFV_THUMB_OPT_WORLD_CHAOS", value = "chaos" },
+                },
+            },
+            {
+                id = "difficulty",
+                label_key = "detail_group_difficulty",
+                hint_key = "detail_group_difficulty_hint",
+                thumb = "MCFV_THUMB_GROUP_DIFFICULTY",
+                options = {
+                    { id = "easy", label_key = "detail_opt_diff_easy", desc_key = "detail_opt_diff_easy_desc",
+                      thumb = "MCFV_THUMB_OPT_DIFF_EASY", value = "easy" },
+                    { id = "normal", label_key = "detail_opt_diff_normal", desc_key = "detail_opt_diff_normal_desc",
+                      thumb = "MCFV_THUMB_OPT_DIFF_NORMAL", value = "normal" },
+                    { id = "hard", label_key = "detail_opt_diff_hard", desc_key = "detail_opt_diff_hard_desc",
+                      thumb = "MCFV_THUMB_OPT_DIFF_HARD", value = "hard" },
+                    { id = "extreme", label_key = "detail_opt_diff_extreme", desc_key = "detail_opt_diff_extreme_desc",
+                      thumb = "MCFV_THUMB_OPT_DIFF_EXTREME", value = "extreme" },
+                    { id = "doom", label_key = "detail_opt_diff_doom", desc_key = "detail_opt_diff_doom_desc",
+                      thumb = "MCFV_THUMB_OPT_DIFF_DOOM", value = "doom" },
+                },
+            },
         },
     },
+}
+-- 血月筑城默认配置（详情未投 / 平票 / Alt+F 快速落地时使用）
+Mode.config.Bloodmoon = {
+    DefaultFormation = "coop",
+    DefaultWaves = 10,
+    DefaultBloodmoonEvery = 5,
+    DefaultPrepSeconds = 180,
+    DefaultWorld = "random",
+    DefaultDifficulty = "normal",
 }
 -- 生存对抗配置
 Mode.config.Survival = {

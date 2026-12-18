@@ -223,6 +223,22 @@ function Grid.Input.OnKey(key, down)
         Grid.Input.ToggleRules()
         return true
     end
+-- Alt+V：切换本机玩家 2 格调试光（默认键，见 keybinds.lua 的 night_light）。
+-- 按住去抖沿用 F8 面板写法：只认按下沿，抬起清标记；
+-- 这里只读状态 + 发事件，真正的写入在各端的 MCF_NightLight 回调里。
+    if Hit("night_light") then
+        if Grid.Input.nightHeld ~= true then
+            Grid.Input.nightHeld = true
+            if Grid.Night ~= nil and type(Grid.Night.ToggleLocalLight) == "function" then
+                MCF_Invoke(Grid.Night.ToggleLocalLight)
+            end
+        end
+        return true
+    end
+    if Grid.Input.nightHeld == true and down ~= true and HitLoose("night_light") then
+        Grid.Input.nightHeld = false
+        return true
+    end
 -- Ctrl+J：开 / 关 JEI 作弊模式。必须放在"鼠标附近网格线"（裸 J）那条分支
 -- **之前**：那条不认 Ctrl、且靠 J 的**抬起**触发。Ctrl+J 的抬起要在这里
 -- 吞掉（哪怕用户先松了 Ctrl），否则裸 J 分支会误触发一次附近网格线。
@@ -355,6 +371,21 @@ function Grid.Input.OnKey(key, down)
     local debugKeys = Grid.Input.DebugKeysAllowed()
     if debugKeys and DebugDump ~= nil and DebugDump.OnKey ~= nil then
         if DebugDump.OnKey(key, down) then return true end
+    end
+-- Alt+C：快速跳到黑夜 21:00 调试 / 在黑夜时跳到白天 12:00（纯本机表现，之后时间继续流逝）。
+-- 需要调试权限（debugKeys）；按住去抖同 F8 / Alt+V，抬起清标记。
+    if Hit("night_debug") then
+        if Grid.Input.nightDebugHeld ~= true then
+            Grid.Input.nightDebugHeld = true
+            if Grid.Night ~= nil and type(Grid.Night.ToggleForceNight) == "function" then
+                MCF_Invoke(Grid.Night.ToggleForceNight, debugKeys == true)
+            end
+        end
+        return true
+    end
+    if Grid.Input.nightDebugHeld == true and down ~= true and HitLoose("night_debug") then
+        Grid.Input.nightDebugHeld = false
+        return true
     end
 -- 方块选框模式：Ctrl+R 在黑 / 彩之间切换（grid/selection.lua）
     if Grid.Selection ~= nil

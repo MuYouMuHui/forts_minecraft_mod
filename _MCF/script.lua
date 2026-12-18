@@ -39,6 +39,13 @@ function MCF_BedSpawn(params)
     local ok, applied = MCF_Invoke(Blocks.BedSpawn.OnEvent, params)
     return ok and applied == true
 end
+-- 黑夜调试光开关：所有端（含发起者）在同一共同帧写 data.mcfNightLights，
+-- params = "pid|on|serial"（on: 1 开 / 0 关；serial = 发起端世界序号）。
+function MCF_NightLight(params)
+    if type(MCFNight) ~= "table" or type(MCFNight.OnLightEvent) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(MCFNight.OnLightEvent, params)
+    return ok and applied == true
+end
 -- 跳过投票预设：所有端在同一共同帧写 data，params 是预设 id
 function MCF_PresetSkip(params)
     if type(Grid) ~= "table" or type(Grid.Preset) ~= "table" then return false end
@@ -118,6 +125,20 @@ end
 function MCF_SpawnMonster(params)
     if type(MCFMonsters) ~= "table" or type(MCFMonsters.OnSpawnEvent) ~= "function" then return false end
     local ok, applied = MCF_Invoke(MCFMonsters.OnSpawnEvent, params)
+    return ok and applied == true
+end
+-- 血月筑城刷怪共同事件入口：params = "kind|x|y|hpMulx1000|wave"
+function MCF_BmSpawn(params)
+    if type(Grid) ~= "table" or type(Grid.Bloodmoon) ~= "table"
+        or type(Grid.Bloodmoon.OnSpawnEvent) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(Grid.Bloodmoon.OnSpawnEvent, params)
+    return ok and applied == true
+end
+-- 血月筑城补给站购买共同事件入口：params = "shopId|pid"
+function MCF_BmBuy(params)
+    if type(Grid) ~= "table" or type(Grid.Bloodmoon) ~= "table"
+        or type(Grid.Bloodmoon.OnBuyEvent) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(Grid.Bloodmoon.OnBuyEvent, params)
     return ok and applied == true
 end
 -- 自然结构落成回调（_MCF_world 经 CallScript 调）：参数是 houses 表

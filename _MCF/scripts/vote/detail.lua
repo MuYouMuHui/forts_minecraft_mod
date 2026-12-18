@@ -186,6 +186,45 @@ local function GroupIds()  -- 组 id 数组
     for index = 1, #groups do ids[#ids + 1] = groups[index].id end
     return ids
 end
+-- 取第 index 组（1 起始，按 ResolvedGroups 顺序）：第二页一次只显示一组。
+function DV.Find(index)
+    local groups = DV.Groups()
+    local idx = math.floor(tonumber(index) or 1)
+    if idx < 1 then idx = 1 end
+    if idx > #groups then idx = #groups end
+    if idx < 1 then return nil, 0, 0 end
+    return groups[idx], idx, #groups
+end
+-- 按组 id 反查全局序号（1 起始；找不到返回 nil）。
+function DV.FindIndex(groupId)
+    local groups = DV.Groups()
+    for index = 1, #groups do
+        if groups[index].id == groupId then return index end
+    end
+    return nil
+end
+-- 当前模式的第二页专属布局名（config/mode.lua 的 layout 字段；缺省 generic）。
+function DV.CurrentLayout()
+    local cfg = ModeCfg()
+    local modeId = CurrentMode()
+    if cfg ~= nil and type(cfg.Modes) == "table" then
+        for index = 1, #cfg.Modes do
+            local def = cfg.Modes[index]
+            if def.id == modeId and type(def.layout) == "string" then
+                return def.layout
+            end
+        end
+    end
+    return "generic"
+end
+-- 按组 id 取分组定义（公开给 UI / 专属布局用，直接返回原始表）。
+function DV.GroupDef(id)
+    return GroupDef(id)
+end
+-- 按 (组 id, 选项 id) 取选项定义（公开版）。
+function DV.OptionDef(groupId, optionId)
+    return OptionDef(groupId, optionId)
+end
 -- 显示名（一律语言表 → 内置兜底）
 local function Lang(key, fallback)
     if type(MCF_Language) == "table" and type(MCF_Language.GetOr) == "function" then

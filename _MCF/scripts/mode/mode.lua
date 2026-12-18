@@ -21,6 +21,7 @@ local M = Grid.Mode
 M.ID_SURVIVAL = "survival"
 M.ID_HUNGER = "hunger"
 M.ID_BEDWARS = "bedwars"
+M.ID_BLOODMOON = "bloodmoon"
 local function Cfg()
     if type(Mode) == "table" and type(Mode.config) == "table" then return Mode.config end
     return nil
@@ -256,6 +257,12 @@ function M.PrepareMode(detail)  -- 详情结算后调用：模式专属的共同
             if sec < 1 then sec = 15 end
             MCF_Invoke(Grid.RespawnVote.Apply, sec)
         end
+    elseif mode == M.ID_BLOODMOON then
+        -- 血月筑城：允许复活（日出集体复活），死亡掉落沿用默认全掉
+        M.PushNoRespawn(false)
+        if type(Grid.Bloodmoon) == "table" and type(Grid.Bloodmoon.Prepare) == "function" then
+            MCF_Invoke(Grid.Bloodmoon.Prepare, detail)
+        end
     else
         -- 生存对抗等其它模式：同样要显式撤销"禁复活"
         M.PushNoRespawn(false)
@@ -276,6 +283,12 @@ function M.PostGenerate()  -- 铺方块 + 撒矿完成后分帧布点（返回 t
         if type(Grid.BedWars) == "table" and type(Grid.BedWars.PostGenerate) == "function" then
             return MCF_Invoke(Grid.BedWars.PostGenerate) == true
         end
+    elseif mode == M.ID_BLOODMOON then
+        if type(Grid.Bloodmoon) == "table" and type(Grid.Bloodmoon.PostGenerate) == "function" then
+            local ok, done = MCF_Invoke(Grid.Bloodmoon.PostGenerate)
+            if not ok then return true end
+            return done == true
+        end
     end
     return true
 end
@@ -290,6 +303,11 @@ function M.SpawnPointFor(clientIndex, teamId, lane, lanes)  -- 返回 x, y（世
     elseif mode == M.ID_HUNGER then
         if type(Grid.Hunger) == "table" and type(Grid.Hunger.SpawnPointFor) == "function" then
             local ok, x, y = MCF_Invoke(Grid.Hunger.SpawnPointFor, clientIndex, teamId, lane, lanes)
+            if ok and x ~= nil and y ~= nil then return x, y end
+        end
+    elseif mode == M.ID_BLOODMOON then
+        if type(Grid.Bloodmoon) == "table" and type(Grid.Bloodmoon.SpawnPointFor) == "function" then
+            local ok, x, y = MCF_Invoke(Grid.Bloodmoon.SpawnPointFor, clientIndex, teamId, lane, lanes)
             if ok and x ~= nil and y ~= nil then return x, y end
         end
     end
@@ -398,6 +416,10 @@ function M.Update(frame)  -- 物理帧：模式专属逻辑（饥饿收缩区掉
         if type(Grid.BedWars) == "table" and type(Grid.BedWars.Update) == "function" then
             MCF_Invoke(Grid.BedWars.Update, frame)
         end
+    elseif mode == M.ID_BLOODMOON then
+        if type(Grid.Bloodmoon) == "table" and type(Grid.Bloodmoon.Tick) == "function" then
+            MCF_Invoke(Grid.Bloodmoon.Tick, frame)
+        end
     end
 end
 -- 重进 / 中途加入：按共同 data 把本机侧的效果补齐（幂等）
@@ -490,6 +512,11 @@ function M.Reset()  -- 新一局：清空模式相关的全部共同字段
     data.mcfBWProtect = nil
     data.mcfBWSpawns = nil
     data.mcfModeDone = nil
+    -- 血月筑城：清空本局共同状态并收起 HUD
+    data.mcfBloodmoon = nil
+    if Grid and type(Grid.Bloodmoon) == "table" and type(Grid.Bloodmoon.Reset) == "function" then
+        MCF_Invoke(Grid.Bloodmoon.Reset)
+    end
     -- 起床战争商店：新一局清掉面板状态（页码归 1 / 销毁控件 / 释放镜头）
     if Grid and type(Grid.BedWarsShop) == "table" and type(Grid.BedWarsShop.Reset) == "function" then
         MCF_Invoke(Grid.BedWarsShop.Reset)

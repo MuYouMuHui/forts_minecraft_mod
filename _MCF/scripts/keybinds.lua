@@ -53,14 +53,14 @@ local RESERVED_KEYS = {
 KB.ORDER = {
     "grid_lines", "grid_nearby", "hud", "terrain", "xray", "select", "spawn_animal",
     "spawn_monster",
-    "jei_cheat", "dump", "rules", "hotkeys_open",
+    "jei_cheat", "dump", "rules", "night_light", "night_debug", "hotkeys_open",
     "jump", "crouch", "move_left", "move_right",
     "bag", "drop", "skin", "camlock", "dummy", "suicide", "wheel_mode",
     "mine", "place", "attack", "eat", "shield", "zoom", "hotbar", "sprint",
     "run_mode",
     "dim_cycle", "dim_overworld", "dim_nether", "dim_end",
     "dim_obs_prev", "dim_obs_next", "dim_obs_panel",
-    "preset_survival", "preset_hunger", "preset_bedwars",
+    "preset_survival", "preset_hunger", "preset_bedwars", "preset_bloodmoon",
 }
 KB.SPEC = {}
 local function Spec(id, labelKey, opts)
@@ -129,6 +129,10 @@ Spec("select", "hotkeys_row_select", { default = "ctrl+" .. GridCfg("SelectionKe
 Spec("jei_cheat", "hotkeys_row_jei_cheat", { default = "ctrl+" .. GridCfg("JeiCheatKey", "j") })
 Spec("dump", "hotkeys_row_dump", { default = "ctrl+" .. DumpKey() })
 Spec("rules", "hotkeys_row_rules", { default = "ctrl+" .. GridCfg("RulesToggleKey", "w") })
+-- 黑夜调试光：alt+v（默认，可在快捷键配置里改）
+Spec("night_light", "hotkeys_row_night_light", { default = "alt+v" })
+-- 黑夜调试：alt+c 快速跳到 21:00 黑夜 / 12:00 白天（纯本机表现，时间继续流逝）
+Spec("night_debug", "hotkeys_row_night_debug", { default = "alt+c" })
 Spec("hotkeys_open", "hotkeys_row_hotkeys_open", { default = GridCfg("HotkeysToggleKey", "f8") })
 -- 角色页
 Spec("jump", "hotkeys_row_jump", { default = ActorCfg("keyJump", "w") })
@@ -175,6 +179,8 @@ Spec("preset_hunger", "hotkeys_row_preset_hunger", { default = "alt+s" })
 -- 读数面板已从 Alt+D 改到 Ctrl+F，这个组合现在归预设使用；
 -- 投票阶段没有操控对象，按键会正常落到 DimKey（先于人物模块）。
 Spec("preset_bedwars", "hotkeys_row_preset_bedwars", { default = "alt+d" })
+-- 血月筑城预设默认 Alt+F（模式卡 4 号主卡同键位）。
+Spec("preset_bloodmoon", "hotkeys_row_preset_bloodmoon", { default = "alt+f" })
 -- 连锁破坏（需求 2026-11-23）：按住 F 显示"将被连锁破坏的方块"白色边框预览；
 -- 按住 F 把指向的方块**真正挖碎**后，才连锁剩余同名方块（松开 F 预览消失、
 -- 也不触发连锁）。矿石必须镐子；原木空手或斧头。

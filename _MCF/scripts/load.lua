@@ -184,6 +184,11 @@ LoadOne("scripts/load/02_controls.lua")
 LoadOne("scripts/load/03_progress.lua")
 -- 投票界面最后装载：它依赖 01_layout（文本取词）与 04_panel（九宫格）
 LoadOne("scripts/load/05_vote_ui.lua")
+-- 第二页四套专属详情布局（注册到 Grid.DetailLayouts，必须在 05 之后）
+LoadOne("scripts/load/06_detail_survival_warroom.lua")
+LoadOne("scripts/load/07_detail_hunger_arena.lua")
+LoadOne("scripts/load/08_detail_bedwars_loadout.lua")
+LoadOne("scripts/load/09_detail_bloodmoon_command.lua")
 -- 兜底实现：任何一个子文件没装载成功时，下面这套实现保证
 -- Grid.Load / Grid.VoteUI 仍然有完整可用的 Show / Update / Paint / Step。
 -- 子文件正常装载（末尾写了 *_done 标记）时，真实实现不会被覆盖。
@@ -228,11 +233,11 @@ do
             local ok, x, y = pcall(Panel.ScreenOrigin)
             if ok and type(x) == "number" and type(y) == "number" then return x, y end
         end
-        local pw, ph = 860, 560
+        local pw, ph = 1120, 640
         local cfg = type(LoadUIConfig) == "table" and LoadUIConfig or {}
         local pc = cfg.panel or {}
-        pw = tonumber(pc.w) or tonumber(pc.width) or 860
-        ph = tonumber(pc.h) or tonumber(pc.height) or 560
+        pw = tonumber(pc.w) or tonumber(pc.width) or 1120
+        ph = tonumber(pc.h) or tonumber(pc.height) or 640
         return math.floor((1600 - pw) / 2 + 0.5), math.floor((900 - ph) / 2 + 0.5)
     end
     local function WithScreen(fn)
@@ -292,7 +297,7 @@ do
         FB.DeleteControls()
         Load.hidden = false
         local ox, oy = Origin()
-        local W, H = 860, 560
+        local W, H = 1120, 640
         if Panel ~= nil and type(Panel.PanelSize) == "function" then
             local ok, w, h = pcall(Panel.PanelSize)
             if ok and type(w) == "number" and type(h) == "number" then W, H = w, h end
@@ -326,11 +331,15 @@ do
                 MCF_Invoke(addText, "", Load.NAME_DETAIL3, "",
                     ANCHOR_TOP_LEFT or 0, { x = ox + 28, y = oy + 142, z = 2 }, false, "Readout")
             end
+            local fbCfg = type(LoadUIConfig) == "table" and LoadUIConfig or {}
+            local fbBar = fbCfg.bar or {}
+            local fbBarW = tonumber(fbBar.width) or 1064
+            local fbBarH = tonumber(fbBar.height) or 12
             if type(AddSpriteControl) == "function" then
                 MCF_Invoke(AddSpriteControl, "", Load.NAME_BAR_BG, "MCFV_BAR_C", ANCHOR_TOP_LEFT or 0,
-                    { x = 804, y = 12, z = 1 }, { x = ox + 28, y = oy + 72, z = 1 }, false)
+                    { x = fbBarW, y = fbBarH, z = 1 }, { x = ox + 28, y = oy + 72, z = 1 }, false)
                 MCF_Invoke(AddSpriteControl, "", Load.NAME_BAR_FG, "MCFV_BAR_FG_C", ANCHOR_TOP_LEFT or 0,
-                    { x = 1, y = 12, z = 2 }, { x = ox + 28, y = oy + 72, z = 2 }, false)
+                    { x = 1, y = fbBarH, z = 2 }, { x = ox + 28, y = oy + 72, z = 2 }, false)
             end
             -- 右上角“隐藏”按钮已移除（投票界面不需要）。
         end)
@@ -387,9 +396,11 @@ do
             end)
         end
         if type(SetControlSize) == "function" then
-            local w = math.floor(804 * progress)
+            local fbCfg2 = type(LoadUIConfig) == "table" and LoadUIConfig or {}
+            local fbBarCfg = fbCfg2.bar or {}
+            local w = math.floor((tonumber(fbBarCfg.width) or 1064) * progress)
             if w < 1 then w = 1 end
-            MCF_Invoke(SetControlSize, "", Load.NAME_BAR_FG, { x = w, y = 12, z = 0 })
+            MCF_Invoke(SetControlSize, "", Load.NAME_BAR_FG, { x = w, y = tonumber(fbBarCfg.height) or 12, z = 0 })
         end
         Load.lastProgress = progress
         return progress
@@ -641,6 +652,10 @@ do
         LoadOne("scripts/load/02_controls.lua")
         LoadOne("scripts/load/03_progress.lua")
         LoadOne("scripts/load/05_vote_ui.lua")
+        LoadOne("scripts/load/06_detail_survival_warroom.lua")
+        LoadOne("scripts/load/07_detail_hunger_arena.lua")
+        LoadOne("scripts/load/08_detail_bedwars_loadout.lua")
+        LoadOne("scripts/load/09_detail_bloodmoon_command.lua")
         BootLog("after reload: trace 01=" .. tostring(MCF_LOAD_TRACE and MCF_LOAD_TRACE["01_layout_done"])
             .. " NAME_ROOT=" .. tostring(Load.NAME_ROOT))
     end

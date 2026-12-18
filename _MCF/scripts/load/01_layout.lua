@@ -263,8 +263,8 @@ end
 function __MCF_SCOPE.Layout()
     local cfg = LoadUIConfig or {}
     local panel = cfg.panel or {}
-    local width = tonumber(panel.width) or 860
-    local height = tonumber(panel.height) or 560
+    local width = tonumber(panel.width) or 1120
+    local height = tonumber(panel.height) or 640
     return cfg, panel, width, height
 end
 -- 屏幕原点：加载期布局脚本还没求值过，所有控件都用"原点 + 面板内偏移"的
@@ -384,6 +384,13 @@ function LoadUI.Show()
     end
     LoadUI.DeleteControls()
     local cfg, panelCfg, width, height = __MCF_SCOPE.Layout()
+    -- 自适应缩放：面板按实测屏幕等比缩小后居中，所有子控件坐标同步换算
+    local k = (Panel ~= nil and type(Panel.FitScale) == "function") and Panel.FitScale() or 1
+    local function S(v) return (tonumber(v) or 0) * k end
+    local dw, dh = S(width), S(height)
+    if Panel ~= nil and type(Panel.DisplaySize) == "function" then
+        dw, dh = Panel.DisplaySize()
+    end
     local title = cfg.title or {}
     local sub = cfg.sub or {}
     local bar = cfg.bar or {}
@@ -402,12 +409,12 @@ function LoadUI.Show()
                 { x = 1920, y = 1080, z = -100 },
                 { x = 0, y = 0, z = -100 }, false)
             local handle = Panel.Build(LoadUI.NAME_ROOT, panelCfg.part or "panel",
-                0, 0, width, height, 0, nil)
+                0, 0, dw, dh, 0, nil)
             if handle ~= nil then Panel.PlaceCenteredHandle(handle) end
             -- 透明根控件：文字 / 按钮挂在它下面，保证画在九宫格底图之上。
             -- Forts 的父子控件是唯一稳定的“文字压在图之上”手段（同 hotkeys 面板）。
             MCF_Invoke(AddSpriteControl, "", LoadUI.NAME_ROOT, "MCFP_EMPTY", anchor,
-                { x = width, y = height, z = 0 },
+                { x = dw, y = dh, z = 0 },
                 { x = ox, y = oy, z = 0 }, false)
         end)
     end
@@ -420,16 +427,16 @@ function LoadUI.Show()
         end
     end
     WithFrame(FRAME_SCREEN, function()
-        local tx, ty = title.x or 28, title.y or 16
+        local tx, ty = S(title.x or 28), S(title.y or 16)
         __MCF_SCOPE.CreateSafe(AddTextControl, LoadUI.NAME_ROOT, LoadUI.NAME_TITLE,
             LoadUI.TitleText(),
             anchor, { x = tx, y = ty, z = 2 }, false, title.style or "Heading")
         Place(LoadUI.NAME_TITLE, tx, ty, 2)
-        local sx, sy = sub.x or 28, sub.y or 46
+        local sx, sy = S(sub.x or 28), S(sub.y or 46)
         __MCF_SCOPE.CreateSafe(AddTextControl, LoadUI.NAME_ROOT, LoadUI.NAME_SUB, "",
             anchor, { x = sx, y = sy, z = 2 }, false, sub.style or "Readout")
         Place(LoadUI.NAME_SUB, sx, sy, 2)
-        local stx, sty = status.x or 28, status.y or 90
+        local stx, sty = S(status.x or 28), S(status.y or 90)
         __MCF_SCOPE.CreateSafe(AddTextControl, LoadUI.NAME_ROOT, LoadUI.NAME_STATUS, "0%",
             anchor, { x = stx, y = sty, z = 2 }, false, status.style or "Normal")
         Place(LoadUI.NAME_STATUS, stx, sty, 2)
@@ -440,17 +447,17 @@ function LoadUI.Show()
         }
         for i = 1, #details do
             local item = details[i]
-            local x, y = item.cfg.x or item.dx, item.cfg.y or item.dy
+            local x, y = S(item.cfg.x or item.dx), S(item.cfg.y or item.dy)
             __MCF_SCOPE.CreateSafe(AddTextControl, LoadUI.NAME_ROOT, item.name, "",
                 anchor, { x = x, y = y, z = 2 }, false, item.cfg.style or "Readout")
             Place(item.name, x, y, 2)
         end
         -- 进度条：底槽 + 本体（单图拉伸，border 全 0）
         if type(AddSpriteControl) == "function" then
-            local barW = tonumber(bar.width) or 804
-            local barH = tonumber(bar.height) or 12
-            local barX = tonumber(bar.x) or 28
-            local barY = tonumber(bar.y) or 72
+            local barW = S(tonumber(bar.width) or 1064)
+            local barH = S(tonumber(bar.height) or 12)
+            local barX = S(tonumber(bar.x) or 28)
+            local barY = S(tonumber(bar.y) or 72)
             __MCF_SCOPE.CreateSafe(AddSpriteControl, LoadUI.NAME_ROOT, LoadUI.NAME_BAR_BG,
                 bar.bgSprite or "MCFV_BAR_C", anchor,
                 { x = barW, y = barH, z = 0 },
@@ -486,7 +493,7 @@ function LoadUI.Show()
             panelOk = true
         end
         local ox, oy = __MCF_SCOPE.Origin()
-        local pw, ph = 860, 560
+        local pw, ph = 1120, 640
         if Panel ~= nil and type(Panel.PanelSize) == "function" then
             pw, ph = Panel.PanelSize()
         end

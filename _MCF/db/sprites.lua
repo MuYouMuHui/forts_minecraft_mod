@@ -622,8 +622,22 @@ local VOTE_THUMBS = {
     "opt_ci_low", "opt_ci_mid", "opt_ci_high", "opt_ci_max", "opt_ci_ultra",
 -- 空间遮罩的两个选项（开启 = 实心岩壁，关闭 = 透明可见）
     "opt_mask_on", "opt_mask_off",
--- 连锁破坏：开 = 铁镐（同 item 图标口径），关仍复用遮罩的关闭图
-    "opt_chain_on",
+-- 连锁破坏：开 = 铁镐（同 item 图标口径），关 = 铁镐加红斜杠（独立图标）
+    "opt_chain_on", "opt_chain_off", "group_chain",
+-- 起床战争：岛屿数量 / 死亡经验 / 空岛大小 独立缩略图
+    "group_islands",
+    "opt_islands_5", "opt_islands_7", "opt_islands_9", "opt_islands_11", "opt_islands_13", "opt_islands_15",
+    "group_deathexp", "opt_de_keep", "opt_de_half", "opt_de_all",
+    "group_islandsize", "opt_size_medium", "opt_size_small", "opt_size_large",
+-- 血月筑城（模式 4 号卡封面 + 6 组详情 + 19 个选项缩略图）
+    "mode_bloodmoon",
+    "group_formation", "group_waves", "group_bloodmoon", "group_prep", "group_world", "group_difficulty",
+    "opt_coop", "opt_versus",
+    "opt_w10", "opt_w12", "opt_wendless",
+    "opt_bm3", "opt_bm5", "opt_bm8",
+    "opt_prep2", "opt_prep3", "opt_prep5",
+    "opt_world_random", "opt_world_classic", "opt_world_chaos",
+    "opt_diff_easy", "opt_diff_normal", "opt_diff_hard", "opt_diff_extreme", "opt_diff_doom",
 }
 local thumbCount = 0
 for i = 1, #VOTE_THUMBS do
@@ -670,38 +684,8 @@ do
     -- 村民已经不是单张精灵了（改成 effects/media/villager_*.png 的分段部件，
     -- 由 scripts/mobs/mobs.lua 用玩家同一套骨架拼出来），这里不再注册旧图。
 end
--- 岛屿数量投票缩略图：复用已有缩略图文件，避免新增美术资源
--- （config/mode.lua 的 thumb 字段必须和这里的精灵名逐字一致）
-do
-    local alias = {
-        group_islands = "opt_skyisland",
-        opt_islands_5 = "opt_p0",
-        opt_islands_7 = "opt_p5",
-        opt_islands_9 = "opt_p10",
-        opt_islands_11 = "opt_p15",
-        opt_islands_13 = "opt_p30",
-        opt_islands_15 = "opt_ci_high",
--- 起床战争：死亡经验组（保留 / 一半 / 全部）—— 语义和死亡掉落一致，直接复用那套图
-        group_deathexp = "group_drop",
-        opt_de_keep = "opt_drop_none",
-        opt_de_half = "opt_drop_half",
-        opt_de_all = "opt_drop_all",
--- 起床战争：空岛大小组（中 / 小 / 大）—— 组图复用空岛，档位复用箱子数量的三档图
-        group_islandsize = "opt_skyisland",
-        opt_size_medium = "opt_ci_mid",
-        opt_size_small = "opt_ci_low",
-        opt_size_large = "opt_ci_high",
--- 波动高度投票组已移除（起伏仍太大），精灵映射一并删掉
--- 连锁破坏组（生存对抗详情投票第 6 组，需求 2026-11-22）：
--- 组图复用掉落组；开启项用铁镐（新图 opt_chain_on），关闭项复用遮罩的关闭图
--- （config/mode.lua 的 thumb 字段逐字对应这里）
-        group_chain = "group_drop",
-        opt_chain_off = "opt_mask_off",
-    }
-    for name, src in pairs(alias) do
-        RegisterSprite("MCFV_THUMB_" .. string.upper(name), "/ui/vote/thumb/" .. src .. ".png")
-    end
-end
+-- 岛屿数量 / 死亡经验 / 空岛大小 / 连锁破坏缩略图已改为独立绘制文件，
+-- 全部在 VOTE_THUMBS 里直接注册，不再走别名复用。
 -- 酿造相关方块的世界贴图
 RegisterSprite("MCF_BLOCK_COBWEB", "/ui/block/cobweb.png")
 RegisterSprite("MCF_BLOCK_SLIME_BLOCK", "/ui/block/slime_block.png")

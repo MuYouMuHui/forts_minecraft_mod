@@ -5,7 +5,6 @@
 -- 生成 / 物理 / 渲染全部复用 MCFMob，本文件只做皮肤、动画、属性与自然生成。
 MCFAnimals = MCFAnimals or {}
 local A = MCFAnimals
-
 local MOD_PATH = MCF_SID.ModPath
 local PX = 1 / 16 -- 1 MC 模型像素 = 1/16 格
 -- 层深：数值越小越靠前。头在躯干前面（低头时不会插进躯干），
@@ -19,7 +18,6 @@ local Z_LEG_FRONT = -0.36
 local Z_LEG_FAR_BACK = -0.24
 local Z_LEG_FAR_FRONT = -0.28
 local FAR_INSET = 2.5 -- 远侧腿横向收进的 MC 像素
-
 -- 自然生成参数：全图上限 / 开局先撒几只 / 补生成间隔（帧）/
 -- 两只之间至少隔几格 / 草方块落点表多久重扫一次（帧）
 A.CAP = 12
@@ -29,7 +27,6 @@ A.MIN_GAP = 3
 A.SCAN_TTL = 400
 -- 鸡下蛋：固定 25 秒一枚（25 帧 / 秒）；不引入共享随机，避免各端随机游标错位
 A.EGG_FRAMES = 625
-
 -- 部件几何，全部按 MC 模型像素写：
 -- cx = 侧视图里的水平中心（屏幕 x = -Z），bottom = 部件下边缘的 y，
 -- h / w = 部件高度 / 宽度。数值与切图脚本输出的 bbox 一致。
@@ -83,16 +80,13 @@ local SPECS = {
 }
 -- 自然生成时的抽取顺序（固定，各端一致）
 A.kinds = { "chicken", "pig", "sheep", "cow" }
-
 local function Num(v, fallback)
     local n = tonumber(v)
     if n == nil or n ~= n then return fallback end
     return n
 end
-
 -- 前向声明：RandInt 的实现在自然生成那一节，本文件前半段也要用。
 local RandInt
-
 local function CellSize()
     if type(Grid) == "table" and type(Grid.Grid) == "table" then
         local n = tonumber(Grid.Grid.cellSize)
@@ -100,7 +94,6 @@ local function CellSize()
     end
     return 128
 end
-
 local function UpSign()
     if type(mcf_api_GetUpSign) == "function" then
         local ok, sign = MCF_Invoke(mcf_api_GetUpSign)
@@ -108,7 +101,6 @@ local function UpSign()
     end
     return 1
 end
-
 -- 只写 log.txt 的 ASCII 日志（Log 不允许中文）
 local function LogLine(text)
     local msg = "[MCF.Animals] " .. tostring(text)
@@ -118,7 +110,6 @@ local function LogLine(text)
         MCF_Invoke(Log, msg)
     end
 end
-
 local function EffectOf(key, part, flip)
     return MOD_PATH .. "/effects/mob_" .. key .. "_" .. part
         .. (flip and "_flip" or "") .. ".lua"
@@ -129,7 +120,6 @@ local function HurtEffectOf(key, part, flip)
     return MOD_PATH .. "/effects/mob_" .. key .. "_" .. part
         .. (flip and "_flip" or "") .. "_hurt.lua"
 end
-
 -- 一份动物皮肤：躯干为根（挂点 = 胯），头挂在躯干顶端，
 -- 四足动物前后各两条腿（近 / 远），鸡只有两条。
 -- 头与躯干都带镜像贴图：侧视图本身左右不对称，面朝左必须换图。
@@ -207,13 +197,11 @@ local function BuildSkin(key, s)
         drawOrder = drawOrder,
     }
 end
-
 -- 动画：待机呼吸 / 四条腿交替走 / 侧倒死亡。角度单位是度，正 = 迈向前方。
 local function RegAnim(name, T, lp, keys)
     if type(MCFMob) ~= "table" or type(MCFMob.RegisterAnim) ~= "function" then return end
     MCFMob.RegisterAnim(name, { n = name, T = T, lp = lp == true, keys = keys })
 end
-
 local function BuildAnims()
     RegAnim("animal_idle", 110, true, {
         { t = 0, p = "body", y = 0 },
@@ -261,7 +249,6 @@ local function BuildAnims()
         { t = 26, p = "head", r = 0, e = "in_out" },
     })
 end
-
 -- 死亡：躯干整体下落，四条腿折平贴地，头低垂。
 -- 落点让折平的腿等于"贴图厚度的一半"，腿就不会扎进地面。
 local function RegDie(key, s)
@@ -295,7 +282,6 @@ local function RegDie(key, s)
     end
     RegAnim("animal_die_" .. key, 30, false, keys)
 end
-
 local function RegisterMob(key, s)
     if type(MCFMob) ~= "table" or type(MCFMob.Register) ~= "function" then return nil end
     return MCFMob.Register("animal_" .. key, {
@@ -324,7 +310,6 @@ local function RegisterMob(key, s)
         },
     })
 end
-
 local built = false
 -- 皮肤与实体注册。皮肤注册表由人物模块在更晚的装载阶段建好，
 -- 所以这里只做幂等重试，由物理帧调用，不在装载期强依赖。
@@ -352,9 +337,7 @@ function A.Ensure()
     LogLine("registered animals=" .. tostring(#A.kinds))
     return true
 end
-
 -- = 生成 =====================================================================
-
 -- 生成一只动物：kind 认 "cow" / "pig" / "sheep" / "chicken"，也认完整实体 id。
 -- x / y 是世界坐标（脚底中心），opts 原样转给 MCFMob.Spawn。
 function A.SpawnAt(kind, x, y, opts)
@@ -377,13 +360,11 @@ function A.SpawnAt(kind, x, y, opts)
     if not ok or type(rec) ~= "table" then return nil end
     return rec
 end
-
 -- = 手动生成（T 键） =========================================================
 -- 发起点只算落点、发共同事件；抽签放进事件里做 —— 各端事件次序与共享随机池游标
 -- 都相同，取值必然相同，所以不需要房主独占，也不会各生一只。
 A.MANUAL_CAP = 40 -- 手动生成上限（自然生成只到 CAP）
 A.MANUAL_GAP = 4 -- 两次手动生成的最小间隔（共同帧）
-
 -- 某一格的实心顶面（世界 y）：半格方块（床 / 台阶）按真实碰撞面上沿算
 -- 这一列最上面的实心顶面（世界 y）：从世界顶端往下扫第一块实心方块，
 -- 也就是玩家在屏幕上看到的那层地面（浮空平台 / 树冠也算）。
@@ -406,7 +387,6 @@ local function SurfaceYAtWorld(x)
     end
     return nil
 end
-
 -- T 键发起点：X 取鼠标（格中心，免得贴边生成），Y 取这一列的地表。
 -- 只发最终落点、收端不重算地形 —— 各端方块表万一差半帧，重算就会落在不同高度。
 function A.ManualSpawnFromMouse()
@@ -454,7 +434,6 @@ function A.ManualSpawnFromMouse()
     end
     return true
 end
-
 -- 共同事件入口（根 script.lua 的 MCF_SpawnAnimal 转进来）。
 -- 手动 T 键：params = "dim|x|y"，抽签交给共享随机池，各端同帧取值相同。
 -- 自然生成：params = "dim|x|y|kind|facing|n"，参数已由房主算好，收端不再抽签。
@@ -530,9 +509,7 @@ function A.OnSpawnEvent(packet)
         .. " x=" .. string.format("%.0f", x) .. " y=" .. string.format("%.0f", y))
     return true
 end
-
 -- = 游荡 =====================================================================
-
 -- 动物行为：低头吃草（静止）与慢走交替，走到活动范围边缘就掉头，
 -- 被墙挡住 / 前面落差太大也掉头并停一会儿。只写"想走到哪"，
 -- 台阶、重力、卡模纠正全部交给 MCFMob 的物理。
@@ -589,7 +566,6 @@ function A.Behavior(rec, def, env)
     rec.wantX = nx
     rec.anim = def.anims.walk
 end
-
 -- 存活的动物数量（含各维度）
 function A.Count()
     local list = (type(data) == "table" and type(data.mcfMobs) == "table")
@@ -603,9 +579,7 @@ function A.Count()
     end
     return n
 end
-
 -- = 自然生成 =================================================================
-
 -- 地形探针一律在主世界跑：客户端可能正看着别的维度
 local function WithDim0(fn)
     if type(Blocks) ~= "table" or type(Blocks.SetViewDim) ~= "function" then return fn() end
@@ -615,12 +589,10 @@ local function WithDim0(fn)
     if not ok then return nil end
     return out
 end
-
 -- 草方块落点表：每一列从顶往下找第一块实心，是草块就记一个落点。
 -- 和树苗落在草地上的判定一致：只看这一列最上面那块实心方块。
 -- 挖填方块后按 TTL 重扫，不是每帧算。
 local grassCache = { frame = -1e12, list = {} }
-
 --  这一格算不算草皮：交给方块系统的正规接口（群系草块只写 grass = true，
 --  名字各不相同，按名字硬比会漏掉大半）；接口不在时退回字段判定。
 local function IsGrassBlock(id)
@@ -633,7 +605,6 @@ local function IsGrassBlock(id)
     if type(def) ~= "table" then return false end
     return def.grass == true or def.name == "grass" or def.category == "grass"
 end
-
 local function ScanGrass()
     if type(Blocks) ~= "table" or type(Blocks.IsSolid) ~= "function"
         or type(Blocks.At) ~= "function" or type(Blocks.SolidTopY) ~= "function" then
@@ -668,13 +639,11 @@ local function ScanGrass()
     end
     return list
 end
-
 --  调试 / 离线测试入口：直接取这张图的草地落点（不走 TTL 缓存）
 function A.ScanGrass()
     local ok, list = pcall(function() return WithDim0(ScanGrass) end)
     return (ok and type(list) == "table") and list or {}
 end
-
 local function GrassCells(frame)
     local f = math.floor(Num(frame, 0))
     if f - grassCache.frame >= A.SCAN_TTL then
@@ -684,7 +653,6 @@ local function GrassCells(frame)
     end
     return grassCache.list
 end
-
 -- 离已有动物太近就不选，避免几只叠在同一块草上。
 -- 还要看"已经发出、还没落地"的自然生成请求：房主现在只发事件不本地生成，
 -- 同一帧连发 INITIAL 只时，data.mcfMobs 里还看不到它们，不占位就会全叠在一格。
@@ -718,7 +686,6 @@ local function FarFromAnimals(x, unit)
     end
     return true
 end
-
 -- 抽签只在房主端做：data 不是实时同步的，各端各抽会各生一只、编号还会错开。
 -- 房主把抽好的完整参数发共同事件，所有端（含房主自己）在事件里生成同一只。
 local function IsHost()
@@ -727,7 +694,6 @@ local function IsHost()
     if not ok or tonumber(value) == nil then return true end
     return math.floor(tonumber(value)) == 0
 end
-
 -- 鸡下蛋：房主权威计时，掉落与音效都走共同事件。
 -- 固定 25 秒一枚；不用共享随机，避免随机游标只在房主端推进。
 local function StepChickenEggs(f, host)
@@ -776,7 +742,6 @@ local function StepChickenEggs(f, host)
         end
     end
 end
-
 function RandInt(lo, hi)
     if type(MCFRandPool) == "table" and type(MCFRandPool.TakeInt) == "function" then
         local ok, got = pcall(MCFRandPool.TakeInt, lo, hi)
@@ -784,7 +749,6 @@ function RandInt(lo, hi)
     end
     return math.floor((lo + hi) * 0.5)
 end
-
 -- 房主独占的自然生成选点：绝不能碰 MCFRandPool。
 -- 共享池游标在 data 里、要求所有端抽取次数一致；自然生成只有房主跑，
 -- 用 RandInt 会让房主多走游标、客户端停在原位，后面所有共享随机全部错位。
@@ -799,7 +763,6 @@ local function HostPick(box, lo, hi, salt)
     local seed = (f * 37 + n * 17 + (salt or 0) * 7) % 104729
     return lo + (seed % (hi - lo + 1))
 end
-
 -- 自然生成的共同事件：载荷 "dim|x|y|kind|facing|n"。
 -- 落点、种类、朝向都由房主算好，收端不再抽签/扫地形，避免各端差半帧生成到别处。
 local function SendNaturalSpawn(kind, x, y, dir, dim)
@@ -868,7 +831,6 @@ local function SendNaturalSpawn(kind, x, y, dir, dim)
     end
     return true
 end
-
 -- 在草方块上放一只；没有合适落点返回 nil
 local function SpawnOnGrass(frame)
     local cells = GrassCells(frame)
@@ -891,7 +853,6 @@ local function SpawnOnGrass(frame)
     end
     return nil
 end
-
 -- 物理帧：全图任意草方块上补生成，数量到上限就停。
 -- 抽签只在房主端做；生成通过共同事件下发到所有端，各端写同一份 data。
 function A.Update(frame)
@@ -929,6 +890,19 @@ function A.Update(frame)
     if not host then return end
     -- 地形还没就绪就下一帧再看：计时不为空等买单
     if type(Grid) ~= "table" or type(Grid.Grid) ~= "table" or Grid.Grid.ready ~= true then return end
+-- 昼夜刷新权重：夜晚动物权重为 0，停止自然刷新（已有动物保留）
+    local rules = MCFMobSpawnRules
+    local weight, night, modeId = 1, false, "survival"
+    if type(rules) == "table" and type(rules.AnimalWeight) == "function" then
+        weight, night, modeId = rules.AnimalWeight(f)
+    end
+    weight = tonumber(weight) or 0
+    local ruleKey = string.format("%s|%.3f", night and "night" or "day", weight)
+    if box.ruleKey ~= ruleKey then
+        box.ruleKey = ruleKey
+        LogLine(string.format("animal spawn rule phase=%s mode=%s weight=%.3f",
+            night and "night" or "day", tostring(modeId), weight))
+    end
     if f % 250 == 0 then
         local cells = GrassCells(f)
         LogLine(string.format(
@@ -939,20 +913,46 @@ function A.Update(frame)
     end
     -- 排下一帧，之后任何一步不成立都不会每帧重试
     box.nextFrame = f + A.GAP_FRAMES
+    if weight <= 0 then
+        box.credit = 0
+        return
+    end
     local alive = A.Count()
-    if alive >= A.CAP then return end
-    -- 开局先把一批撒到全图草地上，之后每次按间隔补一只
-    local want = 1
+    if alive >= A.CAP then
+        box.credit = 0
+        return
+    end
+    -- 开局先把一批撒到全图草地上，之后按权重累积补生成
+    local want = 0
     if box.seeded ~= true then
         box.seeded = true
+        box.credit = 0
         want = A.INITIAL
+    else
+        local maxCredit = (type(rules) == "table" and type(rules.MaxCredit) == "function")
+            and rules.MaxCredit() or 8
+        local maxBatch = (type(rules) == "table" and type(rules.MaxBatch) == "function")
+            and rules.MaxBatch() or 8
+        local credit = (tonumber(box.credit) or 0) + weight
+        if credit > maxCredit then credit = maxCredit end
+        want = math.floor(credit + 1e-6)
+        credit = credit - want
+        if want > maxBatch then
+            credit = credit + (want - maxBatch)
+            if credit > maxCredit then credit = maxCredit end
+            want = maxBatch
+        end
+        box.credit = credit
     end
-    if want > A.CAP - alive then want = A.CAP - alive end
+    if want > A.CAP - alive then
+        want = A.CAP - alive
+        box.credit = 0
+    end
+    if want <= 0 then return end
     for _ = 1, want do
         if SpawnOnGrass(f) == nil then break end
     end
 end
-
 -- 死亡记录回收：表现层播完倒地位移后删掉，避免共享表里越积越多。
 -- 所有端都跑：alive=false 是共同受击事件写下的，diedFrame 也按同一物理帧记。
 function A.Sweep(frame)
@@ -978,6 +978,5 @@ function A.Sweep(frame)
         end
     end
 end
-
 LogLine("module loaded kinds=" .. tostring(#A.kinds) .. " cap=" .. tostring(A.CAP)
     .. " sync=event-v2")

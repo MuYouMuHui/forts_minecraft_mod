@@ -4,11 +4,13 @@ SID.Load("modules/blocks/scripts/util.lua")
 SID.Load("modules/blocks/scripts/gridmath.lua")
 SID.Load("modules/blocks/scripts/store.lua")
 SID.Load("modules/blocks/scripts/render.lua")
+SID.Load("modules/blocks/scripts/nightmask.lua")
 MCFBlocks = MCFBlocks or {}
 local Util = MCFBlocks.Util
 local Grid = MCFBlocks.Grid
 local Store = MCFBlocks.Store
 local Render = MCFBlocks.Render
+local NightMask = MCFBlocks.NightMask
 local REFRESH_EVERY = 60  -- frames between two data refresh batches
 local RETRY_FRAMES = 15  -- frames between two failed framework calls
 local MAX_FAILURES = 200
@@ -442,6 +444,8 @@ function MCFBlocks.Load(data)
     State.lastXray = 0
     State.lastHidden = 0
     State.lastFlow = 0
+    State.lastNight = -1000
+    State.nightOff = nil
 -- 引擎的 frame 在新一局会从 0 重新数：上一局的"下次轮询帧"如果留着，
 -- frame - lastXxx 会一直是负数，增量同步就永远不跑，方块表停在上一局的状态。
     State.lastRemoved = 0
@@ -583,6 +587,27 @@ function MCFBlocks.Update(frame)
     if State.pendingDim ~= nil then return end
 -- 共享物理帧号喂给渲染层：水/岩浆的动画帧号从这里推，全端一致
     Render.SetFrame(frame)
+-- 黑夜遮罩状态：每 2 物理帧向框架拉一次透明度 / 分层 / 调试光亮区（本地显示表现）
+    if State.phase == "warm" or State.phase == "live" then
+        State.nightOff = false
+        if frame - (State.lastNight or -1000) >= 2 then
+            State.lastNight = frame
+            local st = CallFramework("mcf_night_mask_state", {})
+            if type(NightMask) == "table" and type(NightMask.SetState) == "function" then
+                if type(st) == "table" then
+                    NightMask.SetState(st)
+                else
+                    NightMask.SetState({ ok = false })
+                end
+            end
+        end
+    elseif State.nightOff ~= true then
+        State.nightOff = true
+        State.lastNight = -1000
+        if type(NightMask) == "table" and type(NightMask.SetState) == "function" then
+            NightMask.SetState({ ok = false })
+        end
+    end
 -- 主岩贴图解析失败时（刚切维度、defs 还是上一份）：立刻补拉一次定义，
 -- 别等 60 帧轮询；这期间矿石会暂时显示本体而不是错误的石头贴图。
     if Render.needDefs == true then
@@ -868,7 +893,10 @@ function MCFBlocks.Update(frame)
 -- 每 60 帧来一次会稳定掉帧，没必要。
 end
 function MCFBlocks.OnUpdate(timeDelta)
-    if MCFScriptDisabled() then return end
+    if MCFScriptDisabled() then
+        if type(NightMask) == "table" and type(NightMask.HideAll) == "function" then NightMask.HideAll() end
+        return
+    end
 -- 维度切换的清理放在显示帧：和控件的创建 / 删除同一个上下文，删除不会丢。
     if State.pendingDim ~= nil then
         ApplyPendingDim()
@@ -882,12 +910,19 @@ function MCFBlocks.OnUpdate(timeDelta)
 -- 所以这里不能只认 live。
     if State.phase ~= "live" and State.phase ~= "warm" then return end
     if not Render.enabled then return end
-    if not Grid.IsReady() then return end
+    if not Grid.IsReady() then
+        if type(NightMask) == "table" and type(NightMask.HideAll) == "function" then NightMask.HideAll() end
+        return
+    end
 -- 鼠标格每帧算一次，透视模式 2 靠它决定哪些矿露出来
     local mcol, mrow = Grid.MouseCell()
     Render.SetMouseCell(mcol, mrow)
     local colFrom, colTo, rowFrom, rowTo = Grid.ViewExtents(1)
     Render.Frame(colFrom, colTo, rowFrom, rowTo)
+-- 黑夜遮罩与方块同帧渲染：紧跟在 Render.Frame 之后覆盖同一视口，镜头移动不穿帮
+    if type(NightMask) == "table" and type(NightMask.Frame) == "function" then
+        NightMask.Frame()
+    end
 -- 下界传送门等动画方块的换帧：等不到下轮重建，这里直接推
     Render.TickAnimation()
 end
@@ -925,6 +960,8 @@ function MCFBlocks.Cleanup()
     State.lastHidden = 0
     State.lastFlow = 0
     State.lastTry = -1000
+    State.lastNight = -1000
+    State.nightOff = nil
 -- 镜像自愈状态一并归零（同 Load：跨局的连续不符次数 / 重建进度没有意义）
     State.lastCount = 0
     State.countFrame = -1

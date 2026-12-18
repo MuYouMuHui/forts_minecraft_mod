@@ -70,6 +70,10 @@ R.scanRow = 0
 R.created = 0
 R.deleted = 0
 R.viewRect = { 0, 0, 0, 0 }
+-- 黑夜方块着色状态：alpha 来自 NightMask（0..255），k = 255 - alpha 为方块亮度系数（255 原色）
+R.night = R.night or { alpha = 0, k = 255, lights = {}, lightsKey = "", applied = {}, colours = {} }
+-- 黑夜人物 / 生物暗影控件状态（控件名 mcf_night_actor_N，不参与方块账本）
+R.actorNight = R.actorNight or { controls = {}, colours = {} }
 -- 地下遮罩：被岩石（石头/深板岩，含按岩层归类的矿与基岩）围住的封闭空腔
 -- 整片用岩石贴图填成"实心"（战争迷雾）；挖开通道后整片揭示；本机玩家
 -- 身处该区域时本端揭示。按 4 连通空气区域泛洪分区，规则见 FillRegion。
@@ -812,6 +816,9 @@ local function DeleteName(name)
     R.set[name] = nil
     R.sprite[name] = nil
     R.animated[name] = nil
+    if type(R.night) == "table" and type(R.night.applied) == "table" then
+        R.night.applied[name] = nil
+    end
     if type(R.stale) == "table" then R.stale[name] = nil end
     if existed then
         R.count = R.count - 1
@@ -884,6 +891,8 @@ function R.Clear()
     R.set = {}
     R.sprite = {}
     R.animated = {}
+    if type(R.ResetNightTint) == "function" then R.ResetNightTint() end
+    if type(R.ResetNightActors) == "function" then R.ResetNightActors() end
 -- 流向缓存与格子坐标绑定：换图 / 换维度后整份作废
     R.sideCache = {}
     R.sideCount = 0
@@ -986,6 +995,262 @@ local function SetSpriteOnControl(name, sprite)
     end
     return done
 end
+-- ===== 黑夜方块自身着色（替代全屏世界控件遮罩）=====
+local function NightLightsKey(lights)
+    if type(lights) ~= "table" or #lights == 0 then return "" end
+    local parts = {}
+    local i
+    for i = 1, #lights do
+        local lt = lights[i]
+        if type(lt) == "table" then
+            parts[#parts + 1] = string.format("%.3f,%.3f,%.3f,%.3f",
+                tonumber(lt.x1) or 0, tonumber(lt.y1) or 0, tonumber(lt.x2) or 0, tonumber(lt.y2) or 0)
+        end
+    end
+    return table.concat(parts, "|")
+end
+local function NightColourFor(k)
+    local cache = R.night.colours
+    local col = cache[k]
+    if col ~= nil then return col end
+    if type(Colour) == "function" then
+        local ok, made = MCF_Invoke(Colour, k, k, k, 255)
+        if ok and made ~= nil then
+            cache[k] = made
+            return made
+        end
+    end
+    col = { r = k, g = k, b = k, a = 255 }
+    cache[k] = col
+    return col
+end
+-- 这一格当前该用的亮度系数：调试光世界矩形内保持原色 255，其余用全局 k = 255 - alpha
+local function NightCellKeep(col, row)
+    local k = R.night.k or 255
+    if k >= 255 then return 255 end
+    local lights = R.night.lights
+    if type(lights) == "table" and #lights > 0 then
+        local x, y = Grid.WorldCellCorner(col, row)
+        if x ~= nil and y ~= nil then
+            local size = Grid.cellSize or 0
+            local i
+            for i = 1, #lights do
+                local lt = lights[i]
+                if type(lt) == "table" and x < lt.x2 and x + size > lt.x1
+                    and y < lt.y2 and y + size > lt.y1 then
+                    return 255
+                end
+            end
+        end
+    end
+    return k
+end
+-- 给一个方块 / 地下遮罩控件套夜间色；insideFrame = true 表示调用方已经在 WithControlFrame 内
+local function ApplyNightColour(name, insideFrame)
+    if type(SetControlColour) ~= "function" then return false end
+    if type(name) ~= "string" or R.set[name] == nil then return false end
+    local colStr, rowStr = name:match("^mcfbm?_(%-?%d+)_(%-?%d+)$")
+    if colStr == nil then return false end
+    local col, row = tonumber(colStr), tonumber(rowStr)
+    if col == nil or row == nil then return false end
+    local k = NightCellKeep(col, row)
+    local applied = R.night.applied
+    if applied[name] == k then return false end
+-- 新建控件默认就是白色原色：白天 / 光区首次不用多调一次 SetControlColour
+    if applied[name] == nil and k == 255 then
+        applied[name] = 255
+        return false
+    end
+    local colour = NightColourFor(k)
+    local done = false
+    if insideFrame then
+        local ok = MCF_Invoke(SetControlColour, "", name, colour)
+        done = (ok ~= false)
+    else
+        Util.WithControlFrame(R.controlFrame, function()
+            local ok = MCF_Invoke(SetControlColour, "", name, colour)
+            done = (ok ~= false)
+        end)
+    end
+    if done then
+        applied[name] = k
+        return true
+    end
+    return false
+end
+-- 清空着色缓存（控件本身即将被删或已不存在，不需要调引擎）
+function R.ApplyNightTintTo(name)
+    return ApplyNightColour(name, false)
+end
+function R.ResetNightTint()
+    local n = R.night
+    n.alpha = 0
+    n.k = 255
+    n.lights = {}
+    n.lightsKey = ""
+    n.applied = {}
+end
+-- NightMask 在每帧 Render.Frame 之后调用：alpha / 调试光区变化时只刷新需要变化的在屏方块控件
+function R.UpdateNightTint(alpha, lights)
+    local n = R.night
+    local a = tonumber(alpha) or 0
+    if a < 0 then a = 0 elseif a > 255 then a = 255 end
+    a = math.floor(a + 0.5)
+    local k = 255 - a
+    local list = (type(lights) == "table") and lights or {}
+    local lk = NightLightsKey(list)
+    if n.k == k and n.lightsKey == lk then return 0 end
+    n.alpha = a
+    n.k = k
+    n.lights = list
+    n.lightsKey = lk
+    if type(SetControlColour) ~= "function" then return 0 end
+    local changed = 0
+    Util.WithControlFrame(R.controlFrame, function()
+        local name
+        for name in pairs(R.sprite) do
+            if ApplyNightColour(name, true) then changed = changed + 1 end
+        end
+    end)
+    return changed
+end
+-- ===== 黑夜人物 / 生物遮罩（纯白矩形贴图染黑，alpha 与方块压暗一致，不再用椭圆渐变）=====
+local ACTOR_SHADE_SPRITE = "MCFF_BAR_WHITE"
+local ACTOR_SHADE_FALLBACK = "MCFF_BAR_WHITE"
+local ACTOR_SHADE_Z = -202
+local ACTOR_SHADE_MAX = 64
+local function ActorInLights(box, lights)
+    if type(lights) ~= "table" or #lights <= 0 then return false end
+    local cx = box.x + box.w * 0.5
+    local cy = box.y + box.h * 0.5
+    local i
+    for i = 1, #lights do
+        local lt = lights[i]
+        if type(lt) == "table" and cx >= lt.x1 and cx <= lt.x2 and cy >= lt.y1 and cy <= lt.y2 then
+            return true
+        end
+    end
+    return false
+end
+local function ActorShadeColour(alpha)
+    local an = R.actorNight
+    local col = an.colours[alpha]
+    if col ~= nil then return col end
+    if type(Colour) == "function" then
+        local ok, made = MCF_Invoke(Colour, 0, 0, 0, alpha)
+        if ok and made ~= nil then
+            an.colours[alpha] = made
+            return made
+        end
+    end
+    col = { r = 0, g = 0, b = 0, a = alpha }
+    an.colours[alpha] = col
+    return col
+end
+local function CreateActorShade(name, box)
+    if type(AddSpriteControl) ~= "function" then return nil end
+    local anchor = (type(ANCHOR_TOP_LEFT) == "number") and ANCHOR_TOP_LEFT or 0
+    local made = false
+    local ok, res = MCF_Invoke(AddSpriteControl, "", name, ACTOR_SHADE_SPRITE, anchor,
+        { x = box.w, y = box.h, z = 0 }, { x = box.x, y = box.y, z = ACTOR_SHADE_Z }, true)
+    if ok and res ~= false then made = true end
+    if not made then
+        ok, res = MCF_Invoke(AddSpriteControl, "", name, ACTOR_SHADE_FALLBACK, anchor,
+            { x = box.w, y = box.h, z = 0 }, { x = box.x, y = box.y, z = ACTOR_SHADE_Z }, true)
+        if ok and res ~= false then made = true end
+    end
+    if not made then return nil end
+    return { name = name, exists = true, x = box.x, y = box.y, w = box.w, h = box.h, alpha = -1 }
+end
+function R.ResetNightActors()
+    local an = R.actorNight
+    if type(DeleteControl) == "function" then
+        local i
+        Util.WithControlFrame(R.controlFrame, function()
+            for i = 1, #an.controls do
+                local c = an.controls[i]
+                if c ~= nil and c.exists == true then
+                    MCF_Invoke(DeleteControl, "", c.name)
+                end
+            end
+        end)
+    end
+    an.controls = {}
+end
+local function HideActorControl(c)
+    if c == nil or c.exists ~= true or c.alpha == 0 then return false end
+    local okC = MCF_Invoke(SetControlColour, "", c.name, ActorShadeColour(0))
+    if okC ~= false then
+        c.alpha = 0
+        return true
+    end
+    return false
+end
+-- NightMask 每帧调用：alpha / 调试光 / 人物矩形变化时更新暗影控件；调试光矩形内的 actor 透明度为 0
+function R.UpdateNightActors(alpha, lights, actors)
+    local an = R.actorNight
+    local a = tonumber(alpha) or 0
+    if a < 0 then a = 0 elseif a > 255 then a = 255 end
+    a = math.floor(a + 0.5)
+    if type(SetControlColour) ~= "function" then return 0 end
+    local list = (type(actors) == "table") and actors or {}
+    local use = #list
+    if use > ACTOR_SHADE_MAX then use = ACTOR_SHADE_MAX end
+    local lightList = (type(lights) == "table") and lights or {}
+    local changed = 0
+    Util.WithControlFrame(R.controlFrame, function()
+        local i
+        for i = 1, use do
+            local box = list[i]
+            local valid = false
+            if type(box) == "table" then
+                local x = tonumber(box.x)
+                local y = tonumber(box.y)
+                local w = tonumber(box.w)
+                local h = tonumber(box.h)
+                if x ~= nil and y ~= nil and w ~= nil and h ~= nil and w > 0.5 and h > 0.5 then
+                    valid = true
+                    local c = an.controls[i]
+                    if c == nil or c.exists ~= true then
+                        c = CreateActorShade("mcf_night_actor_" .. tostring(i), { x = x, y = y, w = w, h = h })
+                        an.controls[i] = c
+                    end
+                    if c ~= nil then
+                        if c.w ~= w or c.h ~= h then
+                            if type(SetControlSize) == "function" then
+                                local okS = MCF_Invoke(SetControlSize, "", c.name, { x = w, y = h })
+                                if okS then c.w, c.h = w, h end
+                            end
+                        end
+                        if c.x == nil or c.y == nil or math.abs(c.x - x) > 0.2 or math.abs(c.y - y) > 0.2 then
+                            if type(SetControlAbsolutePos) == "function" then
+                                local okP = MCF_Invoke(SetControlAbsolutePos, "", c.name, { x = x, y = y, z = ACTOR_SHADE_Z })
+                                if okP then c.x, c.y = x, y end
+                            end
+                        end
+                        local wantA = a
+                        if wantA > 0 and ActorInLights({ x = x, y = y, w = w, h = h }, lightList) then wantA = 0 end
+                        if c.alpha ~= wantA then
+                            local okC = MCF_Invoke(SetControlColour, "", c.name, ActorShadeColour(wantA))
+                            if okC ~= false then
+                                c.alpha = wantA
+                                changed = changed + 1
+                            end
+                        end
+                    end
+                end
+            end
+            if not valid then
+                if HideActorControl(an.controls[i]) then changed = changed + 1 end
+            end
+        end
+-- 多余槽位隐藏为透明（控件保留复用，白天不删建）
+        for i = use + 1, #an.controls do
+            if HideActorControl(an.controls[i]) then changed = changed + 1 end
+        end
+    end)
+    return changed
+end
 local function CreateOne(col, row, blockType, sprite, cover)
     if sprite == nil then sprite = R.defs[blockType] end
     if sprite == nil then return false end
@@ -1006,6 +1271,7 @@ local function CreateOne(col, row, blockType, sprite, cover)
     end
     R.set[name] = true
     R.sprite[name] = sprite
+    ApplyNightColour(name, false)
 -- 同名控件刚重建出来：把它从"待复核删除"里摘掉，别让 sweep 删掉新控件
     if type(R.stale) == "table" then R.stale[name] = nil end
 -- 被遮罩盖住的贴图不是方块本体：登记进动画表的话，TickAnimation 下一帧
@@ -1036,6 +1302,7 @@ local function CreateMask(col, row, sprite)
     end
     R.set[name] = true
     R.sprite[name] = sprite
+    ApplyNightColour(name, false)
     if type(R.stale) == "table" then R.stale[name] = nil end
     R.list[#R.list + 1] = name
     R.count = R.count + 1

@@ -37,6 +37,14 @@ P.DEFS = {
         titleEn = "Bed Wars",
         detail = { terrain = "skyisland", islandcount = 5, deathexp = "all", islandsize = "large" },
     },
+-- 血月筑城预设（Alt+F）：合作形态 / 10 波 / 每 5 波血月 / 180 秒备战 / 随机群系 / 普通难度
+    bloodmoon = {
+        mode = "bloodmoon",
+        title = "血月筑城",
+        titleEn = "Bloodmoon Siege",
+        detail = { formation = "coop", waves = 10, bloodmoon = 5, prep = 180,
+            world = "random", difficulty = "normal" },
+    },
 }
 -- 种子只跟 round 走：同一局在任何机器上算出同一组值
 local function SeedOf(round)

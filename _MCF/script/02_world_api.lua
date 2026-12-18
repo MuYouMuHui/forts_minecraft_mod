@@ -291,6 +291,8 @@ function Update(frame)
         end
     end
     Grid.Api.OnUpdate(frame)
+-- 黑夜机制：物理帧确立 / 缓存本局昼夜锚点（共同 data，只写一次）
+    if MCFNight ~= nil and type(MCFNight.Update) == "function" then MCF_Invoke(MCFNight.Update, frame) end
 -- 经验账本（重）进对局恢复：每次脚本装载后跑一次（重进 = 重新装载 => 天然一次）。
 -- 做三件事：建齐 data.mcfXP/mcfTotalXP/mcfLevel/mcfLevelFlashFrame、把键规整成
 -- 字符串形式（旧存档的数字键就地迁移）、按共同人物记录的镜像补水。
@@ -340,6 +342,8 @@ function OnUpdate(timeDelta)
         MCF_Invoke(Grid.Load.Update, MCF.lastFrame)
     end
     Grid.Api.OnDrawFrame(timeDelta)
+-- 黑夜机制：屏幕黑幕 + 调试光镂空（纯本机渲染）
+    if MCFNight ~= nil and type(MCFNight.OnDrawFrame) == "function" then MCF_Invoke(MCFNight.OnDrawFrame, timeDelta) end
 -- 快捷键面板：开着时定期刷新"启用状态"列（只读状态，不碰共享数据）
     if Grid.Hotkeys ~= nil and type(Grid.Hotkeys.OnUpdate) == "function" then
         MCF_Invoke(Grid.Hotkeys.OnUpdate, MCF.lastFrame or 0)
@@ -396,6 +400,8 @@ function OnRestart()
     MCF.titleTryFrame = nil
     MCF.sprintHintShown = false
     Grid.Api.OnRestart()
+-- 黑夜机制：换局清掉本机黑幕控件状态与锚点缓存
+    if MCFNight ~= nil and type(MCFNight.ResetLocal) == "function" then MCF_Invoke(MCFNight.ResetLocal) end
 -- 音效系统：新的一局不要沿用上一局的脚步节拍和冷却
     if Grid.Sound ~= nil then
         MCF_Invoke(Grid.Sound.Reset)
@@ -700,6 +706,15 @@ function mcf_blocks_module_live(args)
         Blocks.Render.moduleLiveFrame = Grid.Utils.frame or 0
     end
     return { ok = true }
+end
+-- 黑夜遮罩状态：_mcf_world 方块模块随方块渲染同帧拉取（透明度 / 层级 / 分块 / 调试光亮区）
+function mcf_night_mask_state()
+    if type(MCFNight) ~= "table" or type(MCFNight.MaskState) ~= "function" then
+        return { ok = false, alpha = 0 }
+    end
+    local ok, state = MCF_Invoke(MCFNight.MaskState)
+    if ok and type(state) == "table" then return state end
+    return { ok = false, alpha = 0 }
 end
 -- 投票事件入口
 -- 客户端点卡片 -> SendScriptEvent("MCF_ModeVoteCast"/"MCF_DetailVoteCast", ...)

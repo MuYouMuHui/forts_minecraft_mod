@@ -2,6 +2,7 @@
 MCF_LOAD_TRACE = MCF_LOAD_TRACE or {}
 MCF_LOAD_TRACE["03_progress"] = (tonumber(MCF_LOAD_TRACE["03_progress"]) or 0) + 1
 local __MCF_SCOPE = MCFModules.loading_ui -- 本机模块上下文
+local Panel = __MCF_SCOPE.Panel -- 自适应缩放用
 Grid = Grid or {}
 Grid.Load = Grid.Load or {}
 local LoadUI = Grid.Load
@@ -73,7 +74,7 @@ function LoadUI.BuildLines(progress)
         return statusText,
             __MCF_SCOPE.Format("%s: %s", __MCF_SCOPE.Text("vote_your", "你的选择"), yourText),
             table.concat(tally, "    "),
-            __MCF_SCOPE.Text("load_vote_key_hint", "")
+            ""
     end
     if DV ~= nil and type(DV.IsActive) == "function" and DV.IsActive() then
         local voted = (type(DV.VotedClients) == "function") and DV.VotedClients() or 0
@@ -91,10 +92,7 @@ function LoadUI.BuildLines(progress)
                 or __MCF_SCOPE.Text("load_vote_choice_none", "未投")
             lines[#lines + 1] = DV.GroupText(group.id) .. ": " .. tostring(label)
         end
-        return statusText,
-            table.concat(lines, "    "),
-            __MCF_SCOPE.Text("load_vote_key_hint", ""),
-            ""
+        return statusText, "", "", ""
     end
     -- 群系注入：投票结束 → 铺第一列之前的空档（最多 12 秒，必须让玩家看到还在动）
     if Terrain.Sample.deferred and not Terrain.Sample.done
@@ -211,9 +209,10 @@ function LoadUI.Paint()
     local statusText, detail1, detail2, detail3 = LoadUI.BuildLines(progress)
     local cfg = LoadUIConfig or {}
     local bar = cfg.bar or {}
-    local barWidth = math.floor((tonumber(bar.width) or 804) * progress)
+    local k = (Panel ~= nil and type(Panel.FitScale) == "function") and Panel.FitScale() or 1
+    local barWidth = math.floor((tonumber(bar.width) or 1064) * progress * k + 0.5)
     if barWidth < 1 then barWidth = 1 end
-    local barH = tonumber(bar.height) or 12
+    local barH = (tonumber(bar.height) or 12) * k
     __MCF_SCOPE.Util.WithControlFrame(0, function()
         local barBg = LoadUI.NAME_BAR_BG
         if barWidth ~= LoadUI.lastBarWidth then

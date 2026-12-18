@@ -387,6 +387,9 @@ function Grid.Api.OnRestart()
     if type(data) == "table" then
         data.mcfBattle = nil
         data.mcfBattleNew = true
+-- 黑夜机制：上一局的昼夜锚点与调试光开关作废（新局从完整白天重新计时）
+        data.mcfNightAnchor = nil
+        data.mcfNightLights = nil
     end
     Grid.Api.battleFresh = nil
     Grid.Api.battleReady = false
@@ -459,6 +462,8 @@ function Grid.Api.OnSeek()
     Ore.Xray.Reset()
     Blocks.Clear()
     Blocks.Render.Clear()
+-- 黑夜机制：黑幕控件池 / 锚点缓存 / 按键保持标记全部作废
+    if MCFNight ~= nil and type(MCFNight.ResetLocal) == "function" then MCF_Invoke(MCFNight.ResetLocal) end
 -- 遮罩：控件和快照都要清，不然下一局的遮罩会对不上新地图
     if Blocks.MaskDraw ~= nil and type(Blocks.MaskDraw.Clear) == "function" then
         Blocks.MaskDraw.Clear()
@@ -527,6 +532,8 @@ function Grid.Api.Reset()
     Grid.Nearby.lastCount = 0
     Grid.Nearby.frameTick = 1
     Terrain.Draw.Count = 0
+-- 黑夜机制：换局清本机黑幕控件池 / 锚点缓存
+    if MCFNight ~= nil and type(MCFNight.ResetLocal) == "function" then MCF_Invoke(MCFNight.ResetLocal) end
     __MCF_SCOPE.Hud.Unload()
     if Grid.Hotkeys ~= nil and type(Grid.Hotkeys.Unload) == "function" then
         MCF_Invoke(Grid.Hotkeys.Unload)
@@ -967,7 +974,7 @@ function Grid.Api.DimKey(key, down)
     if token ~= nil and type(KB.PendingMatch) == "function" then
         local retryIds = { "dim_cycle", "dim_overworld", "dim_nether", "dim_end",
             "dim_obs_prev", "dim_obs_next", "dim_obs_panel",
-            "preset_survival", "preset_hunger", "preset_bedwars", "hud" }
+            "preset_survival", "preset_hunger", "preset_bedwars", "preset_bloodmoon", "hud" }
         local ri
         for ri = 1, #retryIds do
             local pending = KB.PendingMatch(retryIds[ri])
@@ -999,6 +1006,8 @@ function Grid.Api.DimKey(key, down)
                     PresetGo("hunger")
                 elseif retryIds[ri] == "preset_bedwars" then
                     PresetGo("bedwars")
+                elseif retryIds[ri] == "preset_bloodmoon" then
+                    PresetGo("bloodmoon")
                 elseif retryIds[ri] == "hud" then
 -- 读数面板（Alt+D）：修饰键比主键晚到时补判；记 hudHeld 防止重复 down 再切一次
                     if type(Grid.Input) == "table" then
@@ -1063,6 +1072,10 @@ function Grid.Api.DimKey(key, down)
     end
     if KB.Match("preset_bedwars", key, down) then
         PresetGo("bedwars")
+        return true
+    end
+    if KB.Match("preset_bloodmoon", key, down) then
+        PresetGo("bloodmoon")
         return true
     end
     return false

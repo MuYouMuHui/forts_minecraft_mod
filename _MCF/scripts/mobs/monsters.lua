@@ -12,16 +12,13 @@
 --   装载期一个都不能直接引用。
 MCFMonsters = MCFMonsters or {}
 local MON = MCFMonsters
-
 local MOD_PATH = MCF_SID.ModPath
 local PX = 1 / 16 -- 1 MC 模型像素 = 1/16 格
-
 -- 层深：数值越小越靠前。与 characters.lua 的 LayerZ 同值（护甲遮罩要对齐）。
 local Z = {
     armL = -0.10, head = -0.26, legL = -0.30, legR = -0.36,
     body = -0.44, armR = -0.60, hold = -0.66,
 }
-
 -- 自然生成参数：全图上限 / 开局先撒几只 / 补生成间隔（帧）/ 两只之间至少隔几格 /
 -- 离玩家至少几格（不能贴脸刷怪）/ 落点表多久重扫一次（帧）
 MON.CAP = 8
@@ -35,16 +32,13 @@ MON.MIN_PLAYER_GAP = 6
 MON.SCAN_TTL = 400
 MON.MANUAL_CAP = 24 -- 手动生成（Y 键）上限，自然生成只到 CAP
 MON.MANUAL_GAP = 4  -- 两次手动生成的最小间隔（共同帧）
-
 local function Num(v, fallback)
     local n = tonumber(v)
     if n == nil or n ~= n then return fallback end
     return n
 end
-
 -- 前向声明：RandInt 实现在自然生成那一节，前半段也要用。
 local RandInt
-
 local function CellSize()
     if type(Grid) == "table" and type(Grid.Grid) == "table" then
         local n = tonumber(Grid.Grid.cellSize)
@@ -52,7 +46,6 @@ local function CellSize()
     end
     return 128
 end
-
 local function UpSign()
     if type(mcf_api_GetUpSign) == "function" then
         local ok, sign = MCF_Invoke(mcf_api_GetUpSign)
@@ -60,7 +53,6 @@ local function UpSign()
     end
     return 1
 end
-
 -- 只写 log.txt 的 ASCII 日志（Log 不允许中文）
 local function LogLine(text)
     local msg = "[MCF.Monsters] " .. tostring(text)
@@ -70,7 +62,6 @@ local function LogLine(text)
         MCF_Invoke(Log, msg)
     end
 end
-
 -- 取一只怪的配置（config/monsters.lua）；取不到返回空表，后面全部走兜底值
 -- 缓存一份：脚本重载若清掉全局名，已注册的怪物仍能按同一份配置落地
 MON.Config = (type(MCFMonsterConfig) == "table") and MCFMonsterConfig or MON.Config
@@ -86,13 +77,11 @@ local function Cfg(key)
     if type(c) ~= "table" then return nil end
     return c
 end
-
 -- 特效路径。苦力怕不带 _hurt（它走白闪），其余怪走「泛红版」。
 local function EffectOf(key, part, flip)
     return MOD_PATH .. "/effects/mob_" .. key .. "_" .. part
         .. (flip and "_flip" or "") .. ".lua"
 end
-
 local function HurtEffectOf(key, part, flip)
     if key == "creeper" then
         -- 苦力怕：受击 / 引信闪白共用同一套白闪贴图（原版苦力怕挨打就是白闪）
@@ -102,7 +91,6 @@ local function HurtEffectOf(key, part, flip)
     return MOD_PATH .. "/effects/mob_" .. key .. "_" .. part
         .. (flip and "_flip" or "") .. "_hurt.lua"
 end
-
 -- 一个部件（皮肤层）的完整描述：贴图 / 镜像 / 受击变体三件套一起给，
 -- 少给一件时 rig 会自己回落到原图（见 03_animation.lua 的 hurtNow 分支）。
 local function Part(key, part, z, extra)
@@ -126,7 +114,6 @@ local function Part(key, part, z, extra)
     end
     return p
 end
-
 -- 人形骨架：与 characters.lua 的玩家模型逐项相同。
 -- 只有一处不同 —— 猪灵的剑 / 骷髅的弓挂成 armR 的子部件（ref="far" = 手心），
 -- 这样武器跟着手臂一起挥，不需要额外的 attachment 系统。
@@ -226,7 +213,6 @@ local function BuildHumanoid(key, c)
         drawOrder = drawOrder,
     }
 end
-
 -- 苦力怕：躯干取背面的 8 像素横向压到 7 像素，头保持 8 像素 ——
 -- 侧视正视图上「头比躯干宽 1 像素」，躯干又不至于细成一根柱子。
 -- 腿只有 6 像素（短腿），四条。两对腿都落在 ±2.5 像素 —— 腿 4 像素宽，
@@ -264,7 +250,6 @@ local function BuildCreeper(key, c)
         drawOrder = { "legFR", "legBR", "legFL", "legBL", "body", "head" },
     }
 end
-
 -- 普通蜘蛛。每个足端的位置都相对于胸部，朝左由渲染器统一镜像。
 -- 投影近似为两种长度的直腿，多出的腿根藏在胸部遮罩下，脚底不随旋转离地。
 local SPIDER_HIP = 0.55
@@ -331,7 +316,6 @@ local function BuildSpider(key, c)
         order = order,
     }
 end
-
 -- 蜘蛛 Boss：旧版折线腿形态，贴图 / 特效 / 动画都独立保存，不再改动。
 local function BuildSpiderBoss(key, c)
     local parts = {}
@@ -371,13 +355,11 @@ local function BuildSpiderBoss(key, c)
         order = order,
     }
 end
-
 -- 动画：注册表在人物模块里，装载期可能还没建好 —— 幂等重试，失败不报错
 local function RegAnim(name, T, lp, keys)
     if type(MCFMob) ~= "table" or type(MCFMob.RegisterAnim) ~= "function" then return end
     MCFMob.RegisterAnim(name, { n = name, T = T, lp = lp == true, keys = keys })
 end
-
 -- 足端以矩形最低的角为准。反算直腿的角度和根部偏移，抵消胸部起伏与
 -- 贴图半宽在地面的投影。只在注册时计算，播放时仍走常规的 r/x/y 插值。
 local function SpiderFoot(keys, t, leg, step, lift, bob, spread)
@@ -393,7 +375,6 @@ local function SpiderFoot(keys, t, leg, step, lift, bob, spread)
         y = leg.len * c + edge * s - drop,
     }
 end
-
 local function SpiderWalk()
     local keys = {}
     -- 18/32 周期支撑，足端与躯干等速反向移动。其余 14/32 抬脚向前送。
@@ -416,7 +397,6 @@ local function SpiderWalk()
     end
     RegAnim("monster_walk8", 32, true, keys)
 end
-
 -- 停步、扑咬和倒地共用同一组落脚点。下沉时把足端向外摊开。
 local function SpiderPose(keys, t, bob, spread)
     keys[#keys + 1] = { t = t, p = "body", y = bob }
@@ -424,7 +404,6 @@ local function SpiderPose(keys, t, bob, spread)
         SpiderFoot(keys, t, SPIDER_LEGS[i], 0, 0, bob, spread or 1)
     end
 end
-
 local function BuildSpiderAnims()
     SpiderWalk()
     local idle = {}
@@ -432,7 +411,6 @@ local function BuildSpiderAnims()
     SpiderPose(idle, 55, 0.006)
     SpiderPose(idle, 110, 0)
     RegAnim("monster_idle_spider", 110, true, idle)
-
     local bite = {
         { t = 0, p = "head", r = 0 },
         { t = 4, p = "head", r = -4, x = -0.035 },
@@ -444,7 +422,6 @@ local function BuildSpiderAnims()
     SpiderPose(bite, 10, -0.045)
     SpiderPose(bite, 25, 0)
     RegAnim("monster_swing_spider", 25, false, bite)
-
     local die = {
         { t = 0, p = "head", r = 0 },
         { t = 14, p = "head", r = 12 },
@@ -457,7 +434,6 @@ local function BuildSpiderAnims()
     SpiderPose(die, 30, -0.22, 1.3)
     RegAnim("monster_die_spider", 30, false, die)
 end
-
 local function BuildAnims()
     -- 待机：躯干轻微起伏 + 头小幅度摆（与动物同一个呼吸节奏，1.8 秒一轮）
     local idleFrames = {
@@ -853,7 +829,6 @@ local function BuildAnims()
         { t = 12, p = "body", y = -0.05, e = "in" },
     })
 end
-
 -- 实体注册：把 config 里的数值翻译成 MCFMob.Register 认识的字段。
 -- ★ 自定义字段（ranged / fuse / climb）不从这里过 —— 行为函数按 rec.def 回查 config。
 -- 每种怪的行为名：写在代码里而不是 config —— 这两个行为与"近战/远程"定位绑死，
@@ -927,7 +902,6 @@ local function RegisterMob(key, c)
         },
     }) ~= nil
 end
-
 local built = false
 -- 皮肤 + 动画 + 实体注册。皮肤注册表由人物模块在更晚的装载阶段建好，
 -- 所以只能幂等重试（由物理帧调用），装载期不硬依赖。
@@ -989,9 +963,7 @@ function MON.Ensure()
     LogLine("registered monsters=" .. tostring(n))
     return true
 end
-
 -- = 生成 =====================================================================
-
 -- 确定性抽护甲：种子只来自落点（各端算出来一样），不用 math.random。
 -- 不再混帧号：自然生成改为共同事件后，收端执行事件时可能比房主晚一帧，
 -- 帧号一进种子就会让同一只怪在两端穿不同的护甲。
@@ -1053,7 +1025,6 @@ function MON.RollArmor(key, seed)
     if RollHash(seed, 5) % 100 < 30 then set.feet = mat end
     return set
 end
-
 -- 生成一只怪：kind 认 "zombie" / "monster_zombie" 等，x / y 是世界坐标（脚底中心）。
 -- opts 原样转给 MCFMob.Spawn，另外补 tag="monster" 与护甲。
 function MON.SpawnAt(kind, x, y, opts)
@@ -1079,7 +1050,6 @@ function MON.SpawnAt(kind, x, y, opts)
     if not ok or type(rec) ~= "table" then return nil end
     return rec
 end
-
 -- 自然生成的共同事件：载荷 "dim|x|y|kind|facing|n[|t]"。
 -- 落点、种类、朝向都由房主算好，收端不再抽签/扫地形；护甲由落点确定性抽，两端一致。
 -- 末尾 |t 只给"玩家出生测试怪"用，收端在记录上补 testSpawn 标记。
@@ -1143,7 +1113,6 @@ local function SendNaturalSpawn(kind, x, y, dir, dim, test)
     end
     return true
 end
-
 -- 存活的怪物数量（含各维度）
 function MON.Count()
     local list = (type(data) == "table" and type(data.mcfMobs) == "table")
@@ -1157,7 +1126,6 @@ function MON.Count()
     end
     return n
 end
-
 -- 玩家出生后在同一位置放一只测试怪（默认蜘蛛）。
 -- ★ 只在房主端抽签；生成走共同事件，各端用同一个 seq 写同一只，不会撞号。
 -- ★ 每名玩家只放一次：box.testSpawned[pid] 记已处理的玩家编号（写进共享 data，
@@ -1230,7 +1198,6 @@ local function SurfaceYAtWorld(x)
     end
     return nil
 end
-
 -- Y 键：X 取鼠标所在列，Y 取这一列的地表；只发落点，收端不重算地形
 function MON.ManualSpawnFromMouse()
     if type(Grid) ~= "table" or type(Grid.Grid) ~= "table" then return false end
@@ -1276,7 +1243,6 @@ function MON.ManualSpawnFromMouse()
     end
     return true
 end
-
 -- 共同事件入口（根 script.lua 的 MCF_SpawnMonster 转进来）。
 -- 手动 Y 键：params = "dim|x|y"，抽签交给共享随机池，各端同帧取值相同。
 -- 自然生成：params = "dim|x|y|kind|facing|n[|t]"，参数已由房主算好，收端不再抽签。
@@ -1360,9 +1326,7 @@ function MON.OnSpawnEvent(packet)
         .. " x=" .. string.format("%.0f", x) .. " y=" .. string.format("%.0f", y))
     return true
 end
-
 -- = 行为 =====================================================================
-
 -- 视线：从 (x0,y0) 到 (x1,y1) 之间有没有实心方块挡着。
 -- ★ 旧实现只看水平距离（mobs.NearestPlayerOf 不带视线），玩家躲在山洞另一侧，
 --   骷髅照样原地开弓 —— 用户反馈"看不见也会一直瞄射"。
@@ -1398,7 +1362,6 @@ function MON.HasLineOfSight(x0, y0, x1, y1, dim)
     end
     return Scan() ~= false
 end
-
 -- 寻路（2026-12-08 用户需求）：在格子网格上做 BFS，返回
 --   steps  = 从骷髅脚下到玩家脚下最少要走几格（走不通 / 超过 maxSteps 返回 nil）
 --   nextX  = 第一步落点的世界 x（骷髅只会横向走，竖直靠物理引擎的台阶跳跃 / 下落）
@@ -1489,7 +1452,6 @@ function MON.PathSteps(x0, y0, x1, y1, dim, maxSteps)
     end
     return Walk()
 end
-
 -- 这一点是不是埋在实心方块里（出手点预检用）
 local function SolidAtPoint(x, y)
     if type(Blocks) ~= "table" or type(Blocks.IsSolid) ~= "function" then return false end
@@ -1503,7 +1465,6 @@ local function SolidAtPoint(x, y)
     if col == nil then return false end
     return Blocks.IsSolid(col, row) == true
 end
-
 -- 射箭音效的房主判定：只让 0 号端广播，客机靠事件去重播放
 local function ShotSoundHost()
     if type(Grid) == "table" and type(Grid.Api) == "table"
@@ -1592,7 +1553,6 @@ function MON.FireArrow(rec, def, c, px, py, frame, unit)
     PlaySkeletonShot(rec, frame)
     return true
 end
-
 -- 把寻路落点（下一格的格中心）换算成"这一帧能走的落点"。
 -- 直接把格中心写进 wantX，物理会把整只怪一次性平移过去 —— 表现就是骷髅瞬移。
 -- 这里按 speed（格/秒）限速，并记住这一步的朝向：走到格中心后继续用同一朝向，
@@ -1611,7 +1571,6 @@ function MON.WalkStep(rec, nx, speed, unit, fallback)
     if d == 0 then return nil end
     return rec.x + d * step
 end
-
 function MON.ArcherBehavior(rec, def, env)
     if rec.alive ~= true then return end
     local c = Cfg("skeleton") or {}
@@ -1627,7 +1586,10 @@ function MON.ArcherBehavior(rec, def, env)
     local dx = px - rec.x
     local dist = math.abs(dx)
     if dist > unit * 0.05 then rec.facing = (dx > 0) and 1 or -1 end
-    local aggro = Num(c.aggroRange, 20) * unit
+    local aggro = math.huge
+    if not (type(MCFMob) == "table" and type(MCFMob.IsInfiniteAggro) == "function" and MCFMob.IsInfiniteAggro()) then
+        aggro = Num(c.aggroRange, 20) * unit
+    end
     if dist > aggro then
         rec.drawStart, rec.drawProgress = nil, 0
         rec.pathSteps, rec.pathNextX, rec.pathFrame = nil, nil, nil
@@ -1722,7 +1684,6 @@ function MON.ArcherBehavior(rec, def, env)
         rec.anim = def.anims.bowdraw or def.anims.attack
     end
 end
-
 -- 苦力怕自爆：爆心抬到身体中段，然后立刻判死（不掉落）。
 -- E.Explode 各端都会调：表现（特效 / 音效）各端本地播，
 -- 破坏方块与玩家伤害只在房主端结算（IsAuthorityFor(nil) = 客户端 0）。
@@ -1743,7 +1704,6 @@ function MON.Detonate(rec, def, c, unit)
     LogLine("creeper detonated id=" .. tostring(rec.id)
         .. " x=" .. string.format("%.0f", x) .. " y=" .. string.format("%.0f", y))
 end
-
 --  苦力怕：贴到玩家身边点火，站住闪白，引信走完自爆。
 --  ★ 距离只用「水平差」判：这是 2D 侧视图，竖直差只代表台阶高低。
 --    旧写法用 sqrt(dx²+dy²)，玩家站在两格高的墙/台上就被算成"很远"——
@@ -1814,7 +1774,10 @@ function MON.CreeperBehavior(rec, def, env)
         return
     end
     -- 没进引信距离就追
-    local aggro = Num(c.aggroRange, 6) * unit
+    local aggro = math.huge
+    if not (type(MCFMob) == "table" and type(MCFMob.IsInfiniteAggro) == "function" and MCFMob.IsInfiniteAggro()) then
+        aggro = Num(c.aggroRange, 6) * unit
+    end
     if dist > aggro then
         rec.anim = def.anims.idle
         return
@@ -1845,9 +1808,7 @@ function MON.CreeperBehavior(rec, def, env)
         rec.anim = def.anims.idle
     end
 end
-
 -- = 自然生成 =================================================================
-
 function RandInt(lo, hi)
     if type(MCFRandPool) == "table" and type(MCFRandPool.TakeInt) == "function" then
         local ok, got = pcall(MCFRandPool.TakeInt, lo, hi)
@@ -1855,7 +1816,6 @@ function RandInt(lo, hi)
     end
     return math.floor((lo + hi) * 0.5)
 end
-
 -- 房主独占的自然生成选点：绝不能碰 MCFRandPool。
 -- 共享池游标在 data 里、要求所有端抽取次数一致；自然生成只有房主跑，
 -- 用 RandInt 会让房主多走游标、客户端停在原位，后面所有共享随机全部错位。
@@ -1870,7 +1830,6 @@ local function HostPick(box, lo, hi, salt)
     local seed = (f * 37 + n * 17 + (salt or 0) * 7) % 104729
     return lo + (seed % (hi - lo + 1))
 end
-
 -- 地形探针一律在主世界跑：客户端可能正看着别的维度
 local function WithDim0(fn)
     if type(Blocks) ~= "table" or type(Blocks.SetViewDim) ~= "function" then return fn() end
@@ -1880,11 +1839,17 @@ local function WithDim0(fn)
     if not ok then return nil end
     return out
 end
-
--- 落点表：怪物只在"岩石朝上的那一面"刷 —— 石头 / 深板岩（用户口径，草皮归动物）。
--- 挖填方块后按 TTL 重扫，不是每帧算。
-local pointCache = { frame = -1e12, list = {}, warned = false }
-
+-- 落点表：白天只认岩石 / 矿物面，夜晚（anywhere）认任意实心方块顶面；两套缓存分开。
+local pointCaches = {}
+local function PointCache(anywhere)
+    local key = anywhere and "night" or "day"
+    local c = pointCaches[key]
+    if c == nil then
+        c = { frame = -1e12, list = {}, warned = false, sawSolid = false }
+        pointCaches[key] = c
+    end
+    return c
+end
 --  允许刷怪的地面方块名（config/monsters.lua 的 MCFMonsterGroundBlocks）。
 --  按"名字"匹配而不是按材质：材质 stone 连基岩、圆石都算进来了，
 --  按名字才能精确到"石头 / 深板岩"这三种（深板岩有两张：整块与顶面）。
@@ -1900,7 +1865,6 @@ local function GroundWanted()
     end
     return want
 end
-
 --  这一格方块的字符串名（"stone" / "deepslate" …）；空格子返回 nil
 local function BlockNameAt(col, row)
     if type(Blocks) ~= "table" or type(Blocks.At) ~= "function" then return nil end
@@ -1912,7 +1876,6 @@ local function BlockNameAt(col, row)
     local def = (type(Blocks.byId) == "table") and Blocks.byId[id] or nil
     return (type(def) == "table") and def.name or nil
 end
-
 --  这一格是不是液体（水 / 岩浆）：液体上不刷，站上去会直接沉底
 local function IsLiquidCell(col, row)
     local id = Blocks.At(col, row)
@@ -1921,11 +1884,9 @@ local function IsLiquidCell(col, row)
     --  写成 ~= nil 会把它们全判成液体，水面上反而刷满怪
     return type(def) == "table" and def.liquid == true
 end
-
 --  站立净空：人形 1.9 格高，上方两格都必须没有碰撞体、也不能是液体，
 --  否则怪会刷在一格高的夹缝里，卡住后原地抽动。
 local MONSTER_HEADROOM = 2
-
 local function HasHeadroom(col, row)
     for k = 1, MONSTER_HEADROOM do
         local r = row - k            --  行号从顶部往下数：上面一格 = row - 1
@@ -1937,7 +1898,6 @@ local function HasHeadroom(col, row)
     end
     return true
 end
-
 --  允许刷怪的地面（用户口径 2026-12-09）：
 --  ① 岩石 / 矿物 —— 按 registry 的 category 判（rock / metal / ore），
 --     所以"石头 / 深板岩 / deepslate_top / 各种 _ore 矿"全都算，不用再把名字一个个列白名单
@@ -1959,7 +1919,6 @@ local function MineralSurface(id, name)
     return false
 end
 MON.MineralSurfaceForTest = MineralSurface
-
 --  扫描 + 诊断日志（用户要求："log 重点输出是什么原因不能生成在石头上的"）
 --  每次重扫（TTL 400 帧）打三组日志：
 --    spawn scan: cols=.. mineralFaces=.. points=.. reject:spacing=.. headroom=.. liquid=.. capped=..
@@ -1973,7 +1932,7 @@ local SCAN_SAMPLE_LOG = 10
 --  开局第 1 帧就扫过一次，那时地形还没铺（一个实心块都没有），
 --  如果把这个空结果缓存 400 帧，整局头十几秒都不会刷怪。
 local scanSawSolid = false
-local function ScanPoints()
+local function ScanPoints(anywhere)
     if type(Blocks) ~= "table" or type(Blocks.IsSolid) ~= "function"
         or type(Blocks.At) ~= "function" or type(Blocks.SolidTopY) ~= "function" then
         return {}
@@ -2022,7 +1981,7 @@ local function ScanPoints()
                     stat.tops[key] = (stat.tops[key] or 0) + 1
                     stat.topCount = stat.topCount + 1
                 end
-                if MineralSurface(id, name) then
+                if anywhere or MineralSurface(id, name) then
                     stat.faces = stat.faces + 1
                     if found >= 2 then
                         stat.capped = stat.capped + 1
@@ -2058,58 +2017,56 @@ local function ScanPoints()
     for i = 1, math.min(#topParts, 12) do
         topStr[#topStr + 1] = tostring(topParts[i].name) .. "=" .. tostring(topParts[i].n)
     end
+    local scanTag = anywhere and "spawn scan anywhere" or "spawn scan"
     LogLine(string.format(
-        "spawn scan: cols=%d mineralFaces=%d points=%d reject:spacing=%d headroom=%d liquid=%d capped=%d",
+        scanTag .. ": cols=%d faces=%d points=%d reject:spacing=%d headroom=%d liquid=%d capped=%d",
         cols, stat.faces, #list, stat.spacing, stat.headroom, stat.liquid, stat.capped))
-    LogLine("spawn scan top: " .. ((#topStr > 0) and table.concat(topStr, " ") or "(none)"))
+    LogLine(scanTag .. " top: " .. ((#topStr > 0) and table.concat(topStr, " ") or "(none)"))
     for i = 1, #stat.samples do LogLine("spawn reject " .. stat.samples[i]) end
     scanSawSolid = (stat.topCount > 0)
     return list
 end
-
-local function SpawnPoints(frame)
+local function SpawnPoints(frame, anywhere)
     local f = math.floor(Num(frame, 0))
-    if f - pointCache.frame >= MON.SCAN_TTL then
-        pointCache.frame = f
-        local ok, list = pcall(function() return WithDim0(ScanPoints) end)
---  ★ 扫描本身抛错以前是**静默**的：pcall 吞掉错误、返回空表，日志里只剩
---    一行 "no mineral surface"，看起来像"地图没有石头"。现在把真实原因写出来。
+    local cache = PointCache(anywhere == true)
+    if f - cache.frame >= MON.SCAN_TTL then
+        cache.frame = f
+        local ok, list = pcall(function() return WithDim0(function() return ScanPoints(anywhere == true) end) end)
         if not ok then
             LogLine("spawn scan failed: " .. tostring(list))
             list = {}
         end
         list = (type(list) == "table") and list or {}
---  ★ 不再无条件兜底"任意地表"：自然刷怪只认岩石 / 矿物面
---    （以前那层兜底会把怪刷到草皮、树冠、木桥上 —— 用户截图里就是这样）。
---    列表为空时 ScanPoints 自己已经打过诊断日志，这里只补一行结论。
-        if #list == 0 and scanSawSolid and not pointCache.warned then
-            pointCache.warned = true
-            LogLine("spawn scan: no mineral surface available -> natural spawn paused")
+        cache.sawSolid = scanSawSolid
+        if #list == 0 and cache.sawSolid and not cache.warned then
+            cache.warned = true
+            LogLine((anywhere and "spawn scan anywhere: no solid surface available -> natural spawn paused")
+                or "spawn scan: no mineral surface available -> natural spawn paused")
         end
-        if #list > 0 then pointCache.warned = false end
---  世界还没铺好（一个实心块都没看到）时别缓存 400 帧：
---  开局第 1 帧必然扫一次空地图，锁 400 帧的话整局头十几秒都不刷怪。
-        if #list == 0 and not scanSawSolid then
-            pointCache.frame = f - MON.SCAN_TTL + 25
-            pointCache.list = {}   -- 别把上一张图的落点当成本帧结果
+        if #list > 0 then cache.warned = false end
+-- 世界还没铺好（一个实心块都没看到）时别缓存 400 帧，世界铺好后尽快重扫
+        if #list == 0 and not cache.sawSolid then
+            cache.frame = f - MON.SCAN_TTL + 25
+            cache.list = {}
         else
-            pointCache.list = list
+            cache.list = list
         end
     end
-    return pointCache.list
+    return cache.list
 end
-
---  调试 / 离线测试入口：直接取这张图的刷怪落点表（不走 TTL 缓存）
-function MON.ScanPoints()
-    local ok, list = pcall(function() return WithDim0(ScanPoints) end)
+--  调试 / 离线测试入口：直接取这张图的刷怪落点表（不走 TTL 缓存）；anywhere=true 为夜晚任意顶面
+function MON.ScanPoints(anywhere)
+    local ok, list = pcall(function() return WithDim0(function() return ScanPoints(anywhere == true) end) end)
     return (ok and type(list) == "table") and list or {}
 end
-
---  含兜底的落点表（带 TTL 缓存）：测试用，验证"没有裸露岩石时退回任意地表"
-function MON.SpawnPointsAt(frame)
-    return SpawnPoints(frame)
+--  带 TTL 缓存的落点表；anywhere=true 为夜晚任意顶面
+function MON.SpawnPointsAt(frame, anywhere)
+    return SpawnPoints(frame, anywhere)
 end
-
+--  夜晚任意顶面落点（离线测试 / 诊断用）
+function MON.ScanPointsAnywhere()
+    return MON.ScanPoints(true)
+end
 -- 同一次刷怪别把两只怪叠在一格里。
 -- 还要看"已经发出、还没落地"的自然生成请求：房主只发事件不本地生成，
 -- 同一帧连发 INITIAL 只时，data.mcfMobs 里还看不到它们，不占位就会全叠在一格。
@@ -2143,7 +2100,6 @@ local function FarFromMonsters(x, unit)
     end
     return true
 end
-
 -- 也不许贴着玩家刷：否则一转身就有一只苦力怕贴脸炸
 --  ★ 用户口径：X / Y 各 6 格内都不刷（矩形带，不是只看水平）。
 --    只比水平时，玩家在矿洞里，正上方 / 正下方的洞段照样能刷出怪。
@@ -2167,7 +2123,6 @@ local function FarFromPlayers(x, y, unit)
     return true
 end
 MON.FarFromPlayersForTest = FarFromPlayers
-
 -- 抽签只在房主端做：data 不是实时同步的，各端各抽会各生一只、编号还会错开。
 -- 房主把抽好的完整参数发共同事件，所有端（含房主自己）在事件里生成同一只。
 local function IsHost()
@@ -2176,7 +2131,6 @@ local function IsHost()
     if not ok or tonumber(value) == nil then return true end
     return math.floor(tonumber(value)) == 0
 end
-
 -- 自然刷怪种类池：按 MCFMonsterNaturalSpawn 过滤，保持 MCFMonsterKinds 的固定顺序
 local naturalKinds = nil -- 过滤结果缓存，首次使用时构建
 local function NaturalKinds()
@@ -2192,8 +2146,8 @@ local function NaturalKinds()
     naturalKinds = out
     return out
 end
-local function SpawnOnSurface(frame)
-    local cells = SpawnPoints(frame)
+local function SpawnOnSurface(frame, anywhere)
+    local cells = SpawnPoints(frame, anywhere == true)
     local n = #cells
     if n == 0 then return nil end
     local pool = NaturalKinds() -- 本次抽签用的种类池
@@ -2226,7 +2180,6 @@ local function SpawnOnSurface(frame)
     LogLine("spawn pick failed n=" .. tostring(n) .. " reason=" .. tostring(why))
     return nil
 end
-
 -- 物理帧：全图任意地表补生成，数量到上限就停。
 -- 只跑生存 / 饥饿游戏（起床战争不刷怪，免得把商店村民拆了）。
 function MON.Update(frame)
@@ -2264,6 +2217,23 @@ function MON.Update(frame)
     box.nextFrame = f + MON.GAP_FRAMES
     local modeId = (Grid.Mode ~= nil and type(Grid.Mode.Current) == "function")
         and Grid.Mode.Current() or "survival"
+-- 日夜 / 血月筑城刷新权重（房主端计算；生成请求仍由共同事件下发，各端结果一致）
+    local rules = MCFMobSpawnRules
+    local weight, night, anywhere = 1, false, false
+    local ruleTag = "day"
+    if type(rules) == "table" and type(rules.MonsterWeight) == "function" then
+        local info
+        weight, night, modeId, ruleTag, info = rules.MonsterWeight(f)
+        anywhere = (type(rules.SpawnAnywhere) == "function") and rules.SpawnAnywhere(f) == true or false
+    end
+    weight = tonumber(weight) or 0
+    local ruleKey = string.format("%s|%s|%.3f|%s", night and "night" or "day",
+        tostring(ruleTag), weight, tostring(anywhere))
+    if box.ruleKey ~= ruleKey then
+        box.ruleKey = ruleKey
+        LogLine(string.format("spawn rule phase=%s tag=%s mode=%s weight=%.3f anywhere=%s",
+            night and "night" or "day", tostring(ruleTag), tostring(modeId), weight, tostring(anywhere)))
+    end
     if f % 250 == 0 then
         local list = (type(MON.SpawnPointsAt) == "function")
             and MON.SpawnPointsAt(f) or nil
@@ -2276,18 +2246,45 @@ function MON.Update(frame)
     end
     if modeId == "bedwars" then return end
     local alive = MON.Count()
-    if alive >= MON.CAP then return end
-    local want = 1
-    if box.seeded ~= true then
-        box.seeded = true
-        want = MON.INITIAL
+    if alive >= MON.CAP then
+        box.credit = 0
+        return
     end
-    if want > MON.CAP - alive then want = MON.CAP - alive end
+    local want = 0
+    if box.seeded ~= true then
+        if weight <= 0 then return end
+        box.seeded = true
+        box.credit = 0
+        want = MON.INITIAL
+    else
+        if weight <= 0 then
+            box.credit = 0
+            return
+        end
+        local maxCredit = (type(rules) == "table" and type(rules.MaxCredit) == "function")
+            and rules.MaxCredit() or 8
+        local maxBatch = (type(rules) == "table" and type(rules.MaxBatch) == "function")
+            and rules.MaxBatch() or 8
+        local credit = (tonumber(box.credit) or 0) + weight
+        if credit > maxCredit then credit = maxCredit end
+        want = math.floor(credit + 1e-6)
+        credit = credit - want
+        if want > maxBatch then
+            credit = credit + (want - maxBatch)
+            if credit > maxCredit then credit = maxCredit end
+            want = maxBatch
+        end
+        box.credit = credit
+    end
+    if want > MON.CAP - alive then
+        want = MON.CAP - alive
+        box.credit = 0
+    end
+    if want <= 0 then return end
     for _ = 1, want do
-        if SpawnOnSurface(f) == nil then break end
+        if SpawnOnSurface(f, anywhere) == nil then break end
     end
 end
-
 -- 死亡记录回收：表现层播完倒地后删掉，避免共享表里越积越多。
 -- 所有端都跑：alive=false 是共同受击事件写下的，diedFrame 也按同一物理帧记。
 function MON.Sweep(frame)
@@ -2313,13 +2310,5 @@ function MON.Sweep(frame)
         end
     end
 end
-
 LogLine("module loaded kinds=" .. tostring(#MCFMonsterKinds) .. " cap=" .. tostring(MON.CAP)
     .. " sync=event-v2")
-
-
-
-
-
-
-

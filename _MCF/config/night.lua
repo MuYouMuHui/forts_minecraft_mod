@@ -1,0 +1,75 @@
+-- config/night.lua —— 黑夜机制参数（纯数据）
+-- 24 小时昼夜循环：每秒推进 5 分钟游戏时间（25 帧/秒 = 5 帧/分钟）；
+-- 60 分钟 = 1 小时 = 300 帧 = 12 秒，一整天 24×12 秒 = 288 秒（4.8 分钟）。
+-- 黑幕由 _MCF_world 方块模块随视野分块同帧渲染；HUD 在屏幕层不受影响。
+Grid = Grid or {}
+Grid.config = Grid.config or {}
+Grid.config.Night = {
+    Enabled = true,          -- 总开关：false = 完全关闭黑夜与黑幕 / master switch
+    HoursPerDay = 24,        -- 一天的小时数 / hours per day
+    HourFrames = 300,         -- 1 小时时长（帧）：25 帧=1 秒=5 游戏分钟，300 帧=12 秒 / frames per hour
+    StartHour = 8,           -- 锚点时刻显示的小时（0-23）：开局从 08:00 开始 / hour at anchor frame
+    Alpha = 205,             -- 新月深夜黑幕透明度上限（0-255）/ max darkness alpha
+    LayerZ = -204,           -- 黑幕世界层深度：数值越大越靠前，盖在方块(-210)与密闭遮罩(-206)之上 / world layer z
+    Sprite = "MCF_GRID_TEX", -- 黑色图层用的纯白贴图（乘黑色 = 纯黑）/ white sprite for black rects
+    LightRadiusCells = 2,    -- 调试光半径（格）：2 = 以玩家所在格为中心 5x5 格 / debug light radius in cells
+    MaxLights = 8,           -- 同时参与镂空的最多调试光数量（性能上限）/ max lights rendered
+    MaxRects = 192,          -- 黑色矩形控件池上限（性能上限）/ max black rects pool
+    TileCells = 12,          -- 黑幕单块最大边长（格）：12 格 = 1536 世界单位 < 2048 / max mask tile edge in cells
+    WorldMarginCells = 8,    -- 调试光裁剪用的世界框在网格四周外扩格数 / world bound margin cells
+    ToastSeconds = 2,        -- 调试提示停留秒数 / toast duration in seconds
+    -- 24 小时关键帧：hour 0-24 之间线性插值；sky 是肉眼可见天空色（0-255），darkness 0-1 控制黑幕浓度
+    Keyframes = {
+        { hour = 0,  sky = { 6, 10, 32 },     darkness = 1.00 },
+        { hour = 4,  sky = { 6, 10, 32 },     darkness = 1.00 },
+        { hour = 5,  sky = { 44, 52, 104 },   darkness = 0.86 },
+        { hour = 6,  sky = { 255, 150, 90 },  darkness = 0.35 },
+        { hour = 7,  sky = { 120, 167, 255 }, darkness = 0.00 },
+        { hour = 17, sky = { 120, 167, 255 }, darkness = 0.00 },
+        { hour = 18, sky = { 255, 122, 62 },  darkness = 0.35 },
+        { hour = 19, sky = { 88, 54, 98 },    darkness = 0.80 },
+        { hour = 20, sky = { 6, 10, 32 },     darkness = 1.00 },
+        { hour = 24, sky = { 6, 10, 32 },     darkness = 1.00 },
+    },
+    -- 月亮圆缺：每天按游戏日确定性随机 0-7 相；满月更亮（黑幕更淡），新月最黑
+    Moon = {
+        Phases = 8,              -- 月相数（0 新月 / 4 满月）/ phase count
+        MinAlphaScale = 0.60,    -- 满月时深夜黑幕透明度倍率 / full moon alpha scale
+        MaxAlphaScale = 1.00,    -- 新月时深夜黑幕透明度倍率 / new moon alpha scale
+    },
+    -- 太阳 / 月亮 / 晨昏霞光（引擎特效层，跟随相机视野铺在天空弧线上；同贴图共用 1 个特效，靠 SetEffectPosition 移动）
+    Celestial = {
+        Enabled = true,          -- 日月特效总开关 / sun & moon switch
+        LayerZ = -960,           -- 太阳特效 z：在星空(-950)前面、人物(-1000.x)后面 / sun effect z
+        MoonLayerZ = -962,       -- 月亮特效 z / moon effect z
+        GlowLayerZ = -912,       -- 晨昏霞光 z：在天空底色(-900)前、星星(-950)后 / glow effect z
+        SunSize = 384,           -- 太阳基础世界边长（固定烘焙，无运行时缩放接口）/ fixed sun world size
+        MoonSize = 336,          -- 月亮基础世界边长（固定烘焙）/ fixed moon world size
+        GlowWidth = 6144,        -- 霞光贴图世界宽度 / horizon glow world width
+        ArcWidth = 0.72,         -- 弧线横向跨度占相机视野宽度比例 / arc width fraction of camera span
+        ArcApex = 0.20,          -- 正午顶点距视野顶部比例 / arc apex fraction from view top
+        ArcHorizon = 0.44,       -- 日出 / 日落地平线距视野顶部比例 / horizon fraction from view top
+        MoveEpsilon = 0.5,       -- 特效移动最小世界距离（避免静止时每帧无意义 setter）/ min move distance
+        GlowLevels = 5,          -- 霞光透明度档数 / baked glow alpha levels
+    },
+    -- 天空盒（引擎特效精灵铺满整张地图，纯白贴图 × 24 小时渐变 RGB）
+    Sky = {
+        Enabled = true,          -- 天空盒开关 / sky layer switch
+        LayerZ = -900,           -- 天空底色特效 z：特效层数值越小越靠前，比人物/生物（-1000.x）靠后 / sky effect z
+        SkySize = 49152,         -- 天空底色特效边长（世界单位，铺满整张地图）/ sky effect world size
+        ClockSteps = 288,        -- 全天渐变采样档数（288 档，每档 5 游戏分钟 = 1 秒）；24 小时循环动画共 24 个起点文件，整局复用
+        DimSteps = 16,           -- 下界 / 末地黑幕补偿烘焙档数 / dimension palette steps
+        Stars = true,            -- 夜晚星星开关 / night stars switch
+        StarLayerZ = -950,       -- 星星特效 z：在天空底色（-900）前面、人物/生物（-1000.x）后面 / star effect z
+        StarTile = 8192,         -- 单块星星特效覆盖的世界边长（世界单位）/ star tile world size
+        StarSteps = 16,          -- 旧版星星透明度档数（已改为单文件 + 位置移入/移出复用）/ legacy
+        StarAlpha = 255,         -- 星星特效固定透明度（0-255）/ fixed star alpha
+        StarStart = 0.25,        -- 黑夜程度超过该值显示星星（否则移到屏幕外隐藏，不删建）/ star visibility threshold
+        Day = { 120, 167, 255 },   -- 白天基准色 / day sky
+        Dusk = { 255, 122, 62 },   -- 黄昏基准色 / dusk sky
+        Night = { 6, 10, 32 },     -- 黑夜基准色 / night sky
+        Dawn = { 255, 150, 90 },   -- 黎明基准色 / dawn sky
+        Nether = { 92, 20, 16 },   -- 下界：暗红固定色 / nether fixed red
+        End = { 14, 10, 28 },      -- 末地：暗紫黑固定色 / end fixed dark violet
+    },
+}

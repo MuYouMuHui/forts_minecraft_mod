@@ -288,7 +288,7 @@ end
 function Panel.PanelSize()
     local cfg = (type(LoadUIConfig) == "table") and LoadUIConfig or {}
     local p = cfg.panel or {}
-    return tonumber(p.width) or 860, tonumber(p.height) or 560
+    return tonumber(p.width) or 1120, tonumber(p.height) or 640
 end
 -- 面板定位：用**绝对屏幕坐标**，不依赖 ScreenW/ScreenH 布局脚本
 -- ★ 为什么不用 SetControlLayoutX("(ScreenW-W)/2+…")：
@@ -300,12 +300,8 @@ end
 -- GetControlAbsolutePos 探针在**运行期量出真实屏幕尺寸**，再算居中原点。
 Panel.DESIGN_W = 1600
 Panel.DESIGN_H = 900
+-- 实测屏幕尺寸（取不到时退回设计基准）
 function Panel.MeasureScreen(force)
-    local cfg = type(LoadUIConfig) == "table" and LoadUIConfig or {}
-    local pc = cfg.panel or {}
-    if tonumber(pc.marginX) ~= nil or tonumber(pc.marginY) ~= nil then
-        return Panel.DESIGN_W, Panel.DESIGN_H
-    end
     if type(MCF_ScreenSize) == "function" then
         local w, h = MCF_ScreenSize(force)
         if type(w) == "number" and type(h) == "number" and w >= 320 and h >= 240 then
@@ -314,17 +310,39 @@ function Panel.MeasureScreen(force)
     end
     return Panel.DESIGN_W, Panel.DESIGN_H
 end
-function Panel.ScreenOrigin()
+-- 自适应缩放系数：面板设计尺寸超过实测屏幕时等比缩小（只缩不放）
+function Panel.FitScale()
     local cfg = type(LoadUIConfig) == "table" and LoadUIConfig or {}
     local pc = cfg.panel or {}
-    local mx = tonumber(pc.marginX)
-    local my = tonumber(pc.marginY)
-    if mx ~= nil or my ~= nil then
-        return math.floor((mx or 0) + 0.5), math.floor((my or 0) + 0.5)
-    end
-    local w, h = Panel.MeasureScreen(false)
     local pw, ph = Panel.PanelSize()
-    return math.floor((w - pw) / 2 + 0.5), math.floor((h - ph) / 2 + 0.5)
+    local sw, sh = Panel.MeasureScreen(false)
+    local mx = tonumber(pc.fitMarginX) or 12
+    local my = tonumber(pc.fitMarginY) or 12
+    local kx = (sw - mx * 2) / pw
+    local ky = (sh - my * 2) / ph
+    local k = math.min(1, kx, ky)
+    if not (k > 0.2 and k < 4) then k = 1 end
+    return k
+end
+-- 缩放后的面板实际像素尺寸
+function Panel.DisplaySize()
+    local pw, ph = Panel.PanelSize()
+    local k = Panel.FitScale()
+    return math.max(1, math.floor(pw * k + 0.5)), math.max(1, math.floor(ph * k + 0.5))
+end
+-- 设计坐标 → 缩放后屏幕像素
+function Panel.S(v)
+    return (tonumber(v) or 0) * Panel.FitScale()
+end
+-- 屏幕原点：缩放后的面板居中，窗口过小时夹到 0
+function Panel.ScreenOrigin()
+    local w, h = Panel.MeasureScreen(false)
+    local pw, ph = Panel.DisplaySize()
+    local ox = math.floor((w - pw) / 2 + 0.5)
+    local oy = math.floor((h - ph) / 2 + 0.5)
+    if ox < 0 then ox = 0 end
+    if oy < 0 then oy = 0 end
+    return ox, oy
 end
 function Panel.PlaceCentered(name, x, y, z)
     if type(name) ~= "string" or name == "" then return false end

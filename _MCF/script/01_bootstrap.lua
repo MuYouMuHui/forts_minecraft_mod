@@ -18,6 +18,7 @@ __MCF_SCOPE.SID.Load("config/grid.lua")  -- 网格几何与开关
 __MCF_SCOPE.SID.Load("config/dim.lua")  -- 其他维度启用策略（模式禁用 / 手动禁用）
 __MCF_SCOPE.SID.Load("config/vote.lua")  -- 投票公共参数（时长 / 兼容旧字段）
 __MCF_SCOPE.SID.Load("config/mode.lua")  -- 玩法模式 + 详情分组 + 快速发育（纯数据，投票界面真源）
+__MCF_SCOPE.SID.Load("config/bloodmoon.lua")  -- 血月筑城数值表（纯数据，挂到 Mode.config.Bloodmoon.config）
 __MCF_SCOPE.SID.Load("config/experience.lua")  -- 起床战争经验系统参数（纯数据）
 __MCF_SCOPE.SID.Load("config/bedwars_shop.lua")  -- 村民商店商品表（纯数据）
 __MCF_SCOPE.SID.Load("config/blocks.lua")  -- 方块系统
@@ -41,6 +42,10 @@ __MCF_SCOPE.SID.Load("config/villager_parts.lua")
 -- 怪物数值表（僵尸 / 骷髅 / 苦力怕 / 蜘蛛 / 猪灵）：身高 / 血量 / 索敌 / 引信 / 掉落。
 -- 必须在 scripts/mobs/monsters.lua 之前载入 —— 那边注册实体时按 id 现查这张表
 __MCF_SCOPE.SID.Load("config/monsters.lua")
+-- 黑夜机制参数（昼夜时长 / 黑幕透明度 / 调试光半径）
+__MCF_SCOPE.SID.Load("config/night.lua")
+-- 自然刷新权重（昼夜 / 血月筑城）
+__MCF_SCOPE.SID.Load("config/mob_spawn.lua")
 -- 逻辑层：单向依赖，越靠前越底层
 __MCF_SCOPE.SID.Load("scripts/utils.lua")  -- 通用工具（无业务依赖）
 __MCF_SCOPE.SID.Load("scripts/rand_pool.lua")  -- 共享随机池（重进安全的中期随机源，Load 时抽满存 data）
@@ -137,6 +142,8 @@ __MCF_SCOPE.SID.Load("scripts/mobs/villager_skin.lua")
 -- 自然村民：实体注册 / 村庄生成 / 固定交易表 / 交易面板（依赖 mobs 的行为表）
 __MCF_SCOPE.SID.Load("scripts/mobs/villager.lua")
 __MCF_SCOPE.SID.Load("scripts/mobs/villager_trade_ui.lua")
+-- 自然刷新权重规则（昼夜 / 血月筑城；动物与怪物共用）
+__MCF_SCOPE.SID.Load("scripts/mobs/spawn_rules.lua")
 -- 环境动物：鸡 / 猪 / 羊 / 牛的皮肤（MC 侧视部件）、动画、属性与自然生成。
 -- 依赖 mobs 的注册表；皮肤注册推迟到物理帧（人物模块的皮肤表装载更晚）。
 __MCF_SCOPE.SID.Load("scripts/mobs/animals.lua")
@@ -161,6 +168,18 @@ __MCF_SCOPE.SID.Load("scripts/bedwars/return_charge.lua")  -- 回城火药：右
 -- 但只在运行期（物理帧）调用，所以装在 mode/bedwars.lua 之后更保险。
 __MCF_SCOPE.SID.Load("scripts/bedwars/limits.lua")  -- TNT 超限定期销毁
 __MCF_SCOPE.SID.Load("scripts/mode/bedwars.lua")  -- 起床战争：空岛 + 床布点 + 虚空判死
+-- 血月筑城：核心 / 阶段状态机 / 经济商店 / Boss / 寻路 / 僵尸 AI / 方块操作 / 每帧总入口。
+-- 必须在 mobs/monsters 之后（运行时懒取 MCFMob / MCFMonsters），在 mode.lua 之后无妨（运行期才调用）。
+__MCF_SCOPE.SID.Load("scripts/mode/bloodmoon/01_core.lua")
+__MCF_SCOPE.SID.Load("scripts/mode/bloodmoon/02_state.lua")
+__MCF_SCOPE.SID.Load("scripts/mode/bloodmoon/03_economy.lua")
+__MCF_SCOPE.SID.Load("scripts/mode/bloodmoon/04_boss.lua")
+__MCF_SCOPE.SID.Load("scripts/mode/bloodmoon/05_pathfind.lua")
+__MCF_SCOPE.SID.Load("scripts/mode/bloodmoon/06_zombie_ai.lua")
+__MCF_SCOPE.SID.Load("scripts/mode/bloodmoon/07_block_ops.lua")
+__MCF_SCOPE.SID.Load("scripts/mode/bloodmoon/09_revive_hud.lua")
+__MCF_SCOPE.SID.Load("scripts/mode/bloodmoon/10_starter_base.lua")
+__MCF_SCOPE.SID.Load("scripts/mode/bloodmoon/08_tick.lua")
 __MCF_SCOPE.SID.Load("scripts/terrain/draw.lua")  -- 地形轮廓绘制（顶点 + 地表线）
 -- 弓箭射弹系统：注册表 / 对象 / 物理 / 命中 / 绘制 / 结算 / 同步
 __MCF_SCOPE.SID.Load("scripts/ranged.lua")
@@ -178,6 +197,7 @@ __MCF_SCOPE.SID.Load("scripts/draw.lua")  -- 全图网格线
 __MCF_SCOPE.SID.Load("scripts/nearby.lua")  -- 鼠标附近渐隐网格线
 __MCF_SCOPE.SID.Load("scripts/hud.lua")  -- 屏幕读数
 __MCF_SCOPE.SID.Load("scripts/hotkeys.lua")  -- 快捷键一览（屏幕按钮 + 面板）
+__MCF_SCOPE.SID.Load("scripts/night.lua")  -- 黑夜机制（昼夜黑幕 + 玩家调试光）
 __MCF_SCOPE.SID.Load("scripts/probe.lua")  -- 模块模组探测的接收端（_MCF_blocks 用）
 __MCF_SCOPE.SID.Load("scripts/load.lua")  -- 开局加载界面（方块生成进度）
 __MCF_SCOPE.SID.Load("scripts/debugdump.lua")  -- Ctrl+P：全图方块 ASCII 快照（调试）
@@ -190,7 +210,7 @@ __MCF_SCOPE.SID.Load("scripts/rules/init.lua")  -- 规则模块（原 _MCF_rules
 MCF = {}
 MCF.Path = __MCF_SCOPE.SID.ModPath
 MCF.Name = "Forts Minecraft Beta"
-MCF.Version = "0.8.7"
+MCF.Version = "0.8.8"
 -- 开局标题：每局只显示一次（依赖 3806137280 的 DynamicUI）
 MCF.titleShown = false
 MCF.titleTryFrame = nil

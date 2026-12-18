@@ -576,6 +576,21 @@ function S.Activate(mode, seed)
     local id = tostring(mode or S.MODE_MAP)
     if id == S.MODE_SKY then
         S.GenerateSkyIslands(seed or 0)
+    elseif id == "siege" then
+        local worldStyle = "random"
+        if type(data) == "table" and type(data.mcfDetail) == "table"
+            and type(data.mcfDetail.world) == "string" then
+            worldStyle = data.mcfDetail.world
+        end
+        if type(S.GenerateSiege) ~= "function" and type(MCF_SID) == "table"
+            and type(MCF_SID.Load) == "function" then
+            MCF_SID.Load("scripts/terrain/source/05_siege.lua")
+        end
+        if type(S.GenerateSiege) == "function" then
+            S.GenerateSiege(seed or 0, worldStyle)
+        else
+            S.GenerateWave(seed or 0, "wave")
+        end
     elseif id == S.MODE_WAVE or id:sub(1, 5) == "wave_"
         or id:sub(1, 9) == "mountain_" or id == "hunger_hills" then
         S.GenerateWave(seed or 0, id)

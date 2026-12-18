@@ -331,6 +331,14 @@ local function DeadThisFrame(frame)
     deadFrame, deadSet = f, CollectDead()
     return deadSet
 end
+-- 血月筑城模式：怪物索敌范围无限（全图追踪玩家）
+function M.IsInfiniteAggro()
+    if type(Grid) == "table" and type(Grid.Mode) == "table" and type(Grid.Mode.Is) == "function" then
+        local ok, isBloodmoon = pcall(Grid.Mode.Is, "bloodmoon")
+        if ok and isBloodmoon == true then return true end
+    end
+    return false
+end
 --  找最近的玩家（读共享玩家记录里的坐标），返回 pid, x, y
 --  ignoreTeam = true 时不看队伍：村民转向只看"谁离得近"，
 --  否则同队玩家（也就是来买东西的那位）永远选不中。
@@ -340,7 +348,10 @@ local function NearestPlayerOf(rec, def, ignoreTeam, frame)
     if type(byId) ~= "table" then return nil end
     local dead = DeadThisFrame(frame)
     local unit = CellSize()
-    local reach = (def.aggroRange > 0) and (def.aggroRange * unit) or math.huge
+    local reach = math.huge
+    if def.aggroRange > 0 and not M.IsInfiniteAggro() then
+        reach = def.aggroRange * unit
+    end
     local bestPid, bestX, bestY, bestD = nil, nil, nil, reach * reach
     --  排序后再比：pairs 的遍历顺序在两端可能不同，遇到等距目标会选出不同的人
     local keys = {}

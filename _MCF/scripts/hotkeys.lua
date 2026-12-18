@@ -79,6 +79,8 @@ HK.SECTIONS = {
             { id = "jei_cheat", action = "jei_cheat", text = "JEI 作弊模式开关（左键拿物品）", kind = "debug" },
             { id = "dump", action = "dump", text = "全图方块快照写日志", kind = "debug" },
             { id = "rules", action = "rules", text = "关闭 / 开启胜利检查", kind = "debug" },
+            { id = "night_light", action = "night_light", text = "黑夜调试光开关（2 格范围）", kind = "always" },
+            { id = "night_debug", action = "night_debug", text = "快速进入黑夜调试（跳到 21:00 / 12:00）", kind = "debug" },
             { id = "hotkeys_open", action = "hotkeys_open", text = "打开 / 关闭本面板", kind = "always" },
         },
     },

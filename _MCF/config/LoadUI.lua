@@ -1,174 +1,183 @@
--- config/LoadUI.lua —— 加载界面 + 投票界面布局（独立详细配置，直接改这里）
--- 单位：全部是**屏幕像素**。面板本身用引擎的布局脚本居中
--- （xScript / yScript，见 SetControlLayoutX + EvaluateLayoutScript），
--- 面板内部的控件用相对面板左上角的偏移。
--- 两块内容共用同一块面板：
--- · 上半部：加载进度骨架（标题 / 种子 / 阶段 / 状态 / 进度条 / 三条详情）
--- · 下半部：两页投票（页 1 模式卡，页 2 分组选项）
+-- config/LoadUI.lua —— 加载界面 + 投票界面布局（1120x640 新面板，单位：屏幕像素）
+-- 坐标全部相对面板左上角（Panel.PlaceCentered 用屏幕原点换算绝对坐标）。
+-- 上半部：加载骨架（标题 / 种子 / 阶段 / 进度条 / 三条详情）
+-- 下半部：两页投票（页 1 模式卡 4 张；页 2 按模式 layout 选专属详情布局）
 LoadUIConfig = {
--- 锚点：屏幕左上角（面板整体再靠布局脚本居中）
     anchor = "top_left",
 -- 面板：九宫格部件名来自 _MCF/ui/vote/manifest.lua
+    -- 设计尺寸：运行时按实测屏幕等比缩小到至少留出 fitMargin，再居中显示
     panel = {
         part = "panel",
-        width = 1000,
-        height = 570,
-        -- 面板左上角距屏幕左上角的像素。设为数字就直接贴左上；
-        -- 两个都删掉才回到"按真实屏幕居中"。
-        marginX = 24,
-        marginY = 16,
-        xScript = "(ScreenW-W)/2",
-        yScript = "(ScreenH-H)/2",
+        width = 1120,
+        height = 640,
+        fitMarginX = 12,
+        fitMarginY = 12,
     },
--- 标题行：本局玩法 / 加载中
-    title = {
-        x = 28,
-        y = 16,
-        style = "Heading",
-    },
--- 副标题：本轮轮次 + 全局种子（投票结算前显示"等待投票"）
-    sub = {
-        x = 28,
-        y = 48,
-        style = "Readout",
-    },
--- 进度条：底槽 + 本体同一位置，本体按比例改宽度
+-- 页头公共标题（ShowHeader 负责写）
+    title = { x = 28, y = 16, style = "Heading" },
+    sub = { x = 28, y = 46, style = "Readout" },
+-- 进度条：底槽 + 本体同位置，本体按比例改宽
     bar = {
         part = "bar",
         fgPart = "bar_fg",
         x = 28,
         y = 72,
-        width = 944,
+        width = 1064,
         height = 12,
         bgSprite = "MCFV_BAR_C",
         fgSprite = "MCFV_BAR_FG_C",
     },
--- 状态行：百分比 + 阶段
-    status = {
-        x = 28,
-        y = 92,
-        style = "Normal",
-    },
--- 三条详细行
+    status = { x = 28, y = 92, style = "Normal" },
     detail1 = { x = 28, y = 112, style = "Readout" },
     detail2 = { x = 28, y = 130, style = "Readout" },
     detail3 = { x = 28, y = 148, style = "Readout" },
--- 页码指示：两个圆点，间距 dotGap
-    pages = {
-        x = 28,
-        y = 166,
-        dotGap = 18,
-        dotSize = 10,
-        onPart = "card_on",
-        offPart = "card",
-        onSprite = "MCFV_CARD_ON_C",
-        offSprite = "MCFV_CARD_C",
+-- 右上角两枚胶囊：轮次胶囊 / 倒计时胶囊（高度 36，避免 Normal 字号被九宫格边框裁切）
+    header = {
+        modePillX = 766, modePillY = 14, modePillW = 170, modePillH = 36,
+        modePillPart = "pill", modePillOnPart = "pill_on",
+        timerPillX = 944, timerPillY = 14, timerPillW = 148, timerPillH = 36,
+        timerPillPart = "pill_on",
+        modeTextStyle = "Readout",
+        timerTextStyle = "Normal",
+        modeTextX = 14, modeTextY = 5,
+        timerTextX = 16, timerTextY = 5,
     },
--- 页 1：模式卡（3 张横排）
--- 卡片内容自上而下：缩略图 / 名称 / 票数 / 3 行介绍
-    modeCard = {
-        part = "card",
-        onPart = "card_on",
-        width = 304,
-        height = 260,
-        gapX = 16,
-        x = 28,
-        y = 186,
-        thumbSize = 110,
-        thumbY = 14,
-        titleY = 132,
-        countY = 152,
-        descY = 174,
-        descLineGap = 15,
-        titleStyle = "Normal",
-        countStyle = "Readout",
+-- 第 1 页：模式投票（4 张横排大卡）
+    modePage = {
+        cardX = 29, cardY = 150, cardW = 255, cardH = 322, gapX = 14,
+        cardPart = "card", cardOnPart = "card_on",
+        -- 4 号卡（血月筑城）用 lead 高亮底
+        leadIndex = 4, leadPart = "card_lead",
+        coverX = 10, coverY = 10, coverW = 235, coverH = 132,
+        -- 小胶囊高度 26：pill 边框 6px*2，20 高时中心片只剩 ~6px 会把文字上下裁掉
+        indexPillX = 18, indexPillY = 15, indexPillW = 40, indexPillH = 26,
+        indexPillPart = "pill",
+        indexTextX = 10, indexTextY = 5,
+        countPillX = 193, countPillY = 15, countPillW = 44, countPillH = 26,
+        countPillPart = "pill_on",
+        countTextX = 10, countTextY = 5,
+        titleX = 18, titleY = 158, titleStyle = "Normal",
+        descX = 18, descY = 184, descLineGap = 16, descMaxLines = 3,
         descStyle = "Readout",
-        -- 未投 / 已投的整块染色（r,g,b,a）
-        -- 不染色：card 切片本身是 112 灰，白字配灰底才看得清；
-        -- 之前染到 235 接近白底，白字直接“消失”。
+        barX = 18, barY = 238, barW = 219, barH = 8,
+        barBgPart = "bar", barFgPart = "bar_fg",
+        rateX = 18, rateY = 250, rateW = 219, rateH = 6,
+        rateBgPart = "bar", rateFgPart = "bar_fg",
+        rateTextX = 18, rateTextY = 262, rateTextStyle = "Readout",
+        keyX = 18, keyY = 296, keyStyle = "Readout",
+        hintLineY = 286, hintLineX = 18, hintLineW = 219, hintLineH = 1,
+        hintLinePart = "bar",
+        -- 整卡染色（未选 / 选中 / 暗化 / 4 号主卡）
         tintNormal = { 255, 255, 255, 255 },
         tintSelected = { 255, 226, 130, 255 },
         tintDim = { 150, 150, 158, 255 },
     },
--- 页 2：详情分组（三列，每列一组卡片）
--- 每组内容：组标题 / 组说明（最多 2 行）/ 选项卡区（每行 2 格）
--- ★ 竖直预算（面板 570，组从 y = 166 起，两组之间 gapY = 8）：
---   166 + 2*184 + 8 = 542 ≤ 570 → **底部余 28**，上下留白接近对称。
---   需求是"整体上移一点"：起点 186 → 166（共上移 20），
---   底部留白从 8 提到 28，两张组卡整体抬起，不再贴着面板底边。
--- 组内自上而下：titleY 10（Normal）→ hintY 26（最多 2 行、行距 12）
---   → optY 52（3 行选项 × (36 + 4) = 116，底 168）→ 组高 184，组内余 16。
--- ★ 说明为什么只留 2 行：实际语言表里最长一条（空岛大小）英/俄刚好 2 行，
---   中文全部 1 行；留 3 行会把选项顶边推到 60，3 行选项就要 186 > 184 溢出。
--- ★ 选项卡每行 2 格、格宽 144：宽度足够任何语言的名称单行排下
---   （最长实测 82px / 可用 191px），不会折行、不会把票数顶出格子。
-    group = {
-        part = "card",
-        width = 304,
-        height = 184,
-        gapX = 16,
-        gapY = 8,
-        x = 28,
-        y = 166,
-        columns = 3,
-        titleStyle = "Normal",
-        hintStyle = "Readout",
-        titleY = 10,
-        hintY = 26,
-        hintLineGap = 12,
-        hintMaxLines = 2,
-        optPart = "card",
-        optOnPart = "card_on",
-        optW = 144,
-        optH = 36,
-        optGapX = 4,
-        optGapY = 4,
-        optPerRow = 2,
-        optX = 6,
-        optY = 52,
-        -- 图标：左内缩 5，垂直居中 ((36-22)/2 = 7)
-        optThumbSize = 22,
-        optThumbX = 5,
-        optThumbY = 7,
-        -- 名称：图标右侧、垂直居中；可用宽度 = 144 - 32 - 5 = 107
-        optTitleX = 32,
-        optTitleY = 7,
-        optTitleLineGap = 10,
-        optTitleMaxLines = 1,
-        -- 票数：名称右下方
-        optCountX = 32,
-        optCountY = 21,
-        optTitleStyle = "Readout",
-        optCountStyle = "Readout",
+-- 第 1 页信息带（4 张卡下方，1064x108）
+    infoBand = {
+        x = 28, y = 486, w = 1064, h = 108, part = "panel",
+        textX = 22, textY = 10, lineGap = 22, maxLines = 4,
+        -- 右侧热键小卡
+        keyW = 300, keyH = 76, keyX = 748, keyY = 16,
+        keyPart = "slot",
+        keyLine1X = 16, keyLine1Y = 6,
+        keyLine2X = 16, keyLine2Y = 24,
+        keyLine2Part = "slot",
+        keyLine2W = 268, keyLine2H = 30,
+        keyTextX = 12, keyTextY = 6,
+        keyLine3X = 16, keyLine3Y = 56,
     },
--- 翻页按钮（页 1 / 页 2 切换）
-    pager = {
-        prevX = 28,
-        nextX = 148,
-        y = 508,
-        width = 108,
-        height = 26,
-        style = "Normal",
-        prevName = "mcf_vote_prev",
-        nextName = "mcf_vote_next",
+    pageHint = {
+        x = 28, y = 602, w = 1064, style = "Readout",
+        text = "page_hint_mode",
     },
--- 右上角“隐藏”按钮已移除（投票界面不需要，加载完成会自动收起）。
+-- 第 2 页公共几何（专属布局 06-09 各自消费）
+    detailPage = {
+        -- 顶部组信息带（横向卡片，1064x78）：序号胶囊 + 组图 + 标题 + 提示
+        groupBandX = 28, groupBandY = 120, groupBandW = 1064, groupBandH = 78,
+        groupBandPart = "slot",
+        groupIdxX = 44, groupIdxY = 146, groupIdxW = 64, groupIdxH = 24,
+        groupThumbX = 118, groupThumbY = 135, groupThumbSize = 48,
+        groupTitleX = 178, groupTitleY = 126, groupTitleW = 424,
+        groupTitleStyle = "Heading",
+        groupHintX = 178, groupHintY = 158, groupHintW = 424,
+        hintStyle = "Readout", hintMaxLines = 2, hintLineGap = 16,
+        -- 分页圆点 / 页脚提示 / 底部 10 段进度块
+        dotX = 700, dotY = 580, dotSize = 10, dotGap = 14,
+        dotOnPart = "pill_on", dotOffPart = "pill",
+        footHintX = 44, footHintY = 578, footHintW = 640, footHintStyle = "Readout",
+        blocksX = 28, blocksY = 610, blocksW = 1064, blocksH = 8,
+        -- 2 项组：左右并排 380x300 大卡（x=110 / 630, y=216）
+        duoX = 110, duoGapX = 140, duoY = 216, duoW = 380, duoH = 300,
+        -- 3 项组：3 列 264x310 居中（x=128/428/728, y=216）
+        triX = 128, triGapX = 36, triY = 216, triW = 264, triH = 310,
+        -- 4 项组：4 列 232x244（y=216）
+        quadX = 27, quadGapX = 46, quadY = 216, quadW = 232, quadH = 244,
+        -- 5 项组：第一排 3 张 280x164（x=130），第二排 2 张同尺寸居中（x=270, y=392）
+        fiveX = 130, fiveGapX = 20, fiveY = 216, fiveW = 280, fiveH = 164,
+        fiveRow2X = 270, fiveRow2Y = 392,
+        fiveWideW = 564, fiveWideH = 164,
+        -- 工具栏 y=572：回车/重置 112x34（右侧与内容区右缘对齐）
+        confirmX = 858, confirmY = 572, confirmW = 112, confirmH = 34,
+        resetX = 978, resetY = 572, resetW = 112, resetH = 34,
+        btnPart = "card", btnOnPart = "card_on",
+        -- 选项卡通用
+        cardPart = "card", cardOnPart = "card_on", leadPart = "card_lead",
+        pillPart = "pill", pillOnPart = "pill_on",
+        pillW = 180, pillH = 28,
+        optThumbSize = 64, optTitleStyle = "Normal", optDescStyle = "Readout",
+    },
+-- 第 2 页四套专属布局的参数（由 06-09 读取，缺省回落 detailPage 通用值）
+    layouts = {
+        survival_warroom = { key = "layout_warroom", confirm = true, reset = true },
+        hunger_arena     = { key = "layout_arena",   confirm = true, reset = true },
+        bedwars_loadout  = { key = "layout_loadout", confirm = true, reset = true },
+        bloodmoon_command = { key = "layout_command", confirm = true, reset = true },
+        generic          = { key = "layout_generic", confirm = true, reset = true },
+    },
+    -- 页 1 底部提示
+    pageHints = {
+        mode = "page_hint_mode",
+        detail = "page_hint_detail",
+    },
+    -- 热键说明行（信息带左半区，4 行）
+    infoLines = {
+        { key = "info_line1", style = "Normal" },
+        { key = "info_line3", style = "Readout" },
+        { key = "info_line4", style = "Readout" },
+    },
 }
 -- 投票面板里所有动态控件的名字前缀（供清理用；新增控件必须登记）
 LoadUIConfig.prefixes = {
     panel = "mcfv_root",
+    header = "mcfv_head",
     modeCard = "mcfv_mode",
+    modeCover = "mcfv_modecover",
+    modeIndex = "mcfv_modeidx",
     modeThumb = "mcfv_modethumb",
     modeTitle = "mcfv_modetitle",
     modeCount = "mcfv_modecount",
     modeDesc = "mcfv_modedesc",
+    modeBar = "mcfv_modebar",
+    modeRate = "mcfv_moderate",
+    modeKey = "mcfv_modekey",
+    modeLine = "mcfv_modeline",
+    infoBand = "mcfv_info",
+    infoText = "mcfv_infotext",
+    infoKey = "mcfv_infokey",
+    pageHint = "mcfv_pagehint",
     groupBg = "mcfv_group",
     groupTitle = "mcfv_grouptitle",
+    groupThumb = "mcfv_groupthumb",
     groupHint = "mcfv_grouphint",
     optionBg = "mcfv_opt",
     optionThumb = "mcfv_optthumb",
     optionTitle = "mcfv_opttitle",
+    optionDesc = "mcfv_optdesc",
     optionCount = "mcfv_optcount",
+    optionPill = "mcfv_optpill",
+    optionMark = "mcfv_optmark",
+    detailWidget = "mcfv_dtl",
+    detailFooter = "mcfv_dtlf",
     pageDot = "mcfv_dot",
     pagerPrev = "mcf_vote_prev",
     pagerNext = "mcf_vote_next",
