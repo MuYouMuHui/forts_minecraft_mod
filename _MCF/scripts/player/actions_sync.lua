@@ -376,7 +376,7 @@ function V.OnEat(params)  -- 共同验证存活 食物 槽位 冷却后一起扣
     end
     return true
 end
-function N.SendHit(pid, damage, source, frame, kb, igniteSeconds)  -- 将攻击者身份和生命代数与命中输入一起发送
+function N.SendHit(pid, damage, source, frame, kb, igniteSeconds, mobDef)  -- 将攻击者身份和生命代数与命中输入一起发送
     local actor = A.GetControlled()  -- 当前本地操作者
     if not actor or type(SendScriptEvent) ~= "function" then
         if MCF_KB_DEBUG == true and IsExplosionSource(source) and type(LogToFile) == "function" then
@@ -429,9 +429,21 @@ function N.SendHit(pid, damage, source, frame, kb, igniteSeconds)  -- 将攻击�
     end
     local packet = table.concat({ tostring(attacker), tostring(rec and rec.actionGeneration or 0), tostring(pid), tostring(sequence), tostring(math.floor(tonumber(damage) or 0)), tostring(source or ""), kbText, tostring(math.floor(tonumber(A.SelectedBagSlot(actor)) or 0)) }, "|")  -- 完整共同命中输入（第8段=攻击者手持背包槽，扣武器耐久用）
     local burn = tonumber(igniteSeconds)
+    local burnText = nil  -- 第9段可选：命中后传递的燃烧秒数
     if burn ~= nil and burn == burn and burn > 0 then
         if burn > 60 then burn = 60 end
-        packet = packet .. "|" .. string.format("%.2f", burn)  -- 第9段可选：命中后传递的燃烧秒数
+        burnText = string.format("%.2f", burn)
+    end
+    local mobToken = nil  -- 第10段可选：生物箭发射者图鉴 id
+    if type(mobDef) == "string" and #mobDef <= 40 and mobDef:match("^[%w_]+$") ~= nil then
+        mobToken = mobDef
+    end
+    if burnText ~= nil then
+        packet = packet .. "|" .. burnText
+    end
+    if mobToken ~= nil then
+        if burnText == nil then packet = packet .. "|0" end
+        packet = packet .. "|" .. mobToken
     end
     if #packet > 120 then
         if MCF_KB_DEBUG == true and IsExplosionSource(source) and type(LogToFile) == "function" then
@@ -466,6 +478,12 @@ local DEATH_SOURCE_TEXT = {
         potion = "药水",
 -- 生物攻击 / 状态效果持续伤害（着火兜底 "buff"）
         mob = "生物", buff = "状态效果",
+-- 远程 / 近战等战斗来源（怪物射出的箭也是 arrow，不能把英文源名直接露给玩家）
+        arrow = "箭", arrow_punch1 = "箭", arrow_punch2 = "箭",
+        melee = "近战", breach = "破甲攻击", knockback = "击退攻击",
+        melee_kb1 = "近战", melee_kb2 = "近战",
+        explosion_fire = "爆炸火焰", explosion_wind = "爆炸气浪", explosion_creeper = "苦力怕爆炸",
+        rod = "鱼竿拉拽",
     },
     English = {
         fall = "fall damage", lava = "lava", magma = "lava", fire = "fire",
@@ -475,6 +493,11 @@ local DEATH_SOURCE_TEXT = {
         potion_damage = "a potion of harming", potion_poison = "poison",
         potion = "a potion",
         mob = "a mob", buff = "a status effect",
+        arrow = "an arrow", arrow_punch1 = "an arrow", arrow_punch2 = "an arrow",
+        melee = "melee", breach = "an armor-piercing blow", knockback = "a knockback blow",
+        melee_kb1 = "melee", melee_kb2 = "melee",
+        explosion_fire = "a fiery explosion", explosion_wind = "a blast wave", explosion_creeper = "a creeper explosion",
+        rod = "a fishing rod",
     },
     Russian = {
         fall = "падение с высоты", lava = "лава", magma = "лава", fire = "огонь",
@@ -483,6 +506,11 @@ local DEATH_SOURCE_TEXT = {
         potion_damage = "зелье урона", potion_poison = "отравление",
         potion = "зелье",
         mob = "существо", buff = "эффект",
+        arrow = "стрела", arrow_punch1 = "стрела", arrow_punch2 = "стрела",
+        melee = "ближний бой", breach = "бронебойный удар", knockback = "удар с отталкиванием",
+        melee_kb1 = "ближний бой", melee_kb2 = "ближний бой",
+        explosion_fire = "огненный взрыв", explosion_wind = "взрывная волна", explosion_creeper = "взрыв крипера",
+        rod = "удочка",
     },
 }
 -- 生物死因：伤害源写成 mob:<def>，死亡提示显示具体生物名而不是“生物”
@@ -513,7 +541,13 @@ local function SourceLabel(source, lang)
         return "a mob"
     end
     local map = DEATH_SOURCE_TEXT[lang] or DEATH_SOURCE_TEXT.English
-    return (type(map) == "table") and map[key] or nil
+    if (type(map) == "table") and map[key] ~= nil then return map[key] end
+-- 兼容带等级的来源名（未来新增等级也不至于把英文源名直接显示给玩家）
+    local arrowLv = key:match("^arrow_punch%d+$")
+    if arrowLv ~= nil and map.arrow ~= nil then return map.arrow end
+    local meleeLv = key:match("^melee_kb%d+$")
+    if meleeLv ~= nil and map.melee ~= nil then return map.melee end
+    return nil
 end
 local function DeathLang()
     if type(MCF_Language) == "table" then
@@ -532,42 +566,6 @@ function V.DeathCauseLabel(source)
     local what = SourceLabel(source, DeathLang())
     if what == nil or what == "" then what = tostring(source or "") end
     return what
-end
-local function DeathToastText(byPlayer, source, weapon)
-    local lang = DeathLang()
-    if byPlayer == true then
-        if weapon ~= nil and weapon ~= "" then
-            if lang == "Chinese" then return "你被对手的" .. weapon .. "杀死了" end
-            if lang == "Russian" then return "Вас убил соперник (" .. weapon .. ")" end
-            return "Killed by an opponent's " .. weapon
-        end
-        if lang == "Chinese" then return "你被对手杀死了" end
-        if lang == "Russian" then return "Вас убил соперник" end
-        return "Killed by an opponent"
-    end
-    local what = SourceLabel(source, lang)
-    if what == nil or what == "" then what = tostring(source) end
-    if lang == "Chinese" then return "你死于" .. what end
-    if lang == "Russian" then return "Вы погибли: " .. what end
-    return "Killed by " .. what
-end
--- 非战斗死亡的统一播报：药水 / 中毒这类不带攻击者的死因。
--- 由 vitals/05_actor_sync 在本机玩家刚倒地那一帧调用，读 MarkDead 落下的
--- vitals.deathCause（见 02_survival）。玩家互殴那条路由 V.OnHit 自己弹，
--- 这里只在"有 deathCause 且 source 认得出来"时出手，避免同一死子弹两条。
-function V.DeathToastForCause(pid)
-    if type(MCF_DynamicUI_Show) ~= "function" then return false end
-    local rec = N.Canonical(pid)
-    if type(rec) ~= "table" or type(rec.vitals) ~= "table" then return false end
-    local cause = rec.vitals.deathCause
-    if type(cause) ~= "string" or cause == "" then return false end
-    local map = DEATH_SOURCE_TEXT[DeathLang()] or DEATH_SOURCE_TEXT.English
-    if SourceLabel(cause, DeathLang()) == nil and not (type(map) == "table" and map[cause] ~= nil) then
-        return false
-    end
-    MCF_Invoke(MCF_DynamicUI_Show, "HUD", "mcf_death_cause",
-        DeathToastText(false, cause, nil), 4.0, nil)
-    return true
 end
 local function ApplyHitIgnite(pid, seconds)
     seconds = tonumber(seconds)
@@ -608,9 +606,13 @@ function V.OnHit(params, frame)  -- 在共同结算前阻止死亡攻击和不�
         end
     end
 -- kb 段两种口径：整数（±1 水平）或 "x:y" 小数向量（360° 击退，爆炸系统）
--- 第8段可选 = 攻击者手持背包槽（扣武器耐久用）；第9段可选 = 命中传递的燃烧秒数
-    local as, gs, ps, ss, ds, source, ks, slotText, burnText =
-        params:match("^(%d+)|(%d+)|(%d+)|(%d+)|(%d+)|([^|]+)|([%-%.%d:]+)|(%d+)|([%d%.]+)$")  -- 新命中协议字段
+-- 第8段可选 = 攻击者手持背包槽（扣武器耐久用）；第9段可选 = 命中传递的燃烧秒数；第10段可选 = 生物箭发射者
+    local as, gs, ps, ss, ds, source, ks, slotText, burnText, mobText =
+        params:match("^(%d+)|(%d+)|(%d+)|(%d+)|(%d+)|([^|]+)|([%-%.%d:]+)|(%d+)|([%d%.]+)|([%w_]+)$")  -- 新命中协议字段
+    if slotText == nil then
+        as, gs, ps, ss, ds, source, ks, slotText, burnText =
+            params:match("^(%d+)|(%d+)|(%d+)|(%d+)|(%d+)|([^|]+)|([%-%.%d:]+)|(%d+)|([%d%.]+)$")
+    end
     if slotText == nil then
         as, gs, ps, ss, ds, source, ks, slotText =
             params:match("^(%d+)|(%d+)|(%d+)|(%d+)|(%d+)|([^|]+)|([%-%.%d:]+)|(%d+)$")
@@ -618,6 +620,10 @@ function V.OnHit(params, frame)  -- 在共同结算前阻止死亡攻击和不�
     if slotText == nil then
         as, gs, ps, ss, ds, source, ks =
             params:match("^(%d+)|(%d+)|(%d+)|(%d+)|(%d+)|([^|]+)|([%-%.%d:]+)$")  -- 7 段旧格式
+    end
+    local mobDef = nil  -- 生物箭发射者图鉴 id，非生物箭为空
+    if type(mobText) == "string" and #mobText <= 40 and mobText:match("^[%w_]+$") ~= nil then
+        mobDef = mobText
     end
     local igniteSeconds = tonumber(burnText)
     if igniteSeconds == nil or igniteSeconds ~= igniteSeconds or igniteSeconds <= 0 or igniteSeconds > 60 then
@@ -781,14 +787,19 @@ function V.OnHit(params, frame)  -- 在共同结算前阻止死亡攻击和不�
 -- ★ 攻击者身份只有这里还在作用域里 —— oldHit 走的是 5 段旧协议，
 -- 到了 02_survival 的 ApplyDamage / MarkDead 时 attacker 已经丢了。
 -- ★ 环境伤害（虚空 / 岩浆 / 摔伤）的 attacker 就是自己，attacker == pid，不记。
-    if attacker ~= pid and type(Grid) == "table"
+    if attacker ~= pid and mobDef == nil and type(Grid) == "table"
         and type(Grid.BedWarsDeathExp) == "table"
         and type(Grid.BedWarsDeathExp.Note) == "function" then
         MCF_Invoke(Grid.BedWarsDeathExp.Note, attacker, pid,
             tonumber(data.mcfFrame) or frame or 0)
     end
+    local hitAttacker = (mobDef == nil) and attacker or nil  -- 生物击杀不把发包端玩家算作凶手
     local legacy = table.concat({ tostring(pid), tostring((vitals.hitSeq or 0) + 1), tostring(damage), source, tostring(knockback) }, "|")  -- 交给既有护甲结算的内部参数
-    oldHit(legacy, data.mcfFrame or frame or 0, attacker)
+    if mobDef ~= nil then
+        oldHit(legacy, data.mcfFrame or frame or 0, 0, mobDef)
+    else
+        oldHit(legacy, data.mcfFrame or frame or 0, attacker)
+    end
     if igniteSeconds ~= nil then
         local tv = (type(target) == "table" and type(target.vitals) == "table") and target.vitals or nil
         local deadNow = (tv ~= nil and tv.dead == true)
@@ -822,29 +833,13 @@ function V.OnHit(params, frame)  -- 在共同结算前阻止死亡攻击和不�
 --   早就可能换成别的东西了 —— 旧实现在接收端读 P.HeldSlotOf(attacker)，
 --   扣的是当时的手持格，要么扣错物品、要么压根没扣。
 --   生命代数用来拒绝"上一轮的死亡确认"把刚复活的人再判死一次。
-            N.killNotes[#N.killNotes + 1] = table.concat({
+            local killNote = table.concat({
                 tostring(attacker), tostring(pid),
                 tostring(math.floor(tonumber(data.mcfFrame) or frame or 0)),
                 tostring(sequence), tostring(damage), tostring(source),
                 tostring(fatalSlot), tostring(victimGen), tostring(fatalItem) }, "|")
-        end
--- 死因提示：只给本机操控玩家弹；玩家击杀显示武器名，环境致死显示来源
-        local localActor = A.GetControlled()
-        local localPid = (type(localActor) == "table") and tonumber(localActor.playerId) or nil
-        if localPid ~= nil and localPid == pid and type(MCF_DynamicUI_Show) == "function" then
-            local weapon = ""
-            if slotText ~= nil then
-                local heldSlot = N.Int(slotText, 1, P.SLOT_COUNT or 36)
-                local heldEntry = (heldSlot ~= nil) and sender.slots and sender.slots[heldSlot] or nil
-                if type(heldEntry) == "table" and type(heldEntry.item) == "string"
-                    and heldEntry.item ~= "" then
-                    local okL, label = MCF_Invoke(mcf_items_label, heldEntry.item)
-                    weapon = (okL and type(label) == "string" and label ~= "") and label
-                        or heldEntry.item
-                end
-            end
-            MCF_Invoke(MCF_DynamicUI_Show, "HUD", "mcf_death_cause",
-                DeathToastText(attacker ~= pid, source, weapon), 4.0, nil)
+            if mobDef ~= nil then killNote = killNote .. "|" .. mobDef end
+            N.killNotes[#N.killNotes + 1] = killNote
         end
     end
     return true
@@ -859,6 +854,7 @@ function V.OnKilled(params, frame)  -- 死亡确认广播接收端 按死亡帧�
     for part in (params .. "|"):gmatch("(.-)|") do seg[#seg + 1] = part end
     local as, ps, fs, ss, ds, srcS = seg[1], seg[2], seg[3], seg[4], seg[5], seg[6]
     local slotS, genS, itemS = seg[7], seg[8], seg[9]
+    local mobS = seg[10]  -- 第10段可选：生物箭发射者图鉴 id
     if as == nil then return false end
     local attacker, pid = N.Int(as, 1, 159999), N.Int(ps, 1, 159999)  -- 攻击者与受击者编号
     local noteFrame = N.Int(fs, 0, 16000000)  -- 击杀者结算死亡时的共同帧
@@ -868,6 +864,10 @@ function V.OnKilled(params, frame)  -- 死亡确认广播接收端 按死亡帧�
     local fatalSlot = N.Int(slotS, 0, P.SLOT_COUNT or 36)  -- 致命一击时的武器槽（0 / nil = 旧载荷）
     local fatalGen = N.Int(genS, 0, 16000000)  -- 受击者生命代数（旧载荷为 nil）
     local fatalItem = (type(itemS) == "string" and itemS:match("^[%w_]+$")) and itemS or ""
+    local mobDef = nil  -- 生物箭发射者图鉴 id，非生物击杀为空
+    if type(mobS) == "string" and #mobS <= 40 and mobS:match("^[%w_]+$") ~= nil then
+        mobDef = mobS
+    end
     if not attacker or not pid or not noteFrame then return false end
     local target = N.Canonical(pid)  -- 共同受击者记录（不要求攻击者在线：绝对死亡确认）
     if type(target) ~= "table" then return false end
@@ -890,7 +890,7 @@ function V.OnKilled(params, frame)  -- 死亡确认广播接收端 按死亡帧�
 -- ★ 这条广播是"漏掉命中事件的端"唯一还能拿到攻击者的地方：
 -- 在这里补写一次句柄，等下面 ForceDeath → MarkDead 结算时就能找到击杀者，
 -- 否则那种端会只扣受害者经验、不给击杀者加 —— 各端经验值就分叉了。
-    if attacker ~= pid and type(Grid) == "table"
+    if attacker ~= pid and mobDef == nil and type(Grid) == "table"
         and type(Grid.BedWarsDeathExp) == "table"
         and type(Grid.BedWarsDeathExp.Note) == "function" then
         MCF_Invoke(Grid.BedWarsDeathExp.Note, attacker, pid, noteFrame)
@@ -930,7 +930,12 @@ function V.OnKilled(params, frame)  -- 死亡确认广播接收端 按死亡帧�
         -- 漏包端手里未消耗的图腾若被补算触发，会把已判死的人再救活并 REJECT 纠偏，
         -- 造成"血条清空却不倒地、本机假活"的假死分叉（见 02_survival 的开关注释）。
         V.SetTotemSuppress(true)
-        local okReplay = MCF_Invoke(oldHit, legacy, noteFrame, attacker)
+        local okReplay  -- 补算命中是否成功
+        if mobDef ~= nil then
+            okReplay = MCF_Invoke(oldHit, legacy, noteFrame, 0, mobDef)
+        else
+            okReplay = MCF_Invoke(oldHit, legacy, noteFrame, attacker)
+        end
         V.SetTotemSuppress(false)
         if type(LogToFile) == "function" then
             MCF_Invoke(LogToFile, string.format(
@@ -955,6 +960,9 @@ function V.OnKilled(params, frame)  -- 死亡确认广播接收端 按死亡帧�
             "[MCF.Combat] kill-confirm FORCE attacker=%s pid=%s hp=%s noteFrame=%d seq=%s",
             tostring(attacker), tostring(pid), tostring(v.hp), noteFrame,
             tostring(fatalSeq)))
+    end
+    if mobDef ~= nil then
+        return V.ForceDeath(pid, noteFrame, fatalSource, nil, mobDef) == true
     end
     return V.ForceDeath(pid, noteFrame, fatalSource, attacker) == true
 end

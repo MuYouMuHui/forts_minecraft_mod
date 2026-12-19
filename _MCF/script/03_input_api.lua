@@ -328,5 +328,6 @@ function mcf_api_ToggleDebugLog()
 end
 __MCF_SCOPE.SID.Load("scripts/block_predict.lua")  -- 方块放置本地预测登记表（先于 actions_sync 加载）
 __MCF_SCOPE.SID.Load("scripts/actions_sync.lua")  -- 注册方块请求与共同落地入口
+__MCF_SCOPE.SID.Load("scripts/player/spawn_clear.lua")  -- 玩家出生落点清岩浆
 __MCF_SCOPE.SID.Load("scripts/generation_sync.lua")  -- 注册分阶段生成存档和重连恢复
 __MCF_SCOPE.SID.Load("modules/integration.lua")

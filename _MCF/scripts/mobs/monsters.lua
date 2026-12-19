@@ -1551,6 +1551,7 @@ function MON.FireArrow(rec, def, c, px, py, frame, unit)
     arrow.mobShot = true
     arrow.damage = Num(c.damage, 3)
     arrow.mobId = rec.id
+    arrow.mobDef = tostring(rec.def or "mob")  -- 发射者图鉴 id，死亡播报据此显示骷髅
     arrow.mobBurn = (type(MCFMob) == "table" and type(MCFMob.IsBurning) == "function"
         and MCFMob.IsBurning(rec.id, frame) == true)
     PlaySkeletonShot(rec, frame)

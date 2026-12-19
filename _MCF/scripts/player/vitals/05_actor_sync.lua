@@ -111,13 +111,7 @@ function __MCF_SCOPE.V.SyncActor(actor, frame)
         if wantDown then
 -- 死亡动画：每个人都播（不只自己那份）
             MCF_Invoke(actor.Play, actor, "die")
--- 死因播报（药水 / 中毒这类没有攻击者的来源）：
--- 玩家的死因由 V.OnHit 自己弹，这里只接 deathCause 这一路，两边互不重复。
-            if mine and MCFPlayers ~= nil
-                and type(MCFPlayers.Vitals) == "table"
-                and type(MCFPlayers.Vitals.DeathToastForCause) == "function" then
-                MCF_Invoke(MCFPlayers.Vitals.DeathToastForCause, actor.playerId or actor.id)
-            end
+-- 击杀 / 死亡提示统一由 MCFPlayers.DeathFeed 按共同记录播报（四行 / 两行），这里不再弹单行旧提示。
             if mine then
 -- 倒地（自己）：清掉按下的键，别让尸体一直朝一个方向漂
                 __MCF_SCOPE.V.ResetFall()

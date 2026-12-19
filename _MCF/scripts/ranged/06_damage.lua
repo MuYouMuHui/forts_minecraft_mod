@@ -247,7 +247,21 @@ function DM.OnHitPlayer(rec, hit, frame)
     if punchLv > 2 then punchLv = 2 end
     local hitSource = (punchLv > 0) and ("arrow_punch" .. tostring(punchLv)) or "arrow"
     local igniteSec = nil
+    local mobDef = nil  -- 生物箭的发射者图鉴 id，随命中协议透传给死亡播报
     if rec.mobShot == true then
+        local rawDef = rec.mobDef
+        if type(rawDef) ~= "string" or rawDef == "" then
+            if type(MCFMob) == "table" and type(MCFMob.Get) == "function" then
+                local okM, mobRec = MCF_Invoke(MCFMob.Get, rec.mobId)
+                if okM and type(mobRec) == "table" and type(mobRec.def) == "string" then
+                    rawDef = mobRec.def
+                end
+            end
+        end
+        if type(rawDef) == "string" and #rawDef <= 40
+            and rawDef:match("^[%w_]+$") ~= nil then
+            mobDef = rawDef
+        end
         local burning = (rec.mobBurn == true)
         if not burning and type(MCFMob) == "table" and type(MCFMob.IsBurning) == "function" then
             local okB, b = MCF_Invoke(MCFMob.IsBurning, rec.mobId, frame)
@@ -260,7 +274,9 @@ function DM.OnHitPlayer(rec, hit, frame)
         end
     end
     local ok, err
-    if igniteSec ~= nil then
+    if mobDef ~= nil then
+        ok, err = MCF_Invoke(sender, hit.pid, dmg, hitSource, frame or 0, dir, igniteSec or 0, mobDef)
+    elseif igniteSec ~= nil then
         ok, err = MCF_Invoke(sender, hit.pid, dmg, hitSource, frame or 0, dir, igniteSec)
     else
         ok, err = MCF_Invoke(sender, hit.pid, dmg, hitSource, frame or 0, dir)
@@ -305,10 +321,21 @@ function DM.OnHitMob(rec, hit, frame)
     if type(MCFMob) ~= "table" or type(MCFMob.RequestHit) ~= "function" then return end
 -- 只有发射端权威结算：物理在每个端都跑，各端都发一次事件就会扣 N 次血
     if not DM.IsAuthority(rec) then return end
-    local ok, done = MCF_Invoke(MCFMob.RequestHit, hit.mob, dmg, dir)
+-- 火矢（flame）：与命中玩家同一口径追加 1 点火焰伤害；命中时目标在燃烧 / 带火矢都算火属性击杀
+    local flameLv = math.floor(tonumber(rec.flame) or 0)
+    if flameLv < 0 then flameLv = 0 elseif flameLv > 1 then flameLv = 1 end
+    local burning = false
+    if type(MCFMob.IsBurning) == "function" then
+        local okB, b = MCF_Invoke(MCFMob.IsBurning, hit.mob, frame)
+        burning = (okB and b == true)
+    end
+    local ok, done = MCF_Invoke(MCFMob.RequestHit, hit.mob, dmg, dir, false, burning or flameLv > 0)
     if not ok or done ~= true then
         PJ.Warn("mobhitfail", "RequestHit failed: " .. tostring(done))
         return
+    end
+    if flameLv > 0 then
+        MCF_Invoke(MCFMob.RequestHit, hit.mob, flameLv, dir, false, true)
     end
     DM.lastArrowMobHit = {
         mob = hit.mob, damage = dmg, charge = charge,

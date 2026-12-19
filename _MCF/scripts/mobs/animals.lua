@@ -46,16 +46,16 @@ local SPECS = {
         head = { cx = 11, bottom = 12.5, w = 6, h = 9 },
         -- quad = 四条腿（前后各一对，远侧一对更靠后、更暗）
         leg = { cx = 5, backCx = -7, w = 4, h = 10.5, tuck = 2, quad = true },
-        -- 掉落（原版口径）：生牛肉 1-3。本模组物品库没有皮革，所以不掉皮革
-        loot = { { item = "beef", min = 1, max = 3 } },
+        -- 掉落（原版口径）：生牛肉 1-3；被火烧死 / 火焰附加打死换成牛排。本模组物品库没有皮革，所以不掉皮革
+        loot = { { item = "beef", cooked = "cooked_beef", min = 1, max = 3 } },
     },
     pig = {
         name = "Pig", height = 13, speed = 0.6, roam = 8, hp = 6,
         body = { cx = 0, bottom = 3, w = 16, h = 8 },
         head = { cx = 10.5, bottom = 5, w = 9, h = 8 },
         leg = { cx = 5, backCx = -7, w = 4, h = 5, tuck = 2, quad = true },
-        -- 掉落：生猪排 1-3
-        loot = { { item = "porkchop", min = 1, max = 3 } },
+        -- 掉落：生猪排 1-3；被火烧死 / 火焰附加打死换成熟猪排
+        loot = { { item = "porkchop", cooked = "cooked_porkchop", min = 1, max = 3 } },
     },
     sheep = {
         name = "Sheep", height = 18.75, speed = 0.6, roam = 8, hp = 7,
@@ -63,9 +63,9 @@ local SPECS = {
         head = { cx = 10, bottom = 12.75, w = 8, h = 6 },
         -- 腿只画羊毛盖不住的那一段（上半截在羊毛躯干里面）
         leg = { cx = 5, backCx = -7, w = 5, h = 9, tuck = 2, quad = true },
-        -- 掉落：生羊肉 1-2 + 白色羊毛 1（羊毛按原版"没剪过毛"的口径必掉一块）
+        -- 掉落：生羊肉 1-2 + 白色羊毛 1（羊毛按原版"没剪过毛"的口径必掉一块）；火烧死换成熟羊肉
         loot = {
-            { item = "mutton", min = 1, max = 2 },
+            { item = "mutton", cooked = "cooked_mutton", min = 1, max = 2 },
             { item = "white_wool", min = 1, max = 1 },
         },
     },
@@ -74,8 +74,8 @@ local SPECS = {
         body = { cx = 0, bottom = 5, w = 8, h = 6 },
         head = { cx = 5.5, bottom = 9, w = 5, h = 7 },
         leg = { cx = 0.5, backCx = -0.5, w = 1, h = 5, quad = false },
-        -- 掉落：生鸡肉 1。物品库没有羽毛（feather 没登记图标），不擅自加新物品
-        loot = { { item = "chicken", min = 1, max = 1 } },
+        -- 掉落：生鸡肉 1；被火烧死 / 火焰附加打死换成熟鸡肉。物品库没有羽毛（feather 没登记图标），不擅自加新物品
+        loot = { { item = "chicken", cooked = "cooked_chicken", min = 1, max = 1 } },
     },
 }
 -- 自然生成时的抽取顺序（固定，各端一致）

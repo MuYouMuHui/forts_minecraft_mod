@@ -86,6 +86,9 @@ function __MCF_SCOPE.V.Attack(actor, frame, nowSec, forceSwing)
     local heldEnch = __MCF_SCOPE.V.HeldEnch(actor)
     local lungeLv = math.floor(tonumber(heldEnch.lunge) or 0)
     if lungeLv < 0 then lungeLv = 0 elseif lungeLv > 3 then lungeLv = 3 end
+--  火焰附加等级：打动物分支在本文件靠前处就分流，必须在这里统一读出来
+    local fireEnchLv = math.floor(tonumber(heldEnch.fire_aspect) or 0)
+    if fireEnchLv < 0 then fireEnchLv = 0 elseif fireEnchLv > 2 then fireEnchLv = 2 end
     frame = math.floor(tonumber(frame) or 0)
     local tool, tier = __MCF_SCOPE.V.HeldTool(actor)
     local isAxe = (tool == "axe")
@@ -363,7 +366,7 @@ function __MCF_SCOPE.V.Attack(actor, frame, nowSec, forceSwing)
             mobKind = "heavy"
         end
         if crit then mobKind = "crit" end
-        local okHit = __MCF_SCOPE.V.HitMob(actor, bestMob, damage, frame, face, mobKind, maceSmash)
+        local okHit = __MCF_SCOPE.V.HitMob(actor, bestMob, damage, frame, face, mobKind, maceSmash, fireEnchLv)
         if okHit == true then
             __MCF_SCOPE.SubLogFile(string.format("mob hit id=%s dmg=%d kind=%s loose=%s face=%d",
                 tostring(bestMob.id), math.floor(tonumber(damage) or 1), mobKind,
@@ -431,8 +434,6 @@ function __MCF_SCOPE.V.Attack(actor, frame, nowSec, forceSwing)
 -- 手持武器 / 工具的词条：击退 / 火焰附加在下面命中段生效（锋利在 V.HeldDamage）
     local kbEnchLv = math.floor(tonumber(heldEnch.knockback) or 0)
     if kbEnchLv < 0 then kbEnchLv = 0 elseif kbEnchLv > 2 then kbEnchLv = 2 end
-    local fireEnchLv = math.floor(tonumber(heldEnch.fire_aspect) or 0)
-    if fireEnchLv < 0 then fireEnchLv = 0 elseif fireEnchLv > 2 then fireEnchLv = 2 end
 -- 横扫之刃：等级由手持剑词条提供。没有词条时沿用旧配置开关；
 -- 有词条时即使配置关闭也强制启用，并且每级多扫 1 个额外目标。
     local sweepLv = math.floor(tonumber(heldEnch.sweeping) or 0)
@@ -634,19 +635,22 @@ function __MCF_SCOPE.V.Attack(actor, frame, nowSec, forceSwing)
     return true
 end
 -- 打生物：扣血不走玩家那条 HurtLocal（生物没有 vitals 记录），
--- 而是把 "<id>|伤害|击退方向" 丢进共同事件，各端读同一份 data 扣同一次血。
+-- 而是把 "<id>|伤害|击退方向[|f]" 丢进共同事件，各端读同一份 data 扣同一次血。
+-- fireCause = true 时包尾带 |f：这一下算火属性击杀（火焰附加武器 / 死亡时仍在燃烧）。
 -- 出刀端只负责广播 + 本地特效，不会重复结算。
-function __MCF_SCOPE.V.SendMobHit(id, damage, dir, frame)
+function __MCF_SCOPE.V.SendMobHit(id, damage, dir, frame, fireCause)
     if type(id) ~= "string" or id == "" then return false end
     local dmg = math.floor(tonumber(damage) or 0)
     if dmg <= 0 then return false end
+    local fire = (fireCause == true)
 -- 结算主体统一在 MCFMob.RequestHit（近战 / 远程同一个出口），这里只做转发
     if type(MCFMob) == "table" and type(MCFMob.RequestHit) == "function" then
-        local okReq, done = MCF_Invoke(MCFMob.RequestHit, id, dmg, dir)
+        local okReq, done = MCF_Invoke(MCFMob.RequestHit, id, dmg, dir, false, fire)
         return okReq and done == true
     end
     local d = (tonumber(dir) == -1) and -1 or 1
     local payload = id .. "|" .. tostring(dmg) .. "|" .. tostring(d)
+        .. (fire and "|f" or "")
     if type(Grid) == "table" and type(Grid.Api) == "table"
         and type(Grid.Api.SendEventLater) == "function"
         and type(MCF_Target) == "function" then
@@ -656,17 +660,29 @@ function __MCF_SCOPE.V.SendMobHit(id, damage, dir, frame)
     end
 -- 事件层拿不到（极端情况）：本机直接结算，至少这一下打得到
     if type(MCFMob) == "table" and type(MCFMob.ApplyHit) == "function" then
-        local ok, applied = MCF_Invoke(MCFMob.ApplyHit, id, dmg, d)
+        local ok, applied = MCF_Invoke(MCFMob.ApplyHit, id, dmg, d, false, fire)
         return ok and applied == true
     end
     return false
 end
-function __MCF_SCOPE.V.HitMob(actor, mob, damage, frame, face, kind, maceSmash)
+function __MCF_SCOPE.V.HitMob(actor, mob, damage, frame, face, kind, maceSmash, fireLv)
     if type(actor) ~= "table" or type(mob) ~= "table" then return false end
     local dmg = math.floor(tonumber(damage) or 0)
     if dmg < 1 then dmg = 1 end
     local dir = (tonumber(face) == -1) and -1 or 1
-    __MCF_SCOPE.V.SendMobHit(mob.id, dmg, dir, frame)
+    local fire = math.floor(tonumber(fireLv) or 0)
+    if fire < 0 then fire = 0 elseif fire > 2 then fire = 2 end
+-- 死亡时仍在燃烧的动物也要掉熟肉：出手端查一次燃烧状态，随包带给各端
+    local burning = false
+    if type(MCFMob) == "table" and type(MCFMob.IsBurning) == "function" then
+        local okB, b = MCF_Invoke(MCFMob.IsBurning, mob.id, frame)
+        burning = (okB and b == true)
+    end
+    __MCF_SCOPE.V.SendMobHit(mob.id, dmg, dir, frame, burning or fire > 0)
+-- 火焰附加：与打人同一口径，每级追加 1 点火焰伤害（同样算火属性击杀）
+    if fire > 0 then
+        __MCF_SCOPE.V.SendMobHit(mob.id, fire, dir, frame, true)
+    end
 -- 重锤重击命中：免本次摔落伤害（与打人同一口径）
     if maceSmash and type(__MCF_SCOPE.V.ResetFall) == "function" then
         MCF_Invoke(__MCF_SCOPE.V.ResetFall)

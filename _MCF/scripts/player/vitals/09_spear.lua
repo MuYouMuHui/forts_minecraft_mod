@@ -177,6 +177,12 @@ local function EnchThrust(actor, item)
     local source = (kbLv > 0) and ("melee_kb" .. tostring(kbLv)) or "melee"
     return damage, source, fireLv
 end
+-- 死亡时仍在燃烧的目标也算火属性击杀（掉落轮据此给动物换熟肉）
+local function MobBurning(id, frame)
+    if type(MCFMob) ~= "table" or type(MCFMob.IsBurning) ~= "function" then return false end
+    local okB, b = MCF_Invoke(MCFMob.IsBurning, id, frame)
+    return okB and b == true
+end
 -- 刺击（左键）：沿水平前方戳刺一次，可穿多个目标，强制满冷却，无暴击/横扫
 function V.SpearJab(actor, frame, nowSec)
     if type(actor) ~= "table" then return false end
@@ -211,8 +217,8 @@ function V.SpearJab(actor, frame, nowSec)
         local c = cands[i]
         local kbDir = ((c.x - ax) >= 0) and 1 or -1
         if c.mob ~= nil then
-            V.SendMobHit(c.mob, baseDamage, kbDir, frame)
-            if fireLv > 0 then V.SendMobHit(c.mob, fireLv, kbDir, frame) end
+            V.SendMobHit(c.mob, baseDamage, kbDir, frame, MobBurning(c.mob, frame) or fireLv > 0)
+            if fireLv > 0 then V.SendMobHit(c.mob, fireLv, kbDir, frame, true) end
         else
             V.SendHit(c.pid, baseDamage, hitSource, frame, kbDir)
             if fireLv > 0 then V.SendHit(c.pid, fireLv, "fire", frame, kbDir) end
@@ -369,8 +375,8 @@ function V.SpearStep(actor, frame)
     end
     local hitKey = best.pid or best.mob
     if best.mob ~= nil then
-        V.SendMobHit(best.mob, damage, kb, f)
-        if fireLv > 0 then V.SendMobHit(best.mob, fireLv, kb, f) end
+        V.SendMobHit(best.mob, damage, kb, f, MobBurning(best.mob, f) or fireLv > 0)
+        if fireLv > 0 then V.SendMobHit(best.mob, fireLv, kb, f, true) end
     else
         V.SendHit(best.pid, damage, hitSource, f, kb)
         if fireLv > 0 then V.SendHit(best.pid, fireLv, "fire", f, kb) end

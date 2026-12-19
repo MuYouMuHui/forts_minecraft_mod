@@ -339,10 +339,71 @@ function M.IsInfiniteAggro()
     end
     return false
 end
+--  两点之间是否被实心方块挡住（DDA 逐格走线，终点格不算遮挡；网格未就绪时放行）
+function M.HasSight(rec, px, py, unit)
+    if type(rec) ~= "table" then return false end
+    px, py = tonumber(px), tonumber(py)
+    if px == nil or py == nil or px ~= px or py ~= py then return false end
+    if type(Grid) ~= "table" or type(Grid.Grid) ~= "table"
+        or type(Grid.Grid.CellFromWorld) ~= "function" or type(Grid.Grid.InRange) ~= "function"
+        or type(Blocks) ~= "table" or type(Blocks.IsSolid) ~= "function"
+        or tonumber(Grid.Grid.cellSize) == nil or tonumber(Grid.Grid.originX) == nil
+        or tonumber(Grid.Grid.originY) == nil then
+        return true
+    end
+    unit = tonumber(unit) or CellSize()
+    local cell = tonumber(Grid.Grid.cellSize)
+    local ox, oy = tonumber(Grid.Grid.originX), tonumber(Grid.Grid.originY)
+    if cell == nil or cell <= 0 or ox == nil or oy == nil then return true end
+    local up = UpSign()
+    local x0 = tonumber(rec.x) or 0
+    local y0 = (tonumber(rec.y) or 0) + up * 1.1 * unit
+    local x1, y1 = px, py + up * 1.0 * unit
+    local col0, row0 = Grid.Grid.CellFromWorld(x0, y0)
+    local col1, row1 = Grid.Grid.CellFromWorld(x1, y1)
+    if col0 == nil or row0 == nil or col1 == nil or row1 == nil then return true end
+    if col0 == col1 and row0 == row1 then return true end
+    local dx, dy = x1 - x0, y1 - y0
+    local stepC = (dx > 0) and 1 or ((dx < 0) and -1 or 0)
+    local stepR = (dy > 0) and 1 or ((dy < 0) and -1 or 0)
+    local tMaxC, tMaxR, tDeltaC, tDeltaR
+    if stepC ~= 0 then
+        local edge = ox + (col0 + ((stepC > 0) and 1 or 0)) * cell
+        tMaxC = (edge - x0) / dx
+        tDeltaC = math.abs(cell / dx)
+    else
+        tMaxC, tDeltaC = math.huge, math.huge
+    end
+    if stepR ~= 0 then
+        local edge = oy + (row0 + ((stepR > 0) and 1 or 0)) * cell
+        tMaxR = (edge - y0) / dy
+        tDeltaR = math.abs(cell / dy)
+    else
+        tMaxR, tDeltaR = math.huge, math.huge
+    end
+    local col, row = col0, row0
+    for _ = 1, 512 do
+        if tMaxC < tMaxR then
+            if tMaxC > 1 then break end
+            col = col + stepC
+            tMaxC = tMaxC + tDeltaC
+        elseif tMaxR < math.huge then
+            if tMaxR > 1 then break end
+            row = row + stepR
+            tMaxR = tMaxR + tDeltaR
+        else
+            break
+        end
+        if col == col1 and row == row1 then break end
+        if Grid.Grid.InRange(col, row) and Blocks.IsSolid(col, row) then return false end
+    end
+    return true
+end
 --  找最近的玩家（读共享玩家记录里的坐标），返回 pid, x, y
 --  ignoreTeam = true 时不看队伍：村民转向只看"谁离得近"，
 --  否则同队玩家（也就是来买东西的那位）永远选不中。
-local function NearestPlayerOf(rec, def, ignoreTeam, frame)
+--  requireSight = true 时只选中间没有实心方块遮挡的玩家（怪物追击用）。
+local function NearestPlayerOf(rec, def, ignoreTeam, frame, requireSight)
     if type(data) ~= "table" or type(data.mcfPlayers) ~= "table" then return nil end
     local byId = data.mcfPlayers.byId
     if type(byId) ~= "table" then return nil end
@@ -368,7 +429,7 @@ local function NearestPlayerOf(rec, def, ignoreTeam, frame)
                 and (ignoreTeam == true or not SameTeam(rec.team, p.teamId)) then
                 local dx, dy = px - rec.x, py - rec.y
                 local d2 = dx * dx + dy * dy
-                if d2 <= bestD then
+                if d2 <= bestD and (requireSight ~= true or M.HasSight(rec, px, py, unit)) then
                     bestPid, bestX, bestY, bestD = pid, px, py, d2
                 end
             end
@@ -380,6 +441,10 @@ local function NearestPlayer(rec, def, frame)
     return NearestPlayerOf(rec, def, false, frame)
 end
 M.NearestPlayer = NearestPlayer
+local function NearestVisiblePlayer(rec, def, frame)
+    return NearestPlayerOf(rec, def, false, frame, true)
+end
+M.NearestVisiblePlayer = NearestVisiblePlayer
 --  不分队伍的最近玩家（村民转向用）
 function M.NearestAnyPlayer(rec, def, frame)
     return NearestPlayerOf(rec, def, true, frame)
@@ -591,6 +656,7 @@ local function StepPhysicsIn(rec, unit, xBefore, xAfter, def)
         movedHoriz = C.MoveHorizontalStepped(body, cfg, stepX,
             cfg.bodyHalfWidth, cfg.bodyHeight) == true
     end
+    if movedHoriz then rec.climbFail = 0 end
 --  贴住上不去（台阶上方有天花板 / 边缘卡住）才起跳，跳过之后同样要再推一次
 --  ★ 会爬墙的（蜘蛛）不走起跳：改成每帧把身体抬上去（持续爬），
 --    到墙顶 MoveHorizontalStepped 能过去了就自然收脚 —— 起跳是一次性冲量，
@@ -602,7 +668,17 @@ local function StepPhysicsIn(rec, unit, xBefore, xAfter, def)
     local canClimb = (type(def) == "table") and def.climb == true   -- 这只生物是否会爬墙
     local climbDir = (stepX > 0 and 1) or ((stepX < 0 and -1) or ((body.facing == -1) and -1 or 1))
     local climbing = false
-    if canClimb and type(C.ClimbStep) == "function" and not movedHoriz then
+    local blockedClimbX = tonumber(rec.climbBlockedX)
+    if blockedClimbX ~= nil and math.abs((tonumber(rec.x) or 0) - blockedClimbX) > unit * 0.05 then
+        rec.climbBlockedX = nil
+        blockedClimbX = nil
+        rec.climbFail = 0
+    end
+--  不再需要攀爬（玩家走开 / 已在同一高度）时清空失败计数；真正翻上墙顶见 movedHoriz
+    if rec.climbWanted ~= true and (tonumber(rec.climbFail) or 0) ~= 0 then rec.climbFail = 0 end
+    local climbBlockedHere = blockedClimbX ~= nil
+        and math.abs((tonumber(rec.x) or 0) - blockedClimbX) <= unit * 0.05
+    if canClimb and not climbBlockedHere and type(C.ClimbStep) == "function" and not movedHoriz then
         local dir = climbDir
         local allowed = (stepX ~= 0)
         if not allowed and rec.climbWanted == true and type(C.WallAhead) == "function" then
@@ -617,7 +693,17 @@ local function StepPhysicsIn(rec, unit, xBefore, xAfter, def)
             local dt = 1 / 25
             local climbSpeed = tonumber(def.climbSpeed) or 1.5
             climbing = C.ClimbStep(body, cfg, dir, climbSpeed, dt) == true
-            if climbing then hopped = true end
+            if climbing then
+                hopped = true
+--  爬升成功不重置失败计数：贴着天花板反复爬一下掉一下时，成功帧与失败帧交替，
+--  只在「水平走动 / 放弃攀爬 / 离开该列」时清零，累计 3 次撞顶就锁定该列
+            else
+                rec.climbFail = (tonumber(rec.climbFail) or 0) + 1
+                if rec.climbFail >= 3 then
+                    rec.climbFail = 0
+                    rec.climbBlockedX = tonumber(rec.x) or xBefore
+                end
+            end
         end
     end
     if not climbing and not movedHoriz and stepX ~= 0 then
@@ -765,6 +851,7 @@ function M.WanderBehavior(rec, def, env)
     rec.anim = def.anims.walk
 end
 --  敌对行为：索敌 -> 追击 -> 贴身攻击（攻击帧写进共享记录，由受击端结算）
+--  只追看得见的玩家（中间隔着实心方块不追），避免地下隔着地面的怪物原地抽搐。
 function M.HostileBehavior(rec, def, env)
     local unit = env.unit
     rec.climbWanted = nil    -- 爬墙意图：每帧重算，够得着就清掉
@@ -772,24 +859,50 @@ function M.HostileBehavior(rec, def, env)
         rec.anim = def.anims.idle
         return
     end
-    local pid, px, py = env.nearest()
+    local find = env.nearestSight or env.nearest
+    local pid, px, py = find()
     rec.target = pid
     if pid == nil or px == nil then
+        rec.anim = def.anims.idle
+        return
+    end
+--  直接调用行为（外部 / 单测）时也补一遍视线校验，隔着实心方块的玩家不追
+    if not M.HasSight(rec, px, py, unit) then
+        rec.target = nil
         rec.anim = def.anims.idle
         return
     end
     local dx = px - rec.x
     local dist = math.abs(dx)
     local attackPx = def.attackRange * unit
+--  贴到攻击距离边缘收步时会留下极小的浮点残差，留 0.001 格容差让这种距离直接进入出刀分支
+    local reachEps = unit * 0.001
 --  高度带：只算水平差的话，人站在两层台阶上也会被"隔空挠到"
     local dy = math.abs((tonumber(py) or rec.y) - rec.y)
     local inBand = dy <= unit * 1.6
     if math.abs(dx) > unit * 0.05 then
         rec.facing = (dx > 0) and 1 or -1
     end
+    if not inBand then
+--  不在攻击高度带内又不会爬墙：够不着，直接停住，别再贴着墙左右磨
+        if def.climb ~= true then
+            rec.anim = def.anims.idle
+            return
+        end
+        local blockedX = tonumber(rec.climbBlockedX)
+        local climbBlockedHere = blockedX ~= nil
+            and math.abs((tonumber(rec.x) or 0) - blockedX) <= unit * 0.05
+--  正上方且水平已重合：不再用最小步长左右垫步（会每帧翻向抽搐），
+--  只在同一列没被判定卡死时交给物理层贴墙攀爬
+        if dist <= unit * 0.08 then
+            if not climbBlockedHere then rec.climbWanted = true end
+            rec.anim = def.anims.idle
+            return
+        end
+    end
 --  人在高度带之外（站在墙上 / 台上）：会爬墙的给物理层一个"想往上"的意图
     rec.climbWanted = (def.climb == true and not inBand) or nil
-    if dist > attackPx or not inBand then
+    if dist > attackPx + reachEps or not inBand then
         if def.speed > 0 then
             local step = def.speed * unit / 25
 --  正上方时水平差≈0，朝向取当前面向，避免左右来回抖
@@ -799,8 +912,7 @@ function M.HostileBehavior(rec, def, env)
                 if step > dist - attackPx then step = dist - attackPx end
             else
                 --  够不着时不按攻击距离收步：要一直顶到墙根，物理层才有墙可爬
-                if step > dist and dist > unit * 0.05 then step = dist end
-                if step < unit * 0.06 then step = unit * 0.06 end
+                if step > dist then step = dist end
             end
             if step > 0 then
                 rec.wantX = rec.x + dir * step
@@ -866,51 +978,131 @@ local function SkyOpen(col, row, up, height)
     return true
 end
 --  每帧一次：续火 / 熄火 + 到点掉血。状态只留本机（各端各算一份，只有 0 号端真结算）
-function M.StepBurn(rec, def, f, unit)
-    local cfg = MCFSkyBurn
-    if type(cfg) ~= "table" then return end
+--  火源分开记账：skyUntilF = 阳光灼烧，lavaUntilF = 触碰岩浆；untilF 取两者较晚的结束帧
+local function SyncBurnUntil(st)
+    local sky = tonumber(st.skyUntilF) or 0
+    local lava = tonumber(st.lavaUntilF) or 0
+    st.untilF = (sky > lava) and sky or lava
+    return st.untilF
+end
+--  续某一路火源到指定帧
+local function SetBurnSource(id, field, untilF)
     if M.burn == nil then M.burn = {} end
+    local st = M.burn[id]
+    if type(st) ~= "table" then
+        st = {}
+        M.burn[id] = st
+    end
+    if untilF > (tonumber(st[field]) or 0) then st[field] = untilF end
+    SyncBurnUntil(st)
+    return st
+end
+--  撤掉某一路火源：另一路还在烧就保留，两路都没了整条记录删掉
+local function ClearBurnSource(id, field)
+    if type(M.burn) ~= "table" then return end
+    local st = M.burn[id]
+    if type(st) ~= "table" then return end
+    st[field] = nil
+    if SyncBurnUntil(st) <= 0 then M.burn[id] = nil end
+end
+--  探测某点的液体种类：返回 "lava" / "water" / "none"
+local function LiquidKindAt(x, y)
+    if type(Grid) ~= "table" or type(Grid.Grid) ~= "table"
+        or type(Grid.Grid.CellFromWorld) ~= "function"
+        or type(Blocks) ~= "table" or type(Blocks.At) ~= "function"
+        or type(Blocks.byId) ~= "table" then
+        return "none"
+    end
+    local col, row = Grid.Grid.CellFromWorld(x, y)
+    if col == nil or row == nil then return "none" end
+    local id = Blocks.At(col, row)
+    if id == nil or id == 0 then return "none" end
+    local def = Blocks.byId[id]
+    if type(def) ~= "table" or type(def.liquid) ~= "string" then return "none" end
+    return def.liquid
+end
+--  身体上两个液体探测点（脚上 0.2 / 0.7 格）是否泡在指定液体里
+local function BodyHasLiquid(rec, unit, kind)
+    local up = UpSign()
+    return LiquidKindAt(rec.x, rec.y + up * 0.2 * unit) == kind
+        or LiquidKindAt(rec.x, rec.y + up * 0.7 * unit) == kind
+end
+--  玩家侧同一组配置：岩浆点燃时长 / 燃烧秒伤 / 岩浆接触伤害
+local function VitalsCfg()
+    if type(MCFPlayers) == "table" and type(MCFPlayers.Vitals) == "table"
+        and type(MCFPlayers.Vitals.settings) == "table" then
+        return MCFPlayers.Vitals.settings
+    end
+    if type(MCFActors) == "table" and type(MCFActors.Settings) == "table"
+        and type(MCFActors.Settings.Vitals) == "table" then
+        return MCFActors.Settings.Vitals
+    end
+    return nil
+end
+--  当前燃烧秒伤：岩浆点燃沿用玩家火焰配置，阳光灼烧沿用 MCFSkyBurn
+local function BurnDps(st, f, cfg)
+    local dps = 0
+    if f < (tonumber(st.lavaUntilF) or 0) then
+        local VT = VitalsCfg()
+        local n = tonumber(VT and VT.fireDamagePerSecond)
+        if n == nil then n = 1.0 end
+        if n > dps then dps = n end
+    end
+    if f < (tonumber(st.skyUntilF) or 0) then
+        local n = tonumber(cfg and cfg.damagePerSecond) or 0
+        if n > dps then dps = n end
+    end
+    if dps < 0 then dps = 0 end
+    return dps
+end
+function M.StepBurn(rec, def, f, unit)
     if rec.alive ~= true then
-        M.burn[rec.id] = nil
+        if type(M.burn) == "table" then M.burn[rec.id] = nil end
         return
     end
-    if type(cfg.ids) ~= "table" then return end
---  config 里写的是短名（zombie / skeleton），实体 id 实际是 monster_zombie：
---  两种形态都要认，否则这条灼烧永远不会生效（表现就是"亡灵顶着大太阳一点事没有"）。
+    if M.burn == nil then M.burn = {} end
+    local cfg = MCFSkyBurn
+--  阳光灼烧：只认白名单里的亡灵（config 写短名、实体 id 带 monster_ 前缀，两种都认）
     local key = tostring(def.id or "")
     local short = string.match(key, "^monster_(.+)$") or key
-    if cfg.ids[key] ~= true and cfg.ids[short] ~= true then return end
---  夜间时段不给阳光续火并熄灭已有阳光灼烧，避免 18-6 点仍结算灼烧伤害。
-    if NightHours(f) then
+    local skyListed = (type(cfg) == "table" and type(cfg.ids) == "table")
+        and (cfg.ids[key] == true or cfg.ids[short] == true)
+    if skyListed then
+        if NightHours(f) then
+--  夜间只撤掉阳光这一路，岩浆点着的火照常烧
+            ClearBurnSource(rec.id, "skyUntilF")
+        elseif type(Grid) == "table" and type(Grid.Grid) == "table" then
+            local h = tonumber(def.height)
+--  Register 只留白名单字段，身高实际存在皮肤里（与 BarLift 同一口径）
+            if h == nil and type(MCFActors) == "table" and type(MCFActors.Skin) == "table"
+                and type(MCFActors.Skin.Get) == "function" then
+                local sid = M.SkinFor(rec)
+                if sid ~= nil then
+                    local ok, sd = MCF_Invoke(MCFActors.Skin.Get, sid)
+                    if ok and type(sd) == "table" then h = tonumber(sd.height) end
+                end
+            end
+            if h == nil or h <= 0 or h > 8 then h = 1.9 end
+            local up = UpSign()
+            local col, row = Grid.Grid.CellFromWorld(rec.x, rec.y + up * h * unit)
+            if col ~= nil and SkyOpen(col, row, up, math.floor(tonumber(cfg.height) or 10)) then
+                local hold = math.floor((tonumber(cfg.seconds) or 3) * 25)
+                SetBurnSource(rec.id, "skyUntilF", f + hold)
+            end
+        end
+    end
+    local st = M.burn[rec.id]
+    if type(st) ~= "table" then return end
+--  进水浇灭（泡在岩浆里不算进水）
+    if not BodyHasLiquid(rec, unit, "lava") and BodyHasLiquid(rec, unit, "water") then
         M.burn[rec.id] = nil
         return
     end
-    if type(Grid) ~= "table" or type(Grid.Grid) ~= "table" then return end
-    local h = tonumber(def.height)
---  Register 只留白名单字段，身高实际存在皮肤里（与 BarLift 同一口径）
-    if h == nil and type(MCFActors) == "table" and type(MCFActors.Skin) == "table"
-        and type(MCFActors.Skin.Get) == "function" then
-        local sid = M.SkinFor(rec)
-        if sid ~= nil then
-            local ok, sd = MCF_Invoke(MCFActors.Skin.Get, sid)
-            if ok and type(sd) == "table" then h = tonumber(sd.height) end
-        end
+    if f >= (tonumber(st.untilF) or 0) then
+        M.burn[rec.id] = nil
+        return
     end
-    if h == nil or h <= 0 or h > 8 then h = 1.9 end
-    local up = UpSign()
-    local col, row = Grid.Grid.CellFromWorld(rec.x, rec.y + up * h * unit)
-    if col == nil then return end
-    local st = M.burn[rec.id]
-    if st == nil then
-        st = {}
-        M.burn[rec.id] = st
-    end
-    if SkyOpen(col, row, up, math.floor(tonumber(cfg.height) or 10)) then
-        local hold = math.floor((tonumber(cfg.seconds) or 3) * 25)
-        if f + hold > (tonumber(st.untilF) or 0) then st.untilF = f + hold end
-    end
-    if f >= (tonumber(st.untilF) or 0) then return end
-    local dps = tonumber(cfg.damagePerSecond) or 0
+    local dps = BurnDps(st, f, cfg)
     if dps <= 0 or f < (tonumber(st.tickAt) or 0) then return end
     st.tickAt = f + 25
     if not IsHostClient() then return end
@@ -927,40 +1119,30 @@ function M.IsBurning(id, frame)
     if ff == nil then return untilF > 0 end
     return ff < untilF
 end
---  岩浆接触伤害：泡在岩浆里每 lavaBurnFrames 帧掉一次血（与玩家同一组配置）。
+--  岩浆接触：碰到就点燃（动物 / 怪物），并按 lavaBurnFrames 周期掉血。
 --  生物没有 actor.inLava，只能按身体上的两个点查液体；只让房主发共同受击事件。
 local lavaTick = {}
-local function LavaAtPoint(x, y)
-    if type(Grid) ~= "table" or type(Grid.Grid) ~= "table"
-        or type(Grid.Grid.CellFromWorld) ~= "function"
-        or type(Blocks) ~= "table" or type(Blocks.At) ~= "function" then
-        return false
-    end
-    local col, row = Grid.Grid.CellFromWorld(x, y)
-    if col == nil or row == nil then return false end
-    local id = Blocks.At(col, row)
-    if id == nil or id == 0 then return false end
-    local def = (type(Blocks.byId) == "table") and Blocks.byId[id] or nil
-    return type(def) == "table" and def.liquid == "lava"
-end
 function M.StepLava(rec, def, f, unit)
     if type(rec) ~= "table" or rec.alive ~= true then
         if type(rec) == "table" then lavaTick[rec.id] = nil end
         return
     end
     if rec.tag ~= "animal" and rec.tag ~= "monster" then return end
-    local VT = (type(MCFActors) == "table" and type(MCFActors.Settings) == "table")
-        and MCFActors.Settings.Vitals or nil
+    local VT = VitalsCfg()
+    local wet = BodyHasLiquid(rec, unit, "lava")
+    if wet then
+--  岩浆点燃：时长与玩家同源（Vitals.lavaFireSeconds），离开岩浆后继续烧完
+        local sec = tonumber(VT and VT.lavaFireSeconds) or 5.0
+        if sec > 0 then
+            SetBurnSource(rec.id, "lavaUntilF", f + math.max(1, math.floor(sec * 25)))
+        end
+    else
+        lavaTick[rec.id] = nil
+    end
+--  接触伤害独立于燃烧扣血：lavaBurnDamage 写 0 时只着火不掉接触伤害
     local every = math.max(1, math.floor(Num(VT and VT.lavaBurnFrames, 25)))
     local dmg = math.floor(Num(VT and VT.lavaBurnDamage, 2))
-    if dmg <= 0 then return end
-    local up = UpSign()
-    local wet = LavaAtPoint(rec.x, rec.y + up * 0.2 * unit)
-        or LavaAtPoint(rec.x, rec.y + up * 0.7 * unit)
-    if not wet then
-        lavaTick[rec.id] = nil
-        return
-    end
+    if dmg <= 0 or not wet then return end
     local nextAt = tonumber(lavaTick[rec.id])
     if nextAt == nil then
         lavaTick[rec.id] = f + every
@@ -986,6 +1168,8 @@ local function UpdateOne(rec, def, f, unit, physicsOn)
         frame = f,
         unit = unit,
         nearest = function() return NearestPlayer(rec, def, f) end,
+        --  只返回中间没有实心方块遮挡的最近敌对玩家（怪物追击用）
+        nearestSight = function() return NearestVisiblePlayer(rec, def, f) end,
         --  不分队伍的最近玩家：村民转向 / 转头看人用（不受敌我判定影响）
         nearestAny = function() return NearestPlayerOf(rec, def, true, f) end,
     }
@@ -1186,6 +1370,11 @@ function M.LootStep(frame, unit)
                     for k = 1, #loot do
                         local row = loot[k]
                         local item = (type(row) == "table") and row.item or nil
+--  火属性击杀（火焰 / 岩浆 / 火焰附加）的动物换成熟肉；羊毛等没有 cooked 字段的掉落不变
+                        if rec.deathFire == true and type(row) == "table"
+                            and type(row.cooked) == "string" and row.cooked ~= "" then
+                            item = row.cooked
+                        end
                         local lo = math.max(0, math.floor(Num(row and row.min, 0)))
                         local hi = math.max(lo, math.floor(Num(row and row.max, lo)))
                         if type(item) == "string" and item ~= "" and hi > 0 then
@@ -1930,8 +2119,9 @@ end
 
 --  受击结算：只由共同事件 MCF_MobHit 触发，各端读同一份 data 扣同一次血。
 --  dmg = 正整数；dir = ±1，击退方向（指向远离攻击者的一侧）；
---  quiet = true 时只掉血（灼烧这类持续伤害），不给击退与受击僵直。
-function M.ApplyHit(id, damage, dir, quiet)
+--  quiet = true 时只掉血（灼烧这类持续伤害），不给击退与受击僵直；
+--  fireCause = true 时这一下算火属性击杀（火焰附加武器 / 死亡瞬间仍在燃烧）。
+function M.ApplyHit(id, damage, dir, quiet, fireCause)
     local rec = M.Get(id)
     if type(rec) ~= "table" or rec.alive ~= true then return false end
     local n = math.floor(Num(damage, 0))
@@ -1959,6 +2149,8 @@ function M.ApplyHit(id, damage, dir, quiet)
         rec.hp = 0
         rec.alive = false
         rec.diedFrame = nil
+--  火属性击杀写进共享记录：掉落轮据此把肉换成烤熟的（quiet 只有灼烧 / 岩浆接触，同样算火）
+        rec.deathFire = (quiet == true or fireCause == true) and true or nil
         MobLogLimited("kill:" .. tostring(id), "mob killed id=" .. tostring(id)
             .. " def=" .. tostring(rec.def) .. " dim=" .. tostring(M.DimOf(rec)))
         return true
@@ -1968,34 +2160,44 @@ function M.ApplyHit(id, damage, dir, quiet)
     if quiet ~= true and Num(rec.idleUntil, 0) < f then rec.idleUntil = f + 10 end
     return true
 end
---  共同事件入口（根 script.lua 的 MCF_MobHit 转进来）：params = "mob_id|dmg|dir[|q]"
---  末尾的 |q 表示"只掉血不带击退"（灼烧这类持续伤害）。
+--  共同事件入口（根 script.lua 的 MCF_MobHit 转进来）：params = "mob_id|dmg|dir[|q][|f]"
+--  第 4 段是标记位：q = 只掉血不带击退（灼烧/岩浆这类持续伤害），f = 火属性击杀（火焰附加等）。
+--  q 与 f 各自单独出现；旧的三段包 / 带 |q 的包保持原格式不变。
 function M.OnHitEvent(packet)
     local packetStr = tostring(packet or "")
-    local quiet = false
-    if packetStr:sub(-2) == "|q" then
-        quiet = true
-        packetStr = packetStr:sub(1, -3)
-    end
-    local id, dmg, dir = packetStr:match("^(mob_%d+)|(%-?%d+)|(%-?%d+)$")
-    if id == nil then return false end
-    return M.ApplyHit(id, tonumber(dmg), tonumber(dir), quiet)
+    local id, dmg, dir, flags = packetStr:match("^([^|]+)|([^|]+)|([^|]+)|?([^|]*)$")
+    if id == nil or dmg == nil or dir == nil then return false end
+    if id:match("^mob_%d+$") == nil then return false end
+    if dmg:match("^%-?%d+$") == nil or dir:match("^%-?%d+$") == nil then return false end
+    local flagStr = flags or ""
+    if flagStr ~= "" and flagStr:match("^[qf]+$") == nil then return false end
+    local quiet = flagStr:find("q", 1, true) ~= nil
+--  带 q 的只有灼烧 / 岩浆接触，本身也是火属性；f 由出手端按火焰附加 / 死亡时仍在燃烧写入
+    local fireCause = quiet or flagStr:find("f", 1, true) ~= nil
+    return M.ApplyHit(id, tonumber(dmg), tonumber(dir), quiet, fireCause)
 end
 --  请求结算一次受击：近战 / 远程 / 灼烧共用这一个出口。
 --  包走共同事件 MCF_MobHit，各端读同一份 data 扣同一次血；事件层不可用时
 --  本机直接结算，至少这一下打得到（不会"命中了却没伤害"）。
-function M.RequestHit(id, damage, dir, quiet)
+--  fireCause = true 时在包尾写 |f；quiet 包维持原样 "|q"，不改变旧包格式。
+function M.RequestHit(id, damage, dir, quiet, fireCause)
     if type(id) ~= "string" or id == "" then return false end
     local n = math.floor(Num(damage, 0))
     if n <= 0 then return false end
     local d = (tonumber(dir) == -1) and -1 or 1
+    local fire = (fireCause == true)
     if type(Grid) == "table" and type(Grid.Api) == "table"
         and type(Grid.Api.SendEventLater) == "function"
         and type(MCF_Target) == "function" then
-        local payload = id .. "|" .. tostring(n) .. "|" .. tostring(d)
-            .. ((quiet == true) and "|q" or "")
+        local suffix = ""
+        if quiet == true then
+            suffix = "|q"
+        elseif fire then
+            suffix = "|f"
+        end
+        local payload = id .. "|" .. tostring(n) .. "|" .. tostring(d) .. suffix
         local ok, sent = pcall(Grid.Api.SendEventLater, "MCF_MobHit", payload, MCF_Target("_mcf"))
         if ok and sent == true then return true end
     end
-    return M.ApplyHit(id, n, d, quiet)
+    return M.ApplyHit(id, n, d, quiet, fire or (quiet == true))
 end

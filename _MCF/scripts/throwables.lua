@@ -637,8 +637,14 @@ local function TridentHitMob(rec, hit, frame)
                 if lv > 0 then
                     dmg = dmg + lv * math.floor(Num(cfg.ImpalingBonus, 2.5, 0, 100))
                 end
+-- 命中时目标仍在燃烧也算火属性击杀（掉落轮据此给动物换熟肉）
+                local burning = false
+                if type(MCFMob.IsBurning) == "function" then
+                    local okB, b = MCF_Invoke(MCFMob.IsBurning, mob, frame)
+                    burning = (okB and b == true)
+                end
                 MCF_Invoke(MCFMob.RequestHit, mob, dmg,
-                    ((tonumber(rec.vx) or 0) >= 0) and 1 or -1)
+                    ((tonumber(rec.vx) or 0) >= 0) and 1 or -1, false, burning)
                 TridentLog(string.format("hitmob id=%s mob=%s dmg=%d bounces=%d",
                     tostring(rec.id), tostring(mob), dmg,
                     math.floor(tonumber(rec.bounces) or 0)))

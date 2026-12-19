@@ -439,6 +439,11 @@ function N.Install()
         if lifecycle and not lifecycle.Playable(tonumber(ts)) then return false end
         local primary = lifecycle and lifecycle.Primary(client) or nil -- 同一客户端本局唯一真人
         if primary and primary ~= pid then return false end
+-- 生成事件各端同帧执行：先清掉落点附近的岩浆池/方块，再登记记录和创建本地人物，避免出生瞬间泡在岩浆里
+        if type(Grid) == "table" and type(Grid.SpawnClear) == "table"
+            and type(Grid.SpawnClear.OnSpawn) == "function" then
+            MCF_Invoke(Grid.SpawnClear.OnSpawn, tonumber(xs), tonumber(ys), 0)
+        end
         N.SharedCall(P.EnsureRemoteRecord, pid, tonumber(abs), tonumber(xs), tonumber(ys), tonumber(ts), sk)
         N.Refresh()
 -- 重进基线：本机 Lua 重载后，GiveSeq 从 0 开始，而其它端还保留旧序号。
