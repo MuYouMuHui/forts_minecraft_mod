@@ -3,14 +3,18 @@ local SID = MCF_SID
 SID.Load("modules/blocks/scripts/util.lua")
 SID.Load("modules/blocks/scripts/gridmath.lua")
 SID.Load("modules/blocks/scripts/store.lua")
+SID.Load("modules/blocks/scripts/rock.lua")
 SID.Load("modules/blocks/scripts/render.lua")
 SID.Load("modules/blocks/scripts/nightmask.lua")
+SID.Load("modules/blocks/scripts/cavebg.lua")
 MCFBlocks = MCFBlocks or {}
 local Util = MCFBlocks.Util
 local Grid = MCFBlocks.Grid
 local Store = MCFBlocks.Store
 local Render = MCFBlocks.Render
 local NightMask = MCFBlocks.NightMask
+local Rock = MCFBlocks.Rock
+local CaveBg = MCFBlocks.CaveBg
 local REFRESH_EVERY = 60  -- frames between two data refresh batches
 local RETRY_FRAMES = 15  -- frames between two failed framework calls
 local MAX_FAILURES = 200
@@ -109,11 +113,18 @@ local function LoadLayout()
                 .. " dim=" .. tostring(State.dim))
         end
     end
+-- 矿洞岩石背景 / 加深黑幕只在主世界：主世界标记由框架按维度注册表给出（旧框架没带时按维度 0 兜底）
+    if type(Rock) == "table" and type(Rock.SetOverworld) == "function" then
+        Rock.SetOverworld(layout.overworld == true or (layout.overworld == nil and State.dim == 0))
+    end
     local hadRows = Grid.rows or 0
     if not Grid.SetLayout(layout) then return false end
 -- 行号增大的方向是不是"下"：液体流向要按它判断下方那一格
     if layout.skyStep ~= nil then
         Render.SetDownSign(-(tonumber(layout.skyStep) or -1))
+        if type(Rock) == "table" and type(Rock.SetDownSign) == "function" then
+            Rock.SetDownSign(-(tonumber(layout.skyStep) or -1))
+        end
     end
 -- 布局没变就不要清库：拉数据的阶段会重新问一次布局（拿最新的批次数），
 -- 这里若每次都 Store.Reset，已经拉到的方块会被清空，永远拉不完。
@@ -196,6 +207,7 @@ local function ResetMirrorForDim(index, logText)
 -- 框架已经明确告知维度：不要再让 LoadLayout 去探一次
     State.dimSynced = true
     Render.Clear()
+    if type(Rock) == "table" and type(Rock.Reset) == "function" then Rock.Reset() end
 -- 必须用 Store.Clear()：Store.Reset(0) 在 rows<1 时是空操作，
 -- 旧维度的格子会留下来把新维度的 LoadSegment 全部挡掉。
     if type(Store.Clear) == "function" then
@@ -387,6 +399,7 @@ function mcf_blocks_refresh()
     State.removedSeq = 0
     State.missingChecks = 0
     Render.Clear()
+    if type(Rock) == "table" and type(Rock.Reset) == "function" then Rock.Reset() end
     return ApiOk(true)
 end
 -- 维度切换：清掉镜像与控件，按新维度从第一批重新拉一遍
@@ -430,6 +443,7 @@ function MCFBlocks.Load(data)
     State.pendingDim = nil
     Render.needDefs = false
     Render.dimRockWarned = false
+    if type(Rock) == "table" and type(Rock.Reset) == "function" then Rock.Reset() end
     State.phase = "layout"
     State.failures = 0
     State.lastTry = -1000
@@ -892,6 +906,40 @@ function MCFBlocks.Update(frame)
 -- 那些走上面的增量删除。整批重拉一次要深拷贝几十列的数据，
 -- 每 60 帧来一次会稳定掉帧，没必要。
 end
+-- 夜幕管线耗时采样（纯本机诊断）：入夜后累计各段每显示帧耗时，每 PERF_EVERY 帧写一行均值 / 峰值
+local PERF_EVERY = 1200  -- 采样多少显示帧写一行日志
+local perf = { n = 0, sum = { 0, 0, 0, 0 }, max = { 0, 0, 0, 0 } } -- 采样累计：1 方块 2 黑幕 3 背景与动画 4 合计
+-- 读当前时间（秒）；引擎接口不可用时返回 nil
+local function Now()
+    if type(GetRealTime) == "function" then
+        local ok, t = MCF_Invoke(GetRealTime)
+        if ok and type(t) == "number" then return t end
+    end
+    return nil
+end
+-- 记一段耗时（毫秒）
+local function PerfAdd(i, t0, t1)
+    if t0 == nil or t1 == nil then return end
+    local d = (t1 - t0) * 1000
+    if d < 0 then d = 0 end
+    perf.sum[i] = perf.sum[i] + d
+    if d > perf.max[i] then perf.max[i] = d end
+end
+-- 写出一轮采样日志并清零
+local function PerfFlush()
+    local n = perf.n
+    if n < 1 then return end
+    Util.Log(string.format(
+        "night perf frames=%d render=%.2f/%.2f mask=%.2f/%.2f cave=%.2f/%.2f total=%.2f/%.2f ms (avg/max) blocks=%d rects=%d",
+        n, perf.sum[1] / n, perf.max[1], perf.sum[2] / n, perf.max[2], perf.sum[3] / n, perf.max[3],
+        perf.sum[4] / n, perf.max[4], Render.count or 0, (type(NightMask) == "table" and NightMask.activeCount) or 0))
+    perf.n = 0
+    local i -- 段索引
+    for i = 1, 4 do
+        perf.sum[i] = 0
+        perf.max[i] = 0
+    end
+end
 function MCFBlocks.OnUpdate(timeDelta)
     if MCFScriptDisabled() then
         if type(NightMask) == "table" and type(NightMask.HideAll) == "function" then NightMask.HideAll() end
@@ -918,17 +966,36 @@ function MCFBlocks.OnUpdate(timeDelta)
     local mcol, mrow = Grid.MouseCell()
     Render.SetMouseCell(mcol, mrow)
     local colFrom, colTo, rowFrom, rowTo = Grid.ViewExtents(1)
+    local sampling = (type(NightMask) == "table" and type(NightMask.state) == "table"
+        and (tonumber(NightMask.state.alpha) or 0) > 0) -- 入夜后才采样
+    local t0, t1, t2, t3 -- 各段时间戳（秒）
+    if sampling then t0 = Now() end
 -- 方块光照图与夜景色调预处理：Render.Frame 新建方块时就能套上正确的光照亮度
     if type(NightMask) == "table" and type(NightMask.Prepare) == "function" then
         NightMask.Prepare()
     end
     Render.Frame(colFrom, colTo, rowFrom, rowTo)
+    if sampling then t1 = Now() end
 -- 黑夜遮罩与方块同帧渲染：紧跟在 Render.Frame 之后覆盖同一视口，镜头移动不穿帮
     if type(NightMask) == "table" and type(NightMask.Frame) == "function" then
         NightMask.Frame()
     end
+    if sampling then t2 = Now() end
 -- 下界传送门等动画方块的换帧：等不到下轮重建，这里直接推
     Render.TickAnimation()
+-- 矿洞岩石背景：岩层范围内的非实心格铺压暗岩石精灵
+    if type(CaveBg) == "table" and type(CaveBg.Frame) == "function" then
+        CaveBg.Frame(colFrom, colTo, rowFrom, rowTo)
+    end
+    if sampling then
+        t3 = Now()
+        PerfAdd(1, t0, t1)
+        PerfAdd(2, t1, t2)
+        PerfAdd(3, t2, t3)
+        PerfAdd(4, t0, t3)
+        perf.n = perf.n + 1
+        if perf.n >= PERF_EVERY then PerfFlush() end
+    end
 end
 function MCFBlocks.OnDraw()
     if MCFScriptDisabled() then return end
@@ -937,6 +1004,7 @@ end
 function MCFBlocks.Cleanup()
     if MCFScriptDisabled() then return end
     Render.Clear()
+    if type(Rock) == "table" and type(Rock.Reset) == "function" then Rock.Reset() end
     Render.enabled = false
     Render.needDefs = false
     Render.dimRockWarned = false

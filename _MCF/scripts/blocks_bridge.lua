@@ -37,6 +37,8 @@ function Bridge.Layout(args)
         batches = batches,
         batchColumns = Bridge.BATCH_COLUMNS,
         maskRock = maskRock,
+-- 这一份布局是不是主世界：矿洞岩石背景 / 加深黑幕只在主世界生效
+        overworld = (dim == ((type(Dim) == "table") and tonumber(Dim.OVERWORLD) or 0)),
 -- 天空在哪一头：-1 = 行号小的那一头是天空（surface 从 row 0 往下找），
 -- +1 = 行号大的那一头是天空。群系模组靠这个判断"地表在哪一格"。
         skyStep = Terrain.Sample.skyStep or -1,
@@ -63,6 +65,10 @@ function Bridge.Defs()
                 anim = def.anim,
 -- 液体种类：渲染层按它选静态贴图与厚度档
                 liquid = def.liquid,
+-- 是否整格不透明（液体 / 整格实心且不是玻璃、树叶）：不透明格后面不用画矿洞岩石背景
+                opaque = (def.liquid ~= nil)
+                    or (def.solid == true and (tonumber(def.solidHeight) or 1) >= 0.99
+                        and def.material ~= "glass" and def.category ~= "leaves"),
             }
         end
     end

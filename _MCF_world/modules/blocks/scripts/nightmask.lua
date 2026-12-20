@@ -1,14 +1,16 @@
--- modules/blocks/scripts/nightmask.lua —— 黑夜遮罩 + 方块光源（整合渲染：全视野大矩形 + 受光格精确镂空）
+-- modules/blocks/scripts/nightmask.lua —— 黑夜遮罩 + 方块光源 + 矿洞加深层（整合渲染：全视野大矩形 + 受光格精确镂空）
 -- 与方块控件同处 _MCF_world 的 Lua 状态、同一个 OnUpdate 显示帧：
 --   · 先按方块光照图逐格提取受光格矩形（每行连续亮格合并、相同宽度上下行纵向合并）+ 调试光矩形，再对视野框求补集并合并成跨格大矩形；
 --   · 无光照区域时整个视野框就是一个大矩形，按引擎单控件安全上限（TileCells，默认 12 格 = 1536 世界单位）均分成最少大块；
 --   · 受光格从黑幕精确镂空（圆形光斑只露出真正受光的格子，未受光格 / 天空 / 人物都在黑幕下），受光方块由 Render 逐格着色提亮；
+--   · 主世界岩层范围内叠一层矿洞加深黑幕（Rock.DepthClass 分深度档），与基础黑幕叠加后达到该深度档的目标透明度；
 --   · 黑幕控件必须排在当前在屏方块之后，方块新建（Render.created 变化）或几何变化时整批重建；透明度仅变化时只刷颜色，稳态零调用。
 MCFBlocks = MCFBlocks or {}
 local R = MCFBlocks.Render
 local Grid = MCFBlocks.Grid
 local Util = MCFBlocks.Util
 local Store = MCFBlocks.Store
+local RK = MCFBlocks.Rock
 local NM = {}
 MCFBlocks.NightMask = NM
 NM.PREFIX = "mcfb_night_"
@@ -18,15 +20,20 @@ NM.MAX_LIGHTS = 8
 NM.LEGACY_ACTOR_PREFIX = "mcf_night_actor_"
 NM.LEGACY_ACTOR_MAX = 64
 NM.LEGACY_MASK_MAX = 256
+NM.GEN_WRAP = 9000        -- 控件名代次号回绕周期（回绕后同名残影可能还在，建之前先查一遍）
+NM.MAX_CAVE_CLASSES = 13  -- 矿洞深度档上限（天光延伸格数 + 深处一档）
 NM.legacyCleaned = false
 NM.pool = {}
 NM.retired = {}
-NM.gen = 0
+NM.gen = 0                -- 当前控件名代次号
+NM.genTotal = 0           -- 累计重建次数
+NM.genReused = false      -- 代次号是否已经回绕过
 NM.lastCreated = nil
 NM.lastRectSig = nil
 NM.activeCount = 0
 NM.lastAlpha = nil
 NM.loggedKey = nil
+NM.geo = nil              -- 上次算出的黑幕几何（视野 / 光照 / 岩层都没变就直接复用）
 NM.state = {
     alpha = 0,
     layerZ = -215,
@@ -35,6 +42,7 @@ NM.state = {
     sprite = "MCF_GRID_TEX",
     lights = {},
     blockLight = nil,
+    cave = nil,
 }
 -- 方块光源配置与全图光照图（col * rows + row 索引，值 0..MaxLevel）
 local BL = {
@@ -54,22 +62,31 @@ local BL = {
     builtKey = nil,
     nameRef = nil,
     hiddenRev = nil,
+    version = 0,
 }
 NM.BlockLight = BL
--- 前向声明：色调节流在 HideAll 里也会调用
+-- 前向声明：ApplyTints 在 HideAll 里也会调用；CellAlpha / CleanupRetired 定义在文件后段
 local ApplyTints = nil
+local CellAlpha = nil
+local CleanupRetired
 local function Clamp(v, lo, hi)
     if v < lo then return lo end
     if v > hi then return hi end
     return v
 end
+local BLACK_CACHE = {} -- 纯黑色对象缓存（按透明度字节复用，刷色不再逐个新建）
 local function MakeBlack(alphaByte)
     local a = math.floor(Clamp(alphaByte, 0, 255) + 0.5)
+    local cached = BLACK_CACHE[a]
+    if cached ~= nil then return cached end
+    local col = nil -- 新建的黑色对象
     if type(Colour) == "function" then
-        local ok, col = MCF_Invoke(Colour, 0, 0, 0, a)
-        if ok and col ~= nil then return col end
+        local ok, made = MCF_Invoke(Colour, 0, 0, 0, a)
+        if ok and made ~= nil then col = made end
     end
-    return { r = 0, g = 0, b = 0, a = a }
+    if col == nil then col = { r = 0, g = 0, b = 0, a = a } end
+    BLACK_CACHE[a] = col
+    return col
 end
 local function ReadRect(src)
     if type(src) ~= "table" then return nil end
@@ -82,6 +99,16 @@ local function ReadRect(src)
     if y2 < y1 then y1, y2 = y2, y1 end
     if x2 - x1 < 0.5 or y2 - y1 < 0.5 then return nil end
     return { x1 = x1, y1 = y1, x2 = x2, y2 = y2 }
+end
+-- 两组矩形数值是否完全一致（内容没变就让调用方保留旧表，按表引用判断"没变"）
+local function SameRects(a, b)
+    if #a ~= #b then return false end
+    local i
+    for i = 1, #b do
+        local p, q = a[i], b[i]
+        if p == nil or p.x1 ~= q.x1 or p.y1 ~= q.y1 or p.x2 ~= q.x2 or p.y2 ~= q.y2 then return false end
+    end
+    return true
 end
 -- 主脚本推送状态：alpha=0 表示白天 / 加载 / 关闭黑夜，不绘制
 function NM.SetState(st)
@@ -112,7 +139,23 @@ function NM.SetState(st)
                 end
             end
         end
-        S.lights = lights
+        S.lights = SameRects(S.lights, lights) and S.lights or lights
+-- 矿洞加深层参数：alpha = 岩层深处目标透明度，step = 每档递增量，cells = 天光延伸格数，
+-- ref = 递增比例的基准透明度
+        local cv = st.cave
+        if type(cv) == "table" and cv.enabled ~= false and tonumber(cv.alpha) ~= nil then
+            S.cave = {
+                alpha = math.floor(Clamp(tonumber(cv.alpha), 0, 255)),
+                step = Clamp(tonumber(cv.step) or 30, 0, 255),
+                cells = math.floor(Clamp(tonumber(cv.cells) or 5, 0, NM.MAX_CAVE_CLASSES - 1)),
+                ref = math.max(1, tonumber(cv.ref) or 200),
+            }
+        else
+            S.cave = nil
+        end
+        if RK ~= nil and type(RK.SetCells) == "function" then
+            RK.SetCells((S.cave ~= nil) and S.cave.cells or 5)
+        end
 -- 方块光源配置：由 _MCF 的 config/night.lua 经 MaskState 下发
         local srcBL = st.blockLight
         S.blockLight = srcBL
@@ -153,6 +196,7 @@ function NM.SetState(st)
     else
         S.lights = {}
         S.blockLight = nil
+        S.cave = nil
         BL.enabled = false
         BL.dynamic = {}
         BL.key = ""
@@ -199,10 +243,11 @@ local function HideRect(r)
     r.shown = false
     r.alpha = 0
 end
--- 删除一个池项；删不掉就隐藏后放进 retired 逐帧重试
+-- 删除一个池项；引擎没删掉就隐藏后放进 retired 逐帧重试（隐藏与删除在同一帧内完成，不会出现双倍黑幕）
 local function RemoveOrRetire(r)
     if r == nil or r.exists ~= true then return false end
-    HideRect(r)
+    r.shown = false
+    r.alpha = 0
     if type(DeleteControl) == "function" then
         local ok = MCF_Invoke(DeleteControl, "", r.name)
         if ok and not ControlStillExists(r.name) then
@@ -211,11 +256,12 @@ local function RemoveOrRetire(r)
             return true
         end
     end
+    HideRect(r)
     NM.retired[#NM.retired + 1] = r
     return false
 end
 -- 重试删除 retired 里的旧控件；必须在 WithFrame 内或 outsideFrame=false 时自动开帧
-local function CleanupRetired(insideFrame)
+CleanupRetired = function(insideFrame)
     if #NM.retired <= 0 then return end
     local function run()
         local left = {}
@@ -260,6 +306,7 @@ function NM.Clear()
     NM.lastAlpha = nil
     NM.lastCreated = nil
     NM.lastRectSig = nil
+    NM.geo = nil
     NM.loggedKey = nil
     if touched > 0 and type(Util) == "table" and type(Util.Log) == "function" then
         Util.Log("night mask cleared controls=" .. tostring(touched))
@@ -284,100 +331,116 @@ function NM.HideAll()
         NM.activeCount = 0
         NM.lastAlpha = 0
         NM.lastRectSig = nil
+        NM.geo = nil
         NM.lastCreated = nil
         NM.loggedKey = nil
     end
     if ApplyTints ~= nil then ApplyTints(0, BL.holeRects) end
 end
--- 建（或复用）第 i 个黑幕控件；必须在 WithFrame 内调用
+-- 建第 i 个黑幕控件（带最终位置 / 尺寸，建成即可见）；必须在 WithFrame 内调用。
+-- 只核实第一块是否真的建成：贴图名 / 引擎接口有问题时第一块就会失败，不必每块都查一遍
 local function EnsureRect(i, x, y, w, h)
     local S = NM.state
-    local r = NM.pool[i]
-    if r == nil then
-        r = { name = NM.PREFIX .. tostring(NM.gen) .. "_" .. tostring(i), exists = false, shown = false, alpha = nil }
-        NM.pool[i] = r
-    end
-    if r.exists == true then return r end
-    r.exists = false
-    r.shown = false
-    r.alpha = nil
-    r.x, r.y, r.w, r.h, r.z = nil, nil, nil, nil, nil
-    if type(ControlExists) == "function" then
-        local okE, ex = MCF_Invoke(ControlExists, "", r.name)
-        if okE and ex == true and type(DeleteControl) == "function" then
-            MCF_Invoke(DeleteControl, "", r.name)
-        end
+    local name = NM.PREFIX .. tostring(NM.gen) .. "_" .. tostring(i)
+    if NM.genReused and ControlStillExists(name) then
+        MCF_Invoke(DeleteControl, "", name)
     end
     if type(AddSpriteControl) ~= "function" then return nil end
     local anchor = (type(ANCHOR_TOP_LEFT) == "number") and ANCHOR_TOP_LEFT or 0
-    local ok, made = MCF_Invoke(AddSpriteControl, "", r.name, S.sprite, anchor,
+    local ok, made = MCF_Invoke(AddSpriteControl, "", name, S.sprite, anchor,
         { x = w, y = h, z = 0 }, { x = x, y = y, z = S.layerZ }, true)
     local created = ok and made ~= false
-    if created and type(ControlExists) == "function" then
-        local okC, ex = MCF_Invoke(ControlExists, "", r.name)
-        if okC then created = (ex == true) end
+    if created and i == 1 and type(ControlExists) == "function" then
+        created = ControlStillExists(name)
     end
     if not created then
         if not NM.warnedCreate then
             NM.warnedCreate = true
             if type(Util) == "table" and type(Util.Log) == "function" then
-                Util.Log("night mask create failed name=" .. tostring(r.name) .. " sprite=" .. tostring(S.sprite))
+                Util.Log("night mask create failed name=" .. tostring(name) .. " sprite=" .. tostring(S.sprite))
             end
         end
         return nil
     end
-    r.exists = true
-    r.shown = true
-    r.x, r.y, r.w, r.h, r.z = x, y, w, h, S.layerZ
-    return r
+    return { name = name, exists = true, shown = true, alpha = nil, x = x, y = y, w = w, h = h, z = S.layerZ }
 end
-local function ApplyRect(r, x, y, w, h)
+-- 某一深度档的目标透明度：第 k 档 = 深处值 × min(1, step × k / ref)；超过天光延伸格数的档位直接取深处值
+local function CaveTarget(cls, cave)
+    local deep = cave.alpha
+    if cls > cave.cells then return deep end
+    local ratio = cave.step * cls / cave.ref
+    if ratio > 1 then ratio = 1 end
+    return math.floor(deep * ratio + 0.5)
+end
+-- 某个黑幕矩形当前应有的透明度：地表档 = 全屏透明度；
+-- 矿洞深度档（cls）= 该档的目标透明度（不低于全屏透明度；划分互不重叠，矩形下面没有别的黑幕）
+local function ItemAlpha(item, baseAlpha, cave)
+    if item.cls == nil or cave == nil then return baseAlpha end
+    local target = CaveTarget(item.cls, cave)
+    if target <= baseAlpha then return baseAlpha end
+    return target
+end
+-- 把池内每个控件的透明度刷到当前应有值：只有真的变了的才进控制帧调 SetControlColour。返回刷新的控件数
+local function ApplyAlphas(items)
+    if type(SetControlColour) ~= "function" then return 0 end
     local S = NM.state
-    if r.shown ~= true then
-        if type(ShowControl) == "function" then MCF_Invoke(ShowControl, "", r.name, true) end
-        r.shown = true
+    local pool = NM.pool
+    local need = false -- 是否有控件的透明度需要刷新
+    local i -- 池项索引
+    for i = 1, #pool do
+        local r = pool[i]
+        local item = items[i]
+        if r ~= nil and r ~= false and r.exists == true and r.shown == true and item ~= nil
+            and r.alpha ~= ItemAlpha(item, S.alpha, S.cave) then
+            need = true
+            break
+        end
     end
-    if r.x ~= x or r.y ~= y or r.z ~= S.layerZ then
-        if type(SetControlAbsolutePos) == "function" then
-            local ok = MCF_Invoke(SetControlAbsolutePos, "", r.name, { x = x, y = y, z = S.layerZ })
-            if ok then
-                r.x, r.y, r.z = x, y, S.layerZ
+    if not need then return 0 end
+    local changed = 0
+    WithFrame(function()
+        for i = 1, #pool do
+            local r = pool[i]
+            local item = items[i]
+            if r ~= nil and r ~= false and r.exists == true and r.shown == true and item ~= nil then
+                local want = ItemAlpha(item, S.alpha, S.cave)
+                if r.alpha ~= want then
+                    local colour = MakeBlack(want)
+                    if MCF_Invoke(SetControlColour, "", r.name, colour) then
+                        r.alpha = want
+                        changed = changed + 1
+                    end
+                end
             end
         end
-    end
-    if r.w ~= w or r.h ~= h then
-        if type(SetControlSize) == "function" then
-            local ok = MCF_Invoke(SetControlSize, "", r.name, { x = w, y = h, z = 0 })
-            if ok then r.w, r.h = w, h end
-        end
-    end
+    end)
+    return changed
 end
-local function ApplyAlpha(alphaByte, used)
-    NM.lastAlpha = alphaByte
-    if type(SetControlColour) ~= "function" then return end
-    local colour = nil
-    local i
-    for i = 1, used do
-        local r = NM.pool[i]
-        if r ~= nil and r.exists == true and r.shown == true and r.alpha ~= alphaByte then
-            if colour == nil then colour = MakeBlack(alphaByte) end
-            local ok = MCF_Invoke(SetControlColour, "", r.name, colour)
-            if ok then r.alpha = alphaByte end
+-- 整批重建黑幕控件：删掉旧代次，升代次后按最终几何新建，使黑幕排在同一显示帧里最新建出的方块之上
+local function RebuildPool(items)
+    WithFrame(function()
+        CleanupRetired(true)
+        local old = NM.pool
+        local i -- 池项索引
+        for i = 1, #old do
+            RemoveOrRetire(old[i])
         end
-    end
-end
-local function HideExcess(used)
-    if type(SetControlColour) ~= "function" then return end
-    local colour = nil
-    local i
-    for i = used + 1, #NM.pool do
-        local r = NM.pool[i]
-        if r ~= nil and r.exists == true and r.shown == true and r.alpha ~= 0 then
-            if colour == nil then colour = MakeBlack(0) end
-            local ok = MCF_Invoke(SetControlColour, "", r.name, colour)
-            if ok then r.alpha = 0 end
+        NM.pool = {}
+        NM.gen = (NM.gen % NM.GEN_WRAP) + 1
+        NM.genTotal = NM.genTotal + 1
+        if NM.genTotal > NM.GEN_WRAP then NM.genReused = true end
+        for i = 1, #items do
+            local q = items[i]
+            local r = EnsureRect(i, q.x, q.y, q.w, q.h)
+            if r ~= nil then
+                NM.pool[i] = r
+            else
+                NM.pool[i] = false
+            end
         end
-    end
+        NM.activeCount = #items
+    end)
+    NM.lastAlpha = nil
 end
 -- 相机可见矩形（不裁剪到网格：地图外也要铺黑，避免屏幕边缘露白）
 local function CameraRect()
@@ -601,6 +664,7 @@ local function RefreshLightMap()
     end
 -- 精确按受光格生成镂空矩形：只让 Level>0 的格子露出黑幕，未受光格 / 天空 / 人物都被黑幕压暗
     BL.holeRects = BuildLightHoleRects(cols, rows)
+    BL.version = BL.version + 1
 end
 -- 取某格方块光照等级（0 = 无光）
 local function LevelAt(col, row)
@@ -612,15 +676,18 @@ NM.LevelAt = LevelAt
 -- 光照状态键：光照图重算 / 配置变化时让 Render 刷新方块着色
 local function NightLightKey()
     return tostring(BL.rev) .. "|" .. tostring(BL.builtKey) .. "|" .. tostring(BL.enabled) .. "|" .. tostring(BL.maxLevel)
+        .. "|" .. tostring(NM.state.cave ~= nil)
 end
 ApplyTints = function(alphaByte, holes)
     if type(R) == "table" and type(R.UpdateNightTint) == "function" then
-        R.UpdateNightTint(alphaByte, NM.state.lights, holes or BL.holeRects or {}, LevelAt, BL.maxLevel, NightLightKey())
+        R.UpdateNightTint(alphaByte, NM.state.lights, holes or BL.holeRects, LevelAt, BL.maxLevel,
+            NightLightKey(), CellAlpha, (NM.state.cave ~= nil) and NM.state.cave.alpha or 0)
     end
 end
 -- 显示帧预处理：Render.Frame 新建方块前先更新光照图与方块着色状态
 function NM.Prepare()
     local S = NM.state
+    if RK ~= nil then RK.Sync() end
     RefreshLightMap()
     ApplyTints(S.alpha, BL.holeRects)
 end
@@ -739,7 +806,7 @@ local function BuildComplement(vx1, vy1, vx2, vy2, holes, out)
         end
     end
 end
--- 把大矩形按安全上限均分：每块宽高都不超过 maxEdge；达到上限返回 true
+-- 把大矩形按安全上限均分：每块宽高都不超过 maxEdge（cls = 矿洞深度档，基础层为 nil）；达到上限返回 true
 local function SplitBlock(q, maxEdge, out, limit)
     local nx, ny = 1, 1
     if maxEdge > 0 then
@@ -752,39 +819,166 @@ local function SplitBlock(q, maxEdge, out, limit)
         local ix
         for ix = 0, nx - 1 do
             if #out >= limit then return true end
-            out[#out + 1] = { x = q.x + ix * tw, y = q.y + iy * th, w = tw, h = th }
+            out[#out + 1] = { x = q.x + ix * tw, y = q.y + iy * th, w = tw, h = th, cls = q.cls }
         end
     end
     return false
 end
--- 显示帧：由 MCFBlocks.OnUpdate 在 Render.Frame 之后立刻调用
+-- 矿洞加深层是否参与：主脚本下发了参数（深处透明度 > 0）、岩层数据可用、且当前镜像为主世界
+local function CaveOn()
+    local cave = NM.state.cave
+    if cave == nil or cave.alpha <= 0 or RK == nil or RK.on ~= true then return false end
+    RK.Sync()
+    return RK.ready == true
+end
+-- 某格是否整格不透明（实心方块 / 液体）：不透明格由方块自身着色补暗，不占黑幕矩形
+local function CellOpaque(col, row)
+    local t = Store.At(col, row)
+    if t == 0 then return false end
+    local opaque = R.opaque
+    if opaque == nil then return true end
+    return opaque[t] ~= false
+end
+-- 某一格的黑幕分类：-1 = 地表档（全屏透明度），0 = 留空（受光 / 调试光），
+-- 1..cells = 岩层带内的空气格（按深度档），cells + 1 = 岩层深处。lightCells = 调试光矩形的格坐标范围
+local function CaveCellCode(col, row, lightCells)
+    local depth = RK.DepthClass(col, row)
+    if depth <= 0 then return -1 end
+    if LevelAt(col, row) > 0 then return 0 end
+    local i -- 调试光矩形索引
+    for i = 1, #lightCells do
+        local lc = lightCells[i]
+        if col >= lc[1] and col <= lc[3] and row >= lc[2] and row <= lc[4] then return 0 end
+    end
+    local cells = NM.state.cave.cells -- 天光延伸格数
+    if depth > cells then return cells + 1 end
+    if CellOpaque(col, row) then return -1 end
+    return depth
+end
+-- 某格的目标黑幕透明度与实际盖在它上面的黑幕透明度。
+-- 岩层带内的不透明格目标更深但黑幕只盖地表档，差额由方块自身着色补（见 Render.NightCellKeep）；其余格两者相同
+CellAlpha = function(col, row)
+    local base = NM.state.alpha
+    local cave = NM.state.cave
+    if cave == nil or RK == nil then return base, base end
+    local depth = RK.DepthClass(col, row)
+    if depth <= 0 then return base, base end
+    local target = CaveTarget(depth, cave)
+    if target <= base then return base, base end
+    if depth <= cave.cells and CellOpaque(col, row) then return target, base end
+    return target, target
+end
+NM.CellAlpha = CellAlpha
+-- 视野内每格的黑幕分类表：下标 = (col - c1) * 高度 + (row - r1) + 1；网格之外的格子算地表档
+local function CaveClassGrid(c1, c2, r1, r2)
+    local cols = tonumber(Grid.columns) or 0 -- 网格列数
+    local rows = tonumber(Grid.rows) or 0 -- 网格行数
+    local cell = tonumber(Grid.cellSize) or 0 -- 格边长
+    local ox, oy = Grid.originX, Grid.originY -- 网格原点
+    local lights = NM.state.lights -- 调试光矩形
+    local lightCells = {} -- 调试光矩形的格坐标范围
+    local i, col, row, offset -- 循环索引 / 当前列 / 行 / 分类表下标
+    for i = 1, #lights do
+        local lt = lights[i]
+        lightCells[#lightCells + 1] = {
+            math.floor((lt.x1 - ox) / cell + 0.01), math.floor((lt.y1 - oy) / cell + 0.01),
+            math.ceil((lt.x2 - ox) / cell - 0.01) - 1, math.ceil((lt.y2 - oy) / cell - 0.01) - 1,
+        }
+    end
+    local height = r2 - r1 + 1 -- 视野行数
+    local grid = {} -- 黑幕分类表
+    for col = c1, c2 do
+        offset = (col - c1) * height
+        if col < 0 or col > cols - 1 then
+            for row = 1, height do grid[offset + row] = -1 end
+        else
+            for row = r1, r2 do
+                if row < 0 or row > rows - 1 then
+                    grid[offset + (row - r1) + 1] = -1
+                else
+                    grid[offset + (row - r1) + 1] = CaveCellCode(col, row, lightCells)
+                end
+            end
+        end
+    end
+    return grid, height
+end
+-- 带矿洞分类的黑幕划分：视野内每格按分类表归类（0 留空），逐行游程、上下行相同的游程纵向合并，
+-- 全部矩形互不重叠；按面积从大到小切到安全上限内写进 out。返回矩形数
+local function BuildCavePartition(c1, c2, r1, r2, out, limit, maxEdge)
+    local cell = tonumber(Grid.cellSize) or 0 -- 格边长
+    if cell <= 0 or c2 < c1 or r2 < r1 then return 0 end
+    local ox, oy = Grid.originX, Grid.originY -- 网格原点
+    local grid, height = CaveClassGrid(c1, c2, r1, r2) -- 分类表与视野行数
+    local boxes = {} -- 合并后的矩形（格坐标 + 分类 cls）
+    local active = {} -- 上一行仍可向下延展的游程
+    local row, col, code, key, box, i -- 行 / 列 / 分类 / 游程键 / 矩形 / 索引
+    for row = r1, r2 do
+        local nextActive = {} -- 本行产生的游程
+        col = c1
+        while col <= c2 do
+            code = grid[(col - c1) * height + (row - r1) + 1]
+            if code ~= 0 then
+                local startCol = col -- 游程起点列
+                col = col + 1
+                while col <= c2 and grid[(col - c1) * height + (row - r1) + 1] == code do
+                    col = col + 1
+                end
+                key = code .. ":" .. startCol .. ":" .. (col - 1)
+                box = active[key]
+                if box == nil then
+                    box = { c1 = startCol, c2 = col - 1, r1 = row, r2 = row, cls = code }
+                    boxes[#boxes + 1] = box
+                else
+                    box.r2 = row
+                end
+                nextActive[key] = box
+            else
+                col = col + 1
+            end
+        end
+        active = nextActive
+    end
+    table.sort(boxes, function(a, b)
+        local aa = (a.c2 - a.c1 + 1) * (a.r2 - a.r1 + 1)
+        local bb = (b.c2 - b.c1 + 1) * (b.r2 - b.r1 + 1)
+        if aa ~= bb then return aa > bb end
+        if a.cls ~= b.cls then return a.cls < b.cls end
+        return a.c1 < b.c1
+    end)
+    local made = 0 -- 已写入的矩形数
+    for i = 1, #boxes do
+        box = boxes[i]
+        local before = #out -- 写入前的矩形数
+        SplitBlock({ x = ox + box.c1 * cell, y = oy + box.r1 * cell,
+            w = (box.c2 - box.c1 + 1) * cell, h = (box.r2 - box.r1 + 1) * cell,
+            cls = (box.cls >= 1) and box.cls or nil }, maxEdge, out, limit)
+        made = made + (#out - before)
+        if #out >= limit then break end
+    end
+    return made
+end
+-- 显示帧：由 MCFBlocks.OnUpdate 在 Render.Frame 之后立刻调用。返回当前黑幕矩形数
 function NM.Frame()
     NM.CleanupLegacy()
     if #NM.retired > 0 then CleanupRetired(false) end
     local S = NM.state
     local alpha = S.alpha
     RefreshLightMap()
-    if alpha <= 0 then
+    local caveOn = CaveOn()
+    if alpha <= 0 and not caveOn then
         NM.HideAll()
         ApplyTints(0, BL.holeRects)
         return 0
     end
-    if not Grid.IsReady() then
+    if not Grid.IsReady() or type(AddSpriteControl) ~= "function" then
         NM.HideAll()
         return 0
     end
-    if type(AddSpriteControl) ~= "function" then
-        NM.HideAll()
-        return 0
-    end
-    local cell = tonumber(Grid.cellSize) or 0
-    if cell <= 0 then
-        NM.HideAll()
-        return 0
-    end
+    local cell = tonumber(Grid.cellSize) or 0 -- 格边长
     local tileCells = Clamp(math.floor(tonumber(S.tileCells) or 12), 1, NM.HARD_MAX_TILE_CELLS)
-    local maxEdge = tileCells * cell
-    if maxEdge <= 0 then
+    local maxEdge = tileCells * cell -- 单个黑幕控件的最大边长
+    if cell <= 0 or maxEdge <= 0 then
         NM.HideAll()
         return 0
     end
@@ -800,73 +994,74 @@ function NM.Frame()
         NM.HideAll()
         return 0
     end
-    local holes = CollectHoles(vx1, vy1, vx2, vy2)
-    local raw = {} -- 补集大矩形
-    BuildComplement(vx1, vy1, vx2, vy2, holes, raw)
-    table.sort(raw, function(a, b)
-        local aa, bb = a.w * a.h, b.w * b.h
-        if aa ~= bb then return aa > bb end
-        if a.y ~= b.y then return a.y < b.y end
-        return a.x < b.x
-    end)
-    local maxRects = Clamp(math.floor(tonumber(S.maxRects) or 192), 1, NM.HARD_MAX_RECTS)
-    local rects = {} -- 按安全上限切块后的最终黑幕矩形
-    local i -- 大矩形索引
-    for i = 1, #raw do
-        if SplitBlock(raw[i], maxEdge, rects, maxRects) then break end
+    local caveCells = (S.cave ~= nil) and S.cave.cells or 0 -- 天光延伸格数（决定带内深度档数）
+-- 几何缓存：视野框 / 贴图 / 分块参数 / 上限 / 调试光 / 光照镂空 / 矿洞开关都没变就不重算
+    local geo = NM.geo
+    local same = (geo ~= nil and geo.vx1 == vx1 and geo.vy1 == vy1 and geo.vx2 == vx2 and geo.vy2 == vy2
+        and geo.sprite == S.sprite and geo.z == S.layerZ and geo.tile == tileCells and geo.max == S.maxRects
+        and geo.lights == S.lights and geo.holes == BL.holeRects and geo.caveOn == caveOn and geo.caveCells == caveCells)
+    if not same then
+        local holes = CollectHoles(vx1, vy1, vx2, vy2)
+        local maxRects = Clamp(math.floor(tonumber(S.maxRects) or 192), 1, NM.HARD_MAX_RECTS)
+        local rects = {} -- 切块后的最终黑幕矩形（cls = nil 地表档，数字 = 矿洞深度档）
+        local caveRects = 0 -- 矿洞深度档矩形数
+        if caveOn then
+            caveRects = BuildCavePartition(
+                math.floor((vx1 - ox) / cell + 0.01), math.ceil((vx2 - ox) / cell - 0.01) - 1,
+                math.floor((vy1 - oy) / cell + 0.01), math.ceil((vy2 - oy) / cell - 0.01) - 1,
+                rects, maxRects, maxEdge)
+        else
+            local raw = {} -- 地表档补集大矩形
+            BuildComplement(vx1, vy1, vx2, vy2, holes, raw)
+            table.sort(raw, function(a, b)
+                local aa, bb = a.w * a.h, b.w * b.h
+                if aa ~= bb then return aa > bb end
+                if a.y ~= b.y then return a.y < b.y end
+                return a.x < b.x
+            end)
+            local i -- 大矩形索引
+            for i = 1, #raw do
+                if SplitBlock(raw[i], maxEdge, rects, maxRects) then break end
+            end
+        end
+        local parts = {} -- 几何签名片段
+        local i -- 矩形索引
+        for i = 1, #rects do
+            local q = rects[i]
+            parts[i] = string.format("%.0f,%.0f,%.0f,%.0f,%s", q.x, q.y, q.w, q.h, tostring(q.cls))
+        end
+        geo = { vx1 = vx1, vy1 = vy1, vx2 = vx2, vy2 = vy2, sprite = S.sprite, z = S.layerZ,
+            tile = tileCells, max = S.maxRects, lights = S.lights, holes = BL.holeRects, caveOn = caveOn,
+            caveCells = caveCells, holesInView = #holes, rects = rects, caveRects = caveRects,
+            sig = tostring(S.layerZ) .. "|" .. table.concat(parts, ";") }
+        NM.geo = geo
     end
+    local rects = geo.rects
     local used = #rects
-    if used == 0 then
-        NM.HideAll()
-        ApplyTints(alpha, BL.holeRects)
-        return 0
-    end
-    local sigParts = {}
-    local si
-    for si = 1, used do
-        local q = rects[si]
-        sigParts[si] = string.format("%.3f,%.3f,%.3f,%.3f", q.x, q.y, q.w, q.h)
-    end
-    local rectSig = tostring(S.layerZ) .. "|" .. table.concat(sigParts, ";")
     local createdNow = tonumber(R.created) or 0
--- 黑幕控件必须比当前在屏方块更新（后创建才压得住新方块）：
--- Render.Frame 每帧新建的方块 / 视口变化后整批重建黑幕控件；
--- 同一显示帧内紧跟 Render.Frame 之后再创建，保证排在所有方块之上。
-    local needRebuild = (NM.lastRectSig ~= rectSig) or (NM.lastCreated ~= createdNow) or (NM.lastAlpha == nil)
-    if needRebuild then
-        WithFrame(function()
--- 先隐藏并删除旧代次控件，删不掉的进 retired 只保持隐藏透明；再升代次用全新名字创建
-            CleanupRetired(true)
-            local oi
-            for oi = 1, #NM.pool do
-                RemoveOrRetire(NM.pool[oi])
-            end
-            NM.pool = {}
-            NM.gen = (NM.gen % 9000) + 1
-            local k -- 最终矩形索引
-            for k = 1, used do
-                local q = rects[k]
-                local r = EnsureRect(k, q.x, q.y, q.w, q.h)
-                if r ~= nil then
-                    ApplyRect(r, q.x, q.y, q.w, q.h)
-                end
-            end
-            NM.activeCount = used
-            NM.lastAlpha = nil
-            ApplyAlpha(alpha, used)
-        end)
-        NM.lastRectSig = rectSig
+-- 黑幕控件必须比当前在屏方块更新（后创建才压得住新方块）：几何变了或本帧有新方块就整批重建
+    if (NM.lastRectSig ~= geo.sig) or (NM.lastCreated ~= createdNow) or (NM.lastAlpha == nil) then
+        RebuildPool(rects)
+        NM.lastRectSig = geo.sig
         NM.lastCreated = createdNow
-    elseif NM.lastAlpha ~= alpha then
-        WithFrame(function()
-            ApplyAlpha(alpha, used)
-        end)
     end
+    if used > 0 then
+        ApplyAlphas(rects)
+        NM.activeCount = used
+    else
+        NM.HideAll()
+        used = 0
+    end
+    NM.lastAlpha = alpha
     ApplyTints(alpha, BL.holeRects)
-    local key = tostring(used) .. "|" .. tostring(#holes) .. "|" .. tostring(S.layerZ) .. "|" .. tostring(alpha) .. "|g" .. tostring(NM.gen)
+    local caveAlpha = (S.cave ~= nil) and S.cave.alpha or 0 -- 岩层深处目标透明度
+-- 诊断日志：只在矩形数 / 挖洞数 / 透明度档位变化时写一行（透明度按 8 一档，黄昏渐变不逐帧刷屏）
+    local key = tostring(used) .. "|" .. tostring(geo.caveRects) .. "|" .. tostring(geo.holesInView) .. "|"
+        .. tostring(math.floor(alpha / 8)) .. "|" .. tostring(math.floor(caveAlpha / 8)) .. "|" .. tostring(S.layerZ)
     if key ~= NM.loggedKey and type(Util) == "table" and type(Util.Log) == "function" then
         NM.loggedKey = key
-        Util.Log(string.format("night mask blocks=%d holes=%d alpha=%d z=%.0f gen=%d", used, #holes, alpha, S.layerZ, NM.gen))
+        Util.Log(string.format("night mask blocks=%d cave=%d holes=%d alpha=%d caveAlpha=%d z=%.0f gen=%d",
+            used, geo.caveRects, geo.holesInView, alpha, caveAlpha, S.layerZ, NM.gen))
     end
     return used
 end

@@ -42,6 +42,7 @@ function R.SetMaskRock(name, dim)
     R.maskRockName = name
     R.rockDim = nil
     R.dimRockWarned = false
+    R.scanDirty = true
     return true
 end
 local function DimRock()
@@ -70,13 +71,25 @@ R.scanRow = 0
 R.created = 0
 R.deleted = 0
 R.viewRect = { 0, 0, 0, 0 }
+-- 扫描门控：视野 / 方块数据 / 透视 / 定义等真的变了才重扫，静止时整帧零扫描
+R.viewValid = false     -- viewRect 是否已经是真实视野
+R.scanDirty = true      -- true = 需要把视野整遍复核一次
+R.scanLeft = 0          -- 本次整遍还剩多少格没扫（>0 = 一遍没扫完，下帧接着扫）
+R.scanMax = 600         -- 单显示帧最多扫描格数：整遍摊到多帧，避免一次卡顿
+R.scanRev = nil         -- 上次扫描时的方块数据修订号
+R.retryIn = 0           -- 有控件没建出来时的重试倒计时（显示帧）
+R.scanFail = false      -- 本次整遍里是否有控件没建出来
+R.cullLeft = 0          -- 还要跑几帧剔除扫描（视口变了之后清掉离开视野的控件）
 -- 黑夜方块着色状态：alpha 来自 NightMask（0..255），k = 255 - alpha 为方块亮度系数（255 原色）
 R.night = R.night or { alpha = 0, k = 255, lights = {}, lightsKey = "", holes = {}, holesKey = "", applied = {}, colours = {},
-    levelAt = nil, maxLevel = 15, sourceKey = "" }
+    levelAt = nil, maxLevel = 15, sourceKey = "", lit = nil, litSet = {}, alphaAt = nil }
 R.night.maxLevel = R.night.maxLevel or 15
 R.night.sourceKey = R.night.sourceKey or ""
 R.night.holes = R.night.holes or {}
 R.night.holesKey = R.night.holesKey or ""
+R.night.lit = nil            -- 受光格在屏控件列表（{ name, col, row }），nil = 待重建
+R.night.litSet = {}          -- 已在受光列表里的控件名
+R.night.alphaAt = nil        -- 逐格透明度函数（NightMask 提供，nil = 全屏同一个透明度）
 -- 黑夜人物 / 生物暗影控件状态（控件名 mcf_night_actor_N，不参与方块账本）
 R.actorNight = R.actorNight or { controls = {}, colours = {} }
 -- 地下遮罩：被岩石（石头/深板岩，含按岩层归类的矿与基岩）围住的封闭空腔
@@ -131,11 +144,13 @@ function R.SetDefs(defs)
     R.still = {}
     R.isSource = {}
     R.spriteByName = {}
+    R.opaque = {}
     R.rockDim = nil
     for i = 1, #defs do
         local def = defs[i]
         if type(def) == "table" and def.id ~= nil and type(def.sprite) == "string" then
             R.defs[def.id] = def.sprite
+            R.opaque[def.id] = (def.opaque ~= false)
             if def.ore == true then
                 R.ore[def.id] = true
                 R.oreCount = R.oreCount + 1
@@ -169,6 +184,7 @@ function R.SetDefs(defs)
 -- 没有石头定义（不该发生）：干脆不盖，宁可露出矿也别画成空白
         R.rockStone = R.rockDeep
     end
+    R.scanDirty = true
     return true
 end
 -- 厚度档：平淌距离每多 1 格降一档（框架下发 FluidThicknessPerCell）
@@ -180,6 +196,7 @@ function R.SetThickMode(perCell)
     R.sideCount = 0
     R.scanCol = 0
     R.scanRow = 0
+    R.scanDirty = true
     return true
 end
 -- 这一格是否需要逐帧换贴图：液体是静态贴图，只有带 anim 的方块（传送门）参与
@@ -191,6 +208,7 @@ function R.SetDownSign(down)
     R.downSign = (tonumber(down) == -1) and -1 or 1
     R.sideCache = {}
     R.sideCount = 0
+    R.scanDirty = true
     return R.downSign
 end
 function R.SpriteOf(blockType)
@@ -221,6 +239,7 @@ function R.SetXray(t)
 -- 变化后从头扫一遍视野：已画出来的格子也要按新规则复核贴图
         R.scanCol = 0
         R.scanRow = 0
+        R.scanDirty = true
         Util.Log("xray sync: mode=" .. tostring(x.mode) .. " lava=" .. tostring(x.lava)
             .. " radius=" .. tostring(x.radius) .. " ores=" .. tostring(R.oreCount or 0))
 -- 诊断：抽一格视野内的矿，报告当前规则下是否被盖住（模式切换无效时一眼定位）
@@ -254,12 +273,18 @@ function R.SetXray(t)
 end
 -- 鼠标格每帧变，单独一个入口，省得整张 xray 表都重建
 function R.SetMouseCell(col, row)
-    R.xray.col = col
-    R.xray.row = row
+    local x = R.xray
+    if x.mode == 2 and (x.col ~= col or x.row ~= row) then R.scanDirty = true end
+    x.col = col
+    x.row = row
 end
 -- 兜底鼠标格：模块自己算不出（引擎接口不同/坐标没准备好）时，
 -- 用框架同步过来的格子。SetMouseCell 优先，这里只在它为 nil 时生效。
 function R.SetRemoteMouse(col, row)
+    if R.xray.mode == 2 and R.xray.col == nil
+        and (R.remoteCol ~= col or R.remoteRow ~= row) then
+        R.scanDirty = true
+    end
     R.remoteCol = col
     R.remoteRow = row
 end
@@ -271,7 +296,13 @@ R.hidden = {}
 R.hiddenRev = nil
 function R.SetHidden(rev, data)
     if rev ~= nil and rev == R.hiddenRev then return false end
+    if type(data) == "string" and data == R.hiddenData then
+        R.hiddenRev = rev
+        return false
+    end
     R.hiddenRev = rev
+    R.hiddenData = data
+    R.scanDirty = true
     local out = {}
     if type(data) == "string" and data ~= "" then
         for pair in string.gmatch(data, "[^;]+") do
@@ -823,6 +854,7 @@ local function DeleteName(name)
     R.animated[name] = nil
     if type(R.night) == "table" and type(R.night.applied) == "table" then
         R.night.applied[name] = nil
+        R.night.litSet[name] = nil
     end
     if type(R.stale) == "table" then R.stale[name] = nil end
     if existed then
@@ -906,6 +938,14 @@ function R.Clear()
 -- 那一段，画面看起来像"只画了一半"，要等游标绕回来才补齐
     R.scanCol = 0
     R.scanRow = 0
+-- 扫描状态归零：换图后第一帧按全新视野整遍重扫
+    R.viewValid = false
+    R.scanDirty = true
+    R.scanLeft = 0
+    R.scanRev = nil
+    R.retryIn = 0
+    R.scanFail = false
+    R.cullLeft = 0
     return removed
 end
 -- 显示帧兜底：复核并补删"删除指令被吞掉"的控件。
@@ -1001,19 +1041,6 @@ local function SetSpriteOnControl(name, sprite)
     return done
 end
 -- ===== 黑夜方块自身着色（替代全屏世界控件遮罩）=====
-local function NightLightsKey(lights)
-    if type(lights) ~= "table" or #lights == 0 then return "" end
-    local parts = {}
-    local i
-    for i = 1, #lights do
-        local lt = lights[i]
-        if type(lt) == "table" then
-            parts[#parts + 1] = string.format("%.3f,%.3f,%.3f,%.3f",
-                tonumber(lt.x1) or 0, tonumber(lt.y1) or 0, tonumber(lt.x2) or 0, tonumber(lt.y2) or 0)
-        end
-    end
-    return table.concat(parts, "|")
-end
 local function NightColourFor(k)
     local cache = R.night.colours
     local col = cache[k]
@@ -1029,12 +1056,23 @@ local function NightColourFor(k)
     cache[k] = col
     return col
 end
--- 这一格当前该用的方块着色亮度：未受光格（黑幕盖住）保持原色 255，不双重压暗；
--- 受光格（已从黑幕精确镂空）按亮度等级提亮（k = 255 - alpha * (1 - L / MaxLevel)），调试光矩形内保持原色 255
+-- 这一格当前该用的方块着色亮度（0-255 乘色）：
+--   · 调试光矩形内保持原色 255；
+--   · 受光格（已从黑幕镂空）按亮度等级压暗：k = 255 - 目标透明度 × (1 - L / MaxLevel)；
+--   · 未受光格只在该格"目标透明度 > 实际盖着的黑幕透明度"时补差（矿洞带内的实心格由方块自己补暗）：
+--     k = 255 × (255 - 目标) / (255 - 黑幕)；其余保持原色 255，不双重压暗。
+-- 目标 / 黑幕透明度由 NightMask 的 alphaAt 给出，没有就都用全屏透明度
 local function NightCellKeep(col, row)
     local n = R.night
-    local k = n.k or 255
-    if k >= 255 then return 255 end
+    local base = tonumber(n.alpha) or 0
+    local target, masked = base, base -- 该格目标透明度 / 实际盖着的黑幕透明度
+    local alphaAt = n.alphaAt
+    if type(alphaAt) == "function" then
+        local t, m = alphaAt(col, row)
+        if t ~= nil then target = t end
+        if m ~= nil then masked = m end
+    end
+    if target <= 0 then return 255 end
     local x, y = Grid.WorldCellCorner(col, row)
     if x == nil or y == nil then return 255 end
     local size = Grid.cellSize or 0
@@ -1049,30 +1087,19 @@ local function NightCellKeep(col, row)
             end
         end
     end
-    local inHole = false -- 本格是否位于黑幕镂空的光照矩形内
-    local holes = n.holes
-    if type(holes) == "table" and #holes > 0 then
-        for i = 1, #holes do
-            local hr = holes[i]
-            if type(hr) == "table" and x < hr.x2 and x + size > hr.x1
-                and y < hr.y2 and y + size > hr.y1 then
-                inHole = true
-                break
-            end
-        end
-    end
     local lv = 0 -- 方块光照等级
     local levelAt = n.levelAt
-    if type(levelAt) == "function" then
-        lv = tonumber(levelAt(col, row)) or 0
+    if type(levelAt) == "function" then lv = tonumber(levelAt(col, row)) or 0 end
+    if lv <= 0 then
+        if target <= masked or masked >= 255 then return 255 end
+        local k = 255 * (255 - target) / (255 - masked)
+        if k < 0 then k = 0 elseif k > 255 then k = 255 end
+        return math.floor(k + 0.5)
     end
-    if not inHole and lv <= 0 then return 255 end
     local maxL = tonumber(n.maxLevel) or 15
     if maxL < 1 then maxL = 15 end
-    if lv < 0 then lv = 0 elseif lv > maxL then lv = maxL end
     if lv >= maxL then return 255 end
-    local a = tonumber(n.alpha) or 0
-    local v = 255 - a * (1 - lv / maxL)
+    local v = 255 - target * (1 - lv / maxL)
     if v < 0 then v = 0 elseif v > 255 then v = 255 end
     return math.floor(v + 0.5)
 end
@@ -1125,40 +1152,154 @@ function R.ResetNightTint()
     n.levelAt = nil
     n.maxLevel = 15
     n.sourceKey = ""
+    n.lit = nil
+    n.litSet = {}
+    n.alphaAt = nil
+    n.caveAlpha = 0
 end
--- NightMask 在每帧 Render.Frame 前调用：alpha / 调试光区 / 光照镂空矩形 / 方块光照图变化时只刷新需要变化的在屏方块控件
-function R.UpdateNightTint(alpha, lights, holes, levelAt, maxLevel, sourceKey)
+-- 重建受光格在屏控件列表：光照镂空矩形与调试光矩形覆盖的格子里已画出的控件全部记入，
+-- 外加之前着过色、现在已不受光的控件（它们要复位成原色）
+local function BuildLitList()
+    local n = R.night
+    local list = {}   -- 受光列表：{ name, col, row }
+    local seen = {}   -- 已进列表的控件名
+    local ox = tonumber(Grid.originX) or 0 -- 网格原点 x
+    local oy = tonumber(Grid.originY) or 0 -- 网格原点 y
+    local cell = tonumber(Grid.cellSize) or 0 -- 格边长
+    local cols = tonumber(Grid.columns) or 0 -- 网格列数
+    local rows = tonumber(Grid.rows) or 0 -- 网格行数
+    local function addRects(rects)
+        if type(rects) ~= "table" or cell <= 0 then return end
+        local i, c, r, name
+        for i = 1, #rects do
+            local q = rects[i]
+            if type(q) == "table" then
+                local c1 = math.floor(((tonumber(q.x1) or ox) - ox) / cell + 0.01)
+                local c2 = math.ceil(((tonumber(q.x2) or ox) - ox) / cell - 0.01) - 1
+                local r1 = math.floor(((tonumber(q.y1) or oy) - oy) / cell + 0.01)
+                local r2 = math.ceil(((tonumber(q.y2) or oy) - oy) / cell - 0.01) - 1
+                if c1 < 0 then c1 = 0 end
+                if r1 < 0 then r1 = 0 end
+                if c2 > cols - 1 then c2 = cols - 1 end
+                if r2 > rows - 1 then r2 = rows - 1 end
+                for c = c1, c2 do
+                    for r = r1, r2 do
+                        name = R.PREFIX .. c .. "_" .. r
+                        if R.set[name] ~= nil and seen[name] == nil then
+                            seen[name] = true
+                            list[#list + 1] = { name, c, r }
+                        end
+                        name = MASK_PREFIX .. c .. "_" .. r
+                        if R.set[name] ~= nil and seen[name] == nil then
+                            seen[name] = true
+                            list[#list + 1] = { name, c, r }
+                        end
+                    end
+                end
+            end
+        end
+    end
+    addRects(n.holes)
+    addRects(n.lights)
+-- 岩层带内的不透明格：黑幕只盖地表档，差额由方块自己补，必须进着色列表
+    local RK = MCFBlocks.Rock
+    if RK ~= nil and RK.on == true and RK.ready == true and RK.cells > 0 then
+        local rect = R.viewRect -- 当前视野
+        local cols = tonumber(Grid.columns) or 0 -- 网格列数
+        local sign = ((tonumber(RK.sign) or 1) < 0) and -1 or 1 -- 行号增大的方向是不是"下"
+        local opaque = R.opaque -- 方块是否整格不透明
+        local c1, c2 = rect[1], rect[2] -- 视野列范围（夹到网格内）
+        if c1 < 0 then c1 = 0 end
+        if c2 > cols - 1 then c2 = cols - 1 end
+        local c, d, r, top, t, bname -- 列 / 带内序号 / 行 / 岩层顶 / 方块类型 / 控件名
+        for c = c1, c2 do
+            top = RK.top[c]
+            if top ~= nil then
+                for d = 0, RK.cells - 1 do
+                    r = top + d * sign
+                    t = Store.At(c, r)
+                    if t ~= 0 and (opaque == nil or opaque[t] ~= false) then
+                        bname = R.PREFIX .. c .. "_" .. r
+                        if R.set[bname] ~= nil and seen[bname] == nil then
+                            seen[bname] = true
+                            list[#list + 1] = { bname, c, r }
+                        end
+                    end
+                end
+            end
+        end
+    end
+    local name, k -- 控件名与其已着色亮度
+    for name, k in pairs(n.applied) do
+        if k ~= 255 and seen[name] == nil then
+            local cs, rs = name:match("^mcfbm?_(%-?%d+)_(%-?%d+)$")
+            if cs ~= nil then
+                seen[name] = true
+                list[#list + 1] = { name, tonumber(cs), tonumber(rs) }
+            end
+        end
+    end
+    n.lit = list
+    n.litSet = seen
+end
+-- 新建控件的格子受光：登记进受光列表，之后透明度变化才会跟着刷新
+local function RegisterLit(name, col, row)
+    local n = R.night
+    if n.lit == nil or n.litSet[name] ~= nil then return end
+    local k = n.applied[name]
+    if k ~= nil and k < 255 then
+        n.litSet[name] = true
+        n.lit[#n.lit + 1] = { name, col, row }
+    end
+end
+-- NightMask 在每帧 Render.Frame 前调用：透明度 / 矿洞深处透明度 / 调试光区 / 光照图变化时只刷新着色列表里的在屏方块控件；
+-- 什么都没变时直接返回（稳态零开销）。lights / holes 按表引用比较，调用方内容没变就不要换新表；
+-- alphaAt(col, row) 返回该格的 目标透明度, 实际盖着的黑幕透明度
+function R.UpdateNightTint(alpha, lights, holes, levelAt, maxLevel, sourceKey, alphaAt, caveAlpha)
     local n = R.night
     local a = tonumber(alpha) or 0
     if a < 0 then a = 0 elseif a > 255 then a = 255 end
     a = math.floor(a + 0.5)
-    local k = 255 - a
     local list = (type(lights) == "table") and lights or {}
-    local lk = NightLightsKey(list)
     local holeList = (type(holes) == "table") and holes or {}
-    local hk = NightLightsKey(holeList)
     local ml = tonumber(maxLevel) or 15
     if ml < 1 then ml = 15 end
     local fn = (type(levelAt) == "function") and levelAt or nil
     local sk = tostring(sourceKey or "")
-    if n.k == k and n.lightsKey == lk and n.holesKey == hk and n.levelAt == fn and n.maxLevel == ml and n.sourceKey == sk then return 0 end
+    local aa = (type(alphaAt) == "function") and alphaAt or nil
+    local ca = math.floor((tonumber(caveAlpha) or 0) + 0.5) -- 矿洞深处目标透明度
+    local alphaChanged = (n.alpha ~= a or n.caveAlpha ~= ca) -- 全屏 / 矿洞透明度是否变了
+    local lightChanged = (n.lights ~= list or n.holes ~= holeList or n.levelAt ~= fn
+        or n.maxLevel ~= ml or n.sourceKey ~= sk or n.alphaAt ~= aa) -- 光照 / 调试光是否变了
+    if not alphaChanged and not lightChanged and n.lit ~= nil then return 0 end
     n.alpha = a
-    n.k = k
+    n.k = 255 - a
+    n.caveAlpha = ca
     n.lights = list
-    n.lightsKey = lk
     n.holes = holeList
-    n.holesKey = hk
     n.levelAt = fn
     n.maxLevel = ml
     n.sourceKey = sk
+    n.alphaAt = aa
     if type(SetControlColour) ~= "function" then return 0 end
+    if lightChanged or n.lit == nil then BuildLitList() end
     local changed = 0
+    local lit = n.lit
+    local keep = {} -- 压缩后的受光列表（控件已删除的条目丢掉）
+    local i -- 受光列表索引
     Util.WithControlFrame(R.controlFrame, function()
-        local name
-        for name in pairs(R.sprite) do
-            if ApplyNightColour(name, true) then changed = changed + 1 end
+        for i = 1, #lit do
+            local item = lit[i]
+            local name = item[1]
+            if R.set[name] == nil then
+                n.litSet[name] = nil
+            else
+                keep[#keep + 1] = item
+                if ApplyNightColour(name, true) then changed = changed + 1 end
+            end
         end
     end)
+    n.lit = keep
     return changed
 end
 -- ===== 黑夜人物 / 生物遮罩（纯白矩形贴图染黑，alpha 与方块压暗一致，不再用椭圆渐变）=====
@@ -1309,6 +1450,7 @@ local function CreateOne(col, row, blockType, sprite, cover)
 -- 让框架交接并删掉它自己的方块，屏幕上就什么都不剩了。
     if not AddControl(name, sprite, x, y) then
         R.failed = (R.failed or 0) + 1
+        R.scanFail = true
         if R.failedName ~= sprite then
             R.failedName = sprite
             Util.Log("sprite create failed: " .. tostring(sprite)
@@ -1319,6 +1461,7 @@ local function CreateOne(col, row, blockType, sprite, cover)
     R.set[name] = true
     R.sprite[name] = sprite
     ApplyNightColour(name, false)
+    RegisterLit(name, col, row)
 -- 同名控件刚重建出来：把它从"待复核删除"里摘掉，别让 sweep 删掉新控件
     if type(R.stale) == "table" then R.stale[name] = nil end
 -- 被遮罩盖住的贴图不是方块本体：登记进动画表的话，TickAnimation 下一帧
@@ -1341,6 +1484,7 @@ local function CreateMask(col, row, sprite)
     local name = MaskName(col, row)
     if not AddControl(name, sprite, x, y) then
         R.failed = (R.failed or 0) + 1
+        R.scanFail = true
         if R.failedName ~= sprite then
             R.failedName = sprite
             Util.Log("mask create failed: " .. tostring(sprite))
@@ -1350,6 +1494,7 @@ local function CreateMask(col, row, sprite)
     R.set[name] = true
     R.sprite[name] = sprite
     ApplyNightColour(name, false)
+    RegisterLit(name, col, row)
     if type(R.stale) == "table" then R.stale[name] = nil end
     R.list[#R.list + 1] = name
     R.count = R.count + 1
@@ -1413,18 +1558,75 @@ local function Cull(rect)
     R.cursor = pos - 1
     return deleted
 end
--- build sprites for cells inside the view rect, budget limited, wraps around
-local function Build(rect)
+-- 处理视野内的一格：实心格按当前规则定贴图并建 / 换 / 删控件，空气格清掉残留的方块控件。返回是否新建了控件
+local function BuildCell(col, row)
+    local blockType = Store.At(col, row)
+    if blockType ~= 0 then
+-- 每格都算一次"最终贴图"：矿被石头盖住时贴图会随透视模式、
+-- 鼠标位置、旁边有没有被挖开而变化，所以已经画过的格子也要复核。
+-- 动画方块（下界传送门）的贴图名还叠加当前帧号。
+        local sprite, cover = SpriteFor(col, row, blockType)
+        if sprite ~= nil then
+-- 遮罩贴图不是方块本体：套帧动画只会拼出不存在的贴图名（本体被盖成岩石时）
+            if cover ~= true then sprite = AnimSprite(col, row, blockType, sprite) end
+            local name = ControlName(col, row)
+-- 这一格若有残留的地下遮罩，先清掉：现在这里是实心方块
+            local mname = MaskName(col, row)
+            if R.set[mname] ~= nil then DeleteName(mname) end
+            if R.set[name] ~= nil and R.sprite[name] ~= sprite then
+                if IsAnimated(blockType) then
+-- 动画方块换帧很频繁，只换贴图不删建；失败（接口缺失等）退回重建
+                    SetSpriteOnControl(name, sprite)
+                else
+                    DeleteName(name)
+                end
+            end
+            if R.set[name] == nil then
+                if CreateOne(col, row, blockType, sprite, cover) then return 1 end
+            else
+-- 贴图没变也要同步"这格现在是不是遮罩封面"：
+-- 本体从被盖住变成暴露（旁边挖开）要让动画重新接管，反过来要退出动画表，
+-- 否则 TickAnimation 会把盖好的岩石又换回本体帧。
+                if cover == true then
+                    R.animated[name] = nil
+                elseif IsAnimated(blockType) then
+                    R.animated[name] = blockType
+                end
+            end
+        end
+    else
+-- 空气格：先兜底删掉可能残留的方块控件（删除事件丢了 / 上一局残影），
+-- 否则被洞穴挖掉的矿会一直留在屏幕上
+        local name = ControlName(col, row)
+        if R.set[name] ~= nil then DeleteName(name) end
+-- 所在封闭区域用岩石贴图填底（地下遮罩）；区域还没算到的格子顺手排懒种子，
+-- 预算内渐进算，算完下一轮扫描自然补上
+        if R.maskEnabled then
+            if UpdateMask(col, row) then return 1 end
+            MaskSeed(col, row, false)
+        end
+    end
+    return 0
+end
+-- 整遍复核的一个切片：从上次游标处扫视野，单帧最多扫 scanMax 格、新建 budgetPerFrame 个控件，
+-- 没扫完的留给下一帧（R.scanLeft 记剩余格数）。返回本次新建的控件数
+local function ScanPass(rect)
     local colFrom, colTo, rowFrom, rowTo = rect[1], rect[2], rect[3], rect[4]
     local width = colTo - colFrom + 1
     local height = rowTo - rowFrom + 1
-    if width < 1 or height < 1 then return 0 end
+    if width < 1 or height < 1 then
+        R.scanLeft = 0
+        return 0
+    end
     local total = width * height
     local budget = R.budgetPerFrame
     if budget > total then budget = total end
+    local limit = R.scanMax
+    if limit > R.scanLeft then limit = R.scanLeft end
+    if limit > total then limit = total end
     local built = 0
     local scanned = 0
-    while scanned < total and built < budget do
+    while scanned < limit and built < budget do
         local offset = R.scanRow * width + R.scanCol
         if offset >= total then
             R.scanCol = 0
@@ -1433,56 +1635,7 @@ local function Build(rect)
         end
         local dc = offset % width
         local dr = math.floor(offset / width)
-        local col = colFrom + dc
-        local row = rowFrom + dr
-        local blockType = Store.At(col, row)
-        if blockType ~= 0 then
--- 每格都算一次"最终贴图"：矿被石头盖住时贴图会随透视模式、
--- 鼠标位置、旁边有没有被挖开而变化，所以已经画过的格子也要复核。
--- 动画方块（下界传送门）的贴图名还叠加当前帧号。
-            local sprite, cover = SpriteFor(col, row, blockType)
-            if sprite ~= nil then
--- 遮罩贴图不是方块本体：套帧动画只会拼出不存在的贴图名（本体被盖成岩石时）
-                if cover ~= true then sprite = AnimSprite(col, row, blockType, sprite) end
-                local name = ControlName(col, row)
--- 这一格若有残留的地下遮罩，先清掉：现在这里是实心方块
-                local mname = MaskName(col, row)
-                if R.set[mname] ~= nil then DeleteName(mname) end
-                if R.set[name] ~= nil and R.sprite[name] ~= sprite then
-                    if IsAnimated(blockType) then
--- 动画方块换帧很频繁，只换贴图不删建；失败（接口缺失等）退回重建
-                        SetSpriteOnControl(name, sprite)
-                    else
-                        DeleteName(name)
-                    end
-                end
-                if R.set[name] == nil then
-                    if CreateOne(col, row, blockType, sprite, cover) then
-                        built = built + 1
-                    end
-                else
--- 贴图没变也要同步"这格现在是不是遮罩封面"：
--- 本体从被盖住变成暴露（旁边挖开）要让动画重新接管，反过来要退出动画表，
--- 否则 TickAnimation 会把盖好的岩石又换回本体帧。
-                    if cover == true then
-                        R.animated[name] = nil
-                    elseif IsAnimated(blockType) then
-                        R.animated[name] = blockType
-                    end
-                end
-            end
-        else
--- 空气格：先兜底删掉可能残留的方块控件（删除事件丢了 / 上一局残影），
--- 否则被洞穴挖掉的矿会一直留在屏幕上
-            local name = ControlName(col, row)
-            if R.set[name] ~= nil then DeleteName(name) end
--- 所在封闭区域用岩石贴图填底（地下遮罩）；区域还没算到的格子顺手排懒种子，
--- 预算内渐进算，算完下一轮扫描自然补上
-            if R.maskEnabled then
-                if UpdateMask(col, row) then built = built + 1 end
-                MaskSeed(col, row, false)
-            end
-        end
+        built = built + BuildCell(colFrom + dc, rowFrom + dr)
         R.scanCol = R.scanCol + 1
         if R.scanCol >= width then
             R.scanCol = 0
@@ -1490,6 +1643,58 @@ local function Build(rect)
             if R.scanRow >= height then R.scanRow = 0 end
         end
         scanned = scanned + 1
+    end
+    R.scanLeft = R.scanLeft - scanned
+    if R.scanLeft <= 0 then
+        R.scanLeft = 0
+        R.scanCol = 0
+        R.scanRow = 0
+    end
+    return built
+end
+-- 视口平移 / 缩放的增量处理：只画新进入视野的条带，离开视野的交给 Cull。
+-- o1..o4 = 旧视野，其余为新视野。返回新建立的控件数；
+-- 条带太大（例如大幅拉远）或两块视野不相交时返回 nil，改走整遍扫描
+local function ShiftView(o1, o2, o3, o4, colFrom, colTo, rowFrom, rowTo)
+    local built = 0
+    if not R.viewValid or colTo < o1 or colFrom > o2 or rowTo < o3 or rowFrom > o4 then
+        return nil
+    end
+    local l1 = colFrom
+    local l2 = (o1 - 1 < colTo) and (o1 - 1) or colTo
+    local r1 = (o2 + 1 > colFrom) and (o2 + 1) or colFrom
+    local r2 = colTo
+    local t1 = (o1 > colFrom) and o1 or colFrom
+    local t2 = (o2 < colTo) and o2 or colTo
+    local t3 = rowFrom
+    local t4 = (o3 - 1 < rowTo) and (o3 - 1) or rowTo
+    local b3 = (o4 + 1 > rowFrom) and (o4 + 1) or rowFrom
+    local b4 = rowTo
+    local cells = 0
+    if l2 >= l1 then cells = cells + (l2 - l1 + 1) * (rowTo - rowFrom + 1) end
+    if r2 >= r1 then cells = cells + (r2 - r1 + 1) * (rowTo - rowFrom + 1) end
+    if t4 >= t3 then cells = cells + (t2 - t1 + 1) * (t4 - t3 + 1) end
+    if b4 >= b3 then cells = cells + (t2 - t1 + 1) * (b4 - b3 + 1) end
+    if cells > R.scanMax then return nil end
+    if l2 >= l1 then
+        for col = l1, l2 do
+            for row = rowFrom, rowTo do built = built + BuildCell(col, row) end
+        end
+    end
+    if r2 >= r1 then
+        for col = r1, r2 do
+            for row = rowFrom, rowTo do built = built + BuildCell(col, row) end
+        end
+    end
+    if t4 >= t3 then
+        for row = t3, t4 do
+            for col = t1, t2 do built = built + BuildCell(col, row) end
+        end
+    end
+    if b4 >= b3 then
+        for row = b3, b4 do
+            for col = t1, t2 do built = built + BuildCell(col, row) end
+        end
     end
     return built
 end
@@ -1499,12 +1704,51 @@ function R.Frame(colFrom, colTo, rowFrom, rowTo)
     if type(AddSpriteControl) ~= "function" then return 0 end
 -- 先消化遮罩区域种子（预算内），再按新账本画
     ProcessSeeds()
-    R.viewRect[1] = colFrom
-    R.viewRect[2] = colTo
-    R.viewRect[3] = rowFrom
-    R.viewRect[4] = rowTo
-    Cull(R.viewRect)
-    return Build(R.viewRect)
+    local rect = R.viewRect
+    local moved = (rect[1] ~= colFrom or rect[2] ~= colTo or rect[3] ~= rowFrom or rect[4] ~= rowTo)
+    local rev = Store.rev
+    if rev ~= R.scanRev then
+        R.scanRev = rev
+        R.scanDirty = true
+    end
+    local built = 0
+    if moved then
+        local grown = ShiftView(rect[1], rect[2], rect[3], rect[4], colFrom, colTo, rowFrom, rowTo)
+        rect[1], rect[2], rect[3], rect[4] = colFrom, colTo, rowFrom, rowTo
+        if grown == nil then
+            R.scanDirty = true
+        else
+            built = grown
+        end
+        R.viewValid = true
+        R.cullLeft = 1 + math.ceil(#R.list / (R.deletePerFrame * 2))
+    end
+    if R.retryIn > 0 then
+        R.retryIn = R.retryIn - 1
+        if R.retryIn == 0 then R.scanDirty = true end
+    end
+    if R.scanDirty then
+        R.scanDirty = false
+        R.scanLeft = (colTo - colFrom + 1) * (rowTo - rowFrom + 1)
+        R.scanFail = false
+    end
+    if R.cullLeft > 0 then
+        R.cullLeft = R.cullLeft - 1
+-- 这一帧删满了：离开视野的控件还没清完，下一帧接着剔除
+        if Cull(rect) >= R.deletePerFrame then R.cullLeft = R.cullLeft + 1 end
+    end
+    if R.scanLeft > 0 then
+        built = built + ScanPass(rect)
+        if R.scanLeft <= 0 then
+-- 一遍扫完：顺手跑一次剔除，把扫描数组里已删控件的残影压实
+            R.cullLeft = 1
+            if R.scanFail == true then
+-- 这一整遍有控件没建出来（贴图名暂时对不上等）：隔一会儿再整遍重试
+                R.retryIn = 30
+            end
+        end
+    end
+    return built
 end
 -- script.lua 的 Update 每物理帧同步共享帧号：动画帧号从这里推，全端一致
 function R.SetFrame(frame)

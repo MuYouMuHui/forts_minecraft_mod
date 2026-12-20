@@ -33,10 +33,16 @@ local DEFAULTS = {
     Sprite = "MCF_GRID_TEX",
     LightRadiusCells = 2,
     MaxLights = 8,
-    MaxRects = 192,
+    MaxRects = 256,
     TileCells = 12,
     WorldMarginCells = 8,
     ToastSeconds = 2,
+-- 矿洞：岩层深处透明度（白天 / 新月夜）、每档递增量、天光延伸格数
+    CaveEnabled = true,
+    CaveAlpha = 200,
+    CaveNightAlpha = 240,
+    CaveStep = 30,
+    CaveLightCells = 5,
 }
 -- 调试光快捷键 id（与 keybinds.lua / input.lua / hotkeys.lua 对应）
 N.ActionId = "night_light"
@@ -299,6 +305,32 @@ function N.AlphaFor(frame)
     if a < 0 then a = 0 end
     if a > 255 then a = 255 end
     return a
+end
+-- 读矿洞配置数值（缺项 / 非法值回落兜底）
+local function CaveNum(key, fallback)
+    local cave = (type(C) == "table") and C.Cave or nil
+    local v = nil
+    if type(cave) == "table" then v = tonumber(cave[key]) end
+    if v == nil then v = fallback end
+    return v
+end
+-- 矿洞是否参与（配置总开关）
+local function CaveEnabled()
+    local cave = (type(C) == "table") and C.Cave or nil
+    if type(cave) == "table" and cave.Enabled == false then return false end
+    return true
+end
+-- 矿洞岩层深处的黑幕透明度（0-255 字节）：白天 = Cave.Alpha；
+-- 夜间在"满月 Cave.Alpha ~ 新月 Cave.NightAlpha"之间按月相线性，并随黑夜程度从白天值过渡过去
+function N.CaveAlphaFor(frame)
+    if not CaveEnabled() then return 0 end
+    local day = CaveNum("Alpha", DEFAULTS.CaveAlpha)
+    local night = CaveNum("NightAlpha", DEFAULTS.CaveNightAlpha)
+    if day < 0 then day = 0 elseif day > 255 then day = 255 end
+    if night < 0 then night = 0 elseif night > 255 then night = 255 end
+    local d = N.DarknessFor(frame)
+    local _, illum = N.MoonPhaseFor(frame)
+    return math.floor(day + (night - day) * illum * d + 0.5)
 end
 -- 把 pid 规整成共同表里的键（字符串形式，避免数字 / 字符串键差异）
 local function PidKey(pid)
@@ -866,9 +898,12 @@ end
 -- alpha = 当前应显示的黑幕透明度（0 表示不用画）；lights = 需要镂空的世界矩形列表
 function N.MaskState()
     local alpha = 0
+    local caveAlpha = 0
+    local frameNow = nil
     if C.Enabled ~= false
         and type(MCF) == "table" and MCF.lastFrame ~= nil
         and type(data) == "table" and tonumber(data.mcfFrame) ~= nil then
+        frameNow = tonumber(data.mcfFrame)
         local loading = false
         if type(Grid) == "table" and type(Grid.Load) == "table" then
             local Load = Grid.Load
@@ -876,7 +911,10 @@ function N.MaskState()
                 loading = true
             end
         end
-        if not loading then alpha = N.AlphaFor(tonumber(data.mcfFrame)) end
+        if not loading then
+            alpha = N.AlphaFor(frameNow)
+            caveAlpha = N.CaveAlphaFor(frameNow)
+        end
     end
     local lights = {}
     if alpha > 0 then
@@ -902,6 +940,12 @@ function N.MaskState()
     if tileCells < 1 then tileCells = 12 end
     local maxRects = math.floor(Num("MaxRects", DEFAULTS.MaxRects))
     if maxRects < 1 then maxRects = 1 end
+    local caveStep = CaveNum("Step", DEFAULTS.CaveStep)
+    if caveStep < 0 then caveStep = 0 elseif caveStep > 255 then caveStep = 255 end
+    local caveCells = math.floor(CaveNum("LightCells", DEFAULTS.CaveLightCells))
+    if caveCells < 0 then caveCells = 0 elseif caveCells > 64 then caveCells = 64 end
+    local caveDay = CaveNum("Alpha", DEFAULTS.CaveAlpha)
+    if caveDay < 1 then caveDay = 1 end
     return {
         ok = true,
         alpha = alpha,
@@ -911,6 +955,13 @@ function N.MaskState()
         sprite = C.Sprite or DEFAULTS.Sprite,
         lights = lights,
         blockLight = BlockLightState((alpha > 0) and CollectHeldTorchLights() or nil),
+        cave = {
+            enabled = CaveEnabled(),
+            alpha = caveAlpha,
+            step = caveStep,
+            cells = caveCells,
+            ref = caveDay,
+        },
     }
 end
 -- ===== 天空盒（引擎特效层）=====

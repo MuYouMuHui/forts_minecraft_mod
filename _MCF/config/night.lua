@@ -14,7 +14,7 @@ Grid.config.Night = {
     Sprite = "MCF_GRID_TEX", -- 黑色图层用的纯白贴图（乘黑色 = 纯黑）/ white sprite for black rects
     LightRadiusCells = 2,    -- 调试光半径（格）：2 = 以玩家所在格为中心 5x5 格 / debug light radius in cells
     MaxLights = 8,           -- 同时参与镂空的最多调试光数量（性能上限）/ max lights rendered
-    MaxRects = 192,          -- 黑色矩形控件池上限（性能上限）/ max black rects pool
+    MaxRects = 256,          -- 黑色矩形控件池上限（基础层 + 矿洞加深层共用）/ max black rects pool
     TileCells = 12,          -- 黑幕单块最大边长（格）：12 格 = 1536 世界单位 < 2048 / max mask tile edge in cells
     WorldMarginCells = 8,    -- 调试光裁剪用的世界框在网格四周外扩格数 / world bound margin cells
     ToastSeconds = 2,        -- 调试提示停留秒数 / toast duration in seconds
@@ -36,6 +36,14 @@ Grid.config.Night = {
         Phases = 8,              -- 月相数（0 新月 / 4 满月）/ phase count
         MinAlphaScale = 0.60,    -- 满月时深夜黑幕透明度倍率 / full moon alpha scale
         MaxAlphaScale = 1.00,    -- 新月时深夜黑幕透明度倍率 / new moon alpha scale
+    },
+    -- 矿洞（主世界岩层范围内，白天也生效）：岩层顶格往下逐格变暗；岩石背景由 _MCF_world 按同一范围绘制
+    Cave = {
+        Enabled = true,          -- 矿洞黑暗总开关 / cave darkness switch
+        Alpha = 200,             -- 岩层深处的黑幕透明度：白天与满月夜相同，也是递增比例的基准 / deep alpha by day
+        NightAlpha = 240,        -- 新月深夜岩层深处的黑幕透明度 / deep alpha on new-moon night
+        Step = 30,               -- 从岩层顶格往下每一档递增的透明度 / alpha added per depth step
+        LightCells = 5,          -- 天光延伸进岩层的格数：这些档位逐格变暗，更深固定为深处值 / sky light reach in cells
     },
     -- 太阳 / 月亮 / 晨昏霞光（引擎特效层，跟随相机视野铺在天空弧线上；同贴图共用 1 个特效，靠 SetEffectPosition 移动）
     Celestial = {
