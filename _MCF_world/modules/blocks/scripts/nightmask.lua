@@ -841,15 +841,17 @@ local function CellOpaque(col, row)
 end
 -- 某一格的黑幕分类：-1 = 地表档（全屏透明度），0 = 留空（受光 / 调试光），
 -- 1..cells = 岩层带内的空气格（按深度档），cells + 1 = 岩层深处。lightCells = 调试光矩形的格坐标范围
+-- 受光先判：地表和岩层里的受光格都要从黑幕镂空（方块着色公式按"不受黑幕覆盖"设计，
+-- 地表受光格若还盖着全屏黑幕，会被着色再压一次 → 手持火把周围比不拿火把还黑）
 local function CaveCellCode(col, row, lightCells)
     local depth = RK.DepthClass(col, row)
-    if depth <= 0 then return -1 end
     if LevelAt(col, row) > 0 then return 0 end
     local i -- 调试光矩形索引
     for i = 1, #lightCells do
         local lc = lightCells[i]
         if col >= lc[1] and col <= lc[3] and row >= lc[2] and row <= lc[4] then return 0 end
     end
+    if depth <= 0 then return -1 end
     local cells = NM.state.cave.cells -- 天光延伸格数
     if depth > cells then return cells + 1 end
     if CellOpaque(col, row) then return -1 end

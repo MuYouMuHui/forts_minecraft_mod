@@ -588,8 +588,10 @@ function Terrain.Sample.BuildContext(cells)
                             if caveMask ~= nil then
                                 caveCell = caveMask[col * rowsTotal + cellRow + 1]
                             end
+    -- 岩层标记（dirt / stone / deepslate）是生成期地层快照：每种地形方块（含液体）都按所在土层记，
+    -- 方块模块据此算矿洞背景与深度档，自然结构挖空 / 替换后仍按原地层画
                             if r == 1 and i < pondDepth then
-                                Blocks.Place(col, cellRow, waterId) -- [Codex 2026-11-20]
+                                Blocks.Place(col, cellRow, waterId, "dirt") -- [Codex 2026-11-20]
                                 waterPlaced = waterPlaced + 1
                                 lastDeep = false
                             elseif i == 0 then
@@ -600,7 +602,7 @@ function Terrain.Sample.BuildContext(cells)
                                 else
     -- 每段的最顶格都铺草：浮空岛、主地形、洞穴地板各自有草皮
     -- 用这一列所属群系的草皮（群系模组按列给的 id）
-                                    Blocks.Place(col, cellRow, GrassFor(col))
+                                    Blocks.Place(col, cellRow, GrassFor(col), "dirt")
                                     grassPlaced = grassPlaced + 1
                                     surfaceCells = surfaceCells + 1
                                     lastDeep = false
@@ -609,7 +611,7 @@ function Terrain.Sample.BuildContext(cells)
                                 if caveCell == 2 then
                                     cavePlaced = cavePlaced + 1
                                 else
-                                    Blocks.Place(col, cellRow, dirtId)
+                                    Blocks.Place(col, cellRow, dirtId, "dirt")
                                     dirtPlaced = dirtPlaced + 1
                                 end
                                 lastDeep = false
@@ -648,7 +650,7 @@ function Terrain.Sample.BuildContext(cells)
                                     end
                                 end
                                 if isBedrock then
-                                    Blocks.Place(col, cellRow, bedrockId)
+                                    Blocks.Place(col, cellRow, bedrockId, "deepslate")
                                     bedrockPlaced = bedrockPlaced + 1
                                     lastDeep = false
                                 elseif caveCell then
@@ -665,11 +667,11 @@ function Terrain.Sample.BuildContext(cells)
     -- 水囊：池心 + 椭圆判定（和岩浆同一套），边缘是圆滑的一汪水
                                     if waterId ~= 0 and waterRatio > 0
                                         and WaterPoolAt(col, cellRow) then
-                                        Blocks.Place(col, cellRow, waterId)
+                                        Blocks.Place(col, cellRow, waterId, "stone")
                                         waterPlaced = waterPlaced + 1
                                         lastDeep = false
                                     else
-                                        Blocks.Place(col, cellRow, stoneId)
+                                        Blocks.Place(col, cellRow, stoneId, "stone")
                                         stonePlaced = stonePlaced + 1
                                         lastDeep = false
                                     end
@@ -680,11 +682,11 @@ function Terrain.Sample.BuildContext(cells)
                                     local fromBottom = run.len - 1 - i
                                     if lavaCol and reachesBottom and fromBottom >= bedrockMax
                                         and LavaPoolAt(col, cellRow, endRow) then
-                                        Blocks.Place(col, cellRow, lavaId)
+                                        Blocks.Place(col, cellRow, lavaId, "deepslate")
                                         lavaPlaced = lavaPlaced + 1
                                         lastDeep = true
                                     else
-                                        Blocks.Place(col, cellRow, lastDeep and deepslateId or deepslateTopId)
+                                        Blocks.Place(col, cellRow, lastDeep and deepslateId or deepslateTopId, "deepslate")
                                         deepPlaced = deepPlaced + 1
                                         lastDeep = true
                                     end
@@ -711,14 +713,14 @@ function Terrain.Sample.BuildContext(cells)
                             local tail = gap - k
                             local thickness = BedrockThickness(col, cellRow)
                             if bedrockId ~= 0 and thickness > 0 and tail < thickness then
-                                Blocks.Place(col, cellRow, bedrockId)
+                                Blocks.Place(col, cellRow, bedrockId, "deepslate")
                                 bedrockPlaced = bedrockPlaced + 1
                             elseif lavaCol and LavaPoolAt(col, cellRow, endRow) then
     -- 补底段同样用池子判定（不再是"紧贴基岩上方整层铺满"）
-                                Blocks.Place(col, cellRow, lavaId)
+                                Blocks.Place(col, cellRow, lavaId, "deepslate")
                                 lavaPlaced = lavaPlaced + 1
                             else
-                                Blocks.Place(col, cellRow, deepslateId)
+                                Blocks.Place(col, cellRow, deepslateId, "deepslate")
                                 deepPlaced = deepPlaced + 1
                             end
                         end
@@ -744,12 +746,12 @@ function Terrain.Sample.BuildContext(cells)
     -- 引擎没提供 IsPointInGround 时的退路：基本横着的边直接按草块铺
                     if cell.flat then
                         surfaceCells = surfaceCells + 1
-                        Blocks.Place(col, row, GrassFor(col))
+                        Blocks.Place(col, row, GrassFor(col), "dirt")
                         grassPlaced = grassPlaced + 1
                         for d = 1, depth do
                             local soilRow = row - skyStep * d
                             if not __MCF_SCOPE.GridGrid.InRange(col, soilRow) then break end
-                            Blocks.Place(col, soilRow, dirtId)
+                            Blocks.Place(col, soilRow, dirtId, "dirt")
                             dirtPlaced = dirtPlaced + 1
                         end
                     end
@@ -787,7 +789,7 @@ function Terrain.Sample.BuildContext(cells)
     -- 洞顶、倒悬：放土块，往地形里侧铺
                             fillStep = skyStep
                         end
-                        Blocks.Place(bestCol, bestRow, blockId)
+                        Blocks.Place(bestCol, bestRow, blockId, "dirt")
                         if Blocks.IsGrassType(blockId) then
                             grassPlaced = grassPlaced + 1
                         else
@@ -798,7 +800,7 @@ function Terrain.Sample.BuildContext(cells)
                                 local soilRow = bestRow + fillStep * d
                                 if not __MCF_SCOPE.GridGrid.InRange(bestCol, soilRow) then break end
                                 if not GroundAt(bestCol, soilRow) then break end
-                                Blocks.Place(bestCol, soilRow, dirtId)
+                                Blocks.Place(bestCol, soilRow, dirtId, "dirt")
                                 dirtPlaced = dirtPlaced + 1
                             end
                         end

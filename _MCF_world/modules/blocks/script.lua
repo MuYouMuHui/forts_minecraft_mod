@@ -119,6 +119,10 @@ local function LoadLayout()
     end
     local hadRows = Grid.rows or 0
     if not Grid.SetLayout(layout) then return false end
+-- 生成期岩层快照（自然结构挖空之前录下的原始地层顶格）：矿洞背景 / 深度档按它兜底
+    if type(Rock) == "table" and type(Rock.SetStrata) == "function" then
+        Rock.SetStrata(layout.strataRock, layout.strataDeep, layout.strataDirt)
+    end
 -- 行号增大的方向是不是"下"：液体流向要按它判断下方那一格
     if layout.skyStep ~= nil then
         Render.SetDownSign(-(tonumber(layout.skyStep) or -1))

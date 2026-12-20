@@ -4,7 +4,7 @@
 local Place = {}
 Structure.Place = Place
 -- 岩层白名单：cell[4] 只允许这两种值，别把"角色"当成岩层写进方块表
-local LAYER_OK = { stone = true, deepslate = true }
+local LAYER_OK = { stone = true, deepslate = true, dirt = true }
 function Place.CleanLayer(layer)
     if type(layer) == "string" and LAYER_OK[layer] == true then return layer end
     return nil

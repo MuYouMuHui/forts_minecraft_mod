@@ -3,6 +3,8 @@
 -- Data arrives as run length segments from the framework (one segment = a
 -- vertical run of the same block type), so a whole map costs only a few
 -- thousand numbers over CallScript instead of one entry per block.
+-- 岩层标记 layer 是格子属性（生成期地层快照）：方块被挖掉 / 换成别的方块时标记保留，
+-- 矿洞背景与深度档继续按原地层计算。
 MCFBlocks = MCFBlocks or {}
 local S = {}
 MCFBlocks.Store = S
@@ -77,6 +79,7 @@ function S.LoadSegment(col, rowFrom, count, blockType, layer)
 end
 -- 单格写入（群系模组后加的方块、草皮变化走这里）
 --  和 LoadSegment 不同，这里会覆盖已有类型：一格从草变成别的草要换得掉。
+--  layer 为 nil 时保留该格已有的岩层标记（地层是格子的属性，不随方块改变）。
 function S.SetCell(col, row, blockType, layer)
     if S.stride < 1 then return false end
     if not Util.IsFinite(col) or not Util.IsFinite(row) then return false end
@@ -84,18 +87,10 @@ function S.SetCell(col, row, blockType, layer)
     if type(blockType) ~= "number" or blockType == 0 then return false end
     local idx = S.Index(col, row)
     local changed = (S.type[idx] ~= blockType)
-    if layer ~= nil then
-        if S.layer[idx] ~= layer then changed = true end
-    elseif S.layer[idx] ~= nil then
-        changed = true
-    end
+    if layer ~= nil and S.layer[idx] ~= layer then changed = true end
     if S.type[idx] == nil then S.count = S.count + 1 end
     S.type[idx] = blockType
-    if layer ~= nil then
-        S.layer[idx] = layer
-    else
-        S.layer[idx] = nil
-    end
+    if layer ~= nil then S.layer[idx] = layer end
     if changed then S.rev = (S.rev or 0) + 1 end
     return true
 end
@@ -104,7 +99,7 @@ function S.Remove(col, row)
     local idx = S.Index(col, row)
     if S.type[idx] == nil then return false end
     S.type[idx] = nil
-    S.layer[idx] = nil
+-- 岩层标记不清：挖空 / 自然结构挖空后，矿洞背景仍按原地层来画
     S.count = S.count - 1
     S.rev = (S.rev or 0) + 1
     return true

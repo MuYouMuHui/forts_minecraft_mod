@@ -917,7 +917,8 @@ function N.MaskState()
         end
     end
     local lights = {}
-    if alpha > 0 then
+-- 白天有矿洞加深层时调试光也要镂空
+    if alpha > 0 or caveAlpha > 0 then
         local box = WorldBox()
         if box ~= nil and CollectLights(box) then
             local i
@@ -954,7 +955,8 @@ function N.MaskState()
         maxRects = maxRects,
         sprite = C.Sprite or DEFAULTS.Sprite,
         lights = lights,
-        blockLight = BlockLightState((alpha > 0) and CollectHeldTorchLights() or nil),
+-- 白天矿洞里的手持火把也是光源：有矿洞加深层时同样要收集
+        blockLight = BlockLightState((alpha > 0 or caveAlpha > 0) and CollectHeldTorchLights() or nil),
         cave = {
             enabled = CaveEnabled(),
             alpha = caveAlpha,

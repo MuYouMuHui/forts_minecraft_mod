@@ -5,6 +5,46 @@ local GridGrid = Grid.Grid
 local Util = Grid.Utils
 -- 一批多少列。列数越大，传输次数越少，但单次表越大。
 Bridge.BATCH_COLUMNS = 64
+-- 生成期岩层快照：在自然结构挖空之前，把每列最靠天空的 岩石 / 深板岩 / 泥土 标记格压成
+-- "col,row;col,row;" 文本（地层标记不随挖空清除，快照 = 原始地形地层），方块模块的矿洞背景与深度档靠它兜底
+local function StrataText(dim)
+    local empty = { rock = "", deep = "", dirt = "" } -- 没有快照时的空文本
+    local rows = math.floor(tonumber(GridGrid.rows) or 0) -- 网格行数
+    local cols = math.floor(tonumber(GridGrid.columns) or 0) -- 网格列数
+    if type(Blocks.SyncLayout) == "function" then Blocks.SyncLayout() end
+    if rows < 1 or cols < 1 or Blocks.stride ~= rows then return empty end
+    local skyStep = -1 -- 天空在哪一头：-1 = 行号小的一头是天空
+    if type(Terrain) == "table" and type(Terrain.Sample) == "table" then
+        local v = tonumber(Terrain.Sample.skyStep)
+        if v == 1 then skyStep = 1 end
+    end
+    local startRow, step = 0, 1 -- 从天空一侧往地心扫描的起点与步长
+    if skyStep == 1 then startRow, step = rows - 1, -1 end
+    local parts = { rock = {}, deep = {}, dirt = {} } -- 三类地层的 "col,row" 片段
+    Blocks.WithViewDim(dim, function()
+        local stride = Blocks.stride -- 列索引步长（= 行数）
+        local layers = Blocks.layer -- 当前维度的岩层标记表
+        local col, row, layer, top, deep, dirt -- 列 / 行 / 当前格标记 / 三个顶格
+        for col = 0, cols - 1 do
+            top, deep, dirt = nil, nil, nil
+            row = startRow
+            while row >= 0 and row < rows do
+                layer = layers[col * stride + row + 1]
+                if layer ~= nil then
+                    if top == nil and (layer == "stone" or layer == "deepslate") then top = row end
+                    if deep == nil and layer == "deepslate" then deep = row end
+                    if dirt == nil and layer == "dirt" then dirt = row end
+                    if top ~= nil and deep ~= nil and dirt ~= nil then break end
+                end
+                row = row + step
+            end
+            if top ~= nil then parts.rock[#parts.rock + 1] = col .. "," .. top end
+            if deep ~= nil then parts.deep[#parts.deep + 1] = col .. "," .. deep end
+            if dirt ~= nil then parts.dirt[#parts.dirt + 1] = col .. "," .. dirt end
+        end
+    end)
+    return { rock = table.concat(parts.rock, ";"), deep = table.concat(parts.deep, ";"), dirt = table.concat(parts.dirt, ";") }
+end
 -- 布局：模块靠这些数把方块摆到和框架完全一致的格子里
 function Bridge.Layout(args)
     local batches = 0
@@ -26,6 +66,7 @@ function Bridge.Layout(args)
             end
         end
     end
+    local strata = StrataText(dim) -- 生成期岩层快照文本（岩石 / 深板岩 / 泥土的每列顶格）
     return {
         columns = GridGrid.columns,
         rows = GridGrid.rows,
@@ -42,6 +83,10 @@ function Bridge.Layout(args)
 -- 天空在哪一头：-1 = 行号小的那一头是天空（surface 从 row 0 往下找），
 -- +1 = 行号大的那一头是天空。群系模组靠这个判断"地表在哪一格"。
         skyStep = Terrain.Sample.skyStep or -1,
+-- 生成期岩层快照（"col,row;..."）：自然结构挖空之前录下的原始地层，矿洞背景按它兜底
+        strataRock = strata.rock,
+        strataDeep = strata.deep,
+        strataDirt = strata.dirt,
     }
 end
 -- 方块定义：类型 id -> 贴图名（模块要自己建控件，必须知道贴图）

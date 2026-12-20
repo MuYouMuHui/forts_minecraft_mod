@@ -965,7 +965,7 @@ function Blocks.Remove(col, row, silent, source, heldTool, heldEnch)
         Grid.BlockSync.Remember(Blocks.viewDim, col, row, "")
     end
     Blocks.type[idx] = nil
-    Blocks.layer[idx] = nil
+-- 岩层标记不随方块删除清空：它是地层快照，挖空后矿洞背景 / 深度档仍按原地层计算
     Blocks.id[idx] = nil
     Blocks.count = Blocks.count - 1
     local oldCount = Blocks.typeCount[old] or 0
@@ -1035,8 +1035,8 @@ function Blocks.ClearAllDims()
     Blocks.Clear()
 end
 -- 整张方块表 <-> data（重进游戏不重置地图）
-local LAYER_TO_ID = { stone = 1, deepslate = 2 }
-local ID_TO_LAYER = { [1] = "stone", [2] = "deepslate" }
+local LAYER_TO_ID = { stone = 1, deepslate = 2, dirt = 3 }
+local ID_TO_LAYER = { [1] = "stone", [2] = "deepslate", [3] = "dirt" }
 -- 把当前方块表导出成游程字符串；布局不对返回 nil
 function Blocks.ExportTerrain()
     if Blocks.stride < 1 or Blocks.stride ~= GridGrid.rows then return nil end
@@ -1128,14 +1128,17 @@ function Blocks.ImportTerrain(text)
             if idx > total then break end
             local col = math.floor((idx - 1) / rows)
             local row = (idx - 1) % rows
-            if t > 0 and col < GridGrid.columns and row < GridGrid.rows then
+            if col < GridGrid.columns and row < GridGrid.rows then
                 local cur = idx  -- rows 相同 => 索引与存档完全一致
-                Blocks.type[cur] = t
+-- 空气格也要还原岩层标记：地层快照随存档走，被挖空 / 自然结构挖空的格子不能丢
                 if layer ~= nil then Blocks.layer[cur] = layer end
-                Blocks.id[cur] = Blocks.nextId
-                Blocks.nextId = Blocks.nextId + 1
-                Blocks.count = Blocks.count + 1
-                Blocks.typeCount[t] = (Blocks.typeCount[t] or 0) + 1
+                if t > 0 then
+                    Blocks.type[cur] = t
+                    Blocks.id[cur] = Blocks.nextId
+                    Blocks.nextId = Blocks.nextId + 1
+                    Blocks.count = Blocks.count + 1
+                    Blocks.typeCount[t] = (Blocks.typeCount[t] or 0) + 1
+                end
             end
             idx = idx + 1
         end

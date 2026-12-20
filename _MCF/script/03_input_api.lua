@@ -3,7 +3,7 @@ local __MCF_SCOPE = MCFModules.core_entry -- 本机模块上下文
 -- 岩层白名单：cell[4] 只允许这两种值。
 -- 群系模组在同一位上放的是"角色"（log / leaves），跨模组传过来必须先过滤，
 -- 否则 "log" 会被当成岩层写进 Blocks.layer，导出时按未知岩层静默丢成 0。
-local LAYER_OK = { stone = true, deepslate = true }
+local LAYER_OK = { stone = true, deepslate = true, dirt = true }
 local function CleanLayer(layer)
     if type(layer) == "string" and LAYER_OK[layer] == true then return layer end
     return nil
