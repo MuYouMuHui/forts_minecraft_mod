@@ -25,6 +25,10 @@ NM.MAX_CAVE_CLASSES = 13  -- 矿洞深度档上限（天光延伸格数 + 深处
 NM.legacyCleaned = false
 NM.pool = {}
 NM.retired = {}
+NM.spare = {}             -- 隐藏备用控件池（同一代次内几何变化时挪位置复用，避免整批删建）
+NM.nameSeq = 0            -- 本代次内控件名序号（新建控件时递增）
+NM.genVerified = false    -- 本代次首块是否已核实建成
+NM.tileCache = nil        -- 瓦片分类缓存（{ key = 输入版本键, tiles = { "tx:ty" -> 缓存项 } }）
 NM.gen = 0                -- 当前控件名代次号
 NM.genTotal = 0           -- 累计重建次数
 NM.genReused = false      -- 代次号是否已经回绕过
@@ -299,9 +303,18 @@ function NM.Clear()
             if r ~= nil and r.exists == true then touched = touched + 1 end
             RemoveOrRetire(r)
         end
+        local spare = NM.spare -- 隐藏备用控件一并删掉
+        NM.spare = {}
+        for i = 1, #spare do
+            local r = spare[i]
+            if r ~= nil and r.exists == true then touched = touched + 1 end
+            RemoveOrRetire(r)
+        end
         CleanupRetired(true)
     end)
     NM.pool = {}
+    NM.nameSeq = 0
+    NM.tileCache = nil -- 换图 / 换维度：瓦片分类缓存一并作废
     NM.activeCount = 0
     NM.lastAlpha = nil
     NM.lastCreated = nil
@@ -337,11 +350,15 @@ function NM.HideAll()
     end
     if ApplyTints ~= nil then ApplyTints(0, BL.holeRects) end
 end
--- 建第 i 个黑幕控件（带最终位置 / 尺寸，建成即可见）；必须在 WithFrame 内调用。
--- 只核实第一块是否真的建成：贴图名 / 引擎接口有问题时第一块就会失败，不必每块都查一遍
-local function EnsureRect(i, x, y, w, h)
+-- 下一代控件名：代次号 + 本代内递增序号（池里挪动 / 追加新建也保证名字唯一）；必须在 WithFrame 内调用
+local function NextName()
+    NM.nameSeq = NM.nameSeq + 1
+    return NM.PREFIX .. tostring(NM.gen) .. "_" .. tostring(NM.nameSeq)
+end
+-- 建一个黑幕控件（带最终位置 / 尺寸，建成即可见）；必须在 WithFrame 内调用。
+-- 只核实本代第一块是否真的建成：贴图名 / 引擎接口有问题时第一块就会失败，不必每块都查一遍
+local function EnsureRect(name, x, y, w, h)
     local S = NM.state
-    local name = NM.PREFIX .. tostring(NM.gen) .. "_" .. tostring(i)
     if NM.genReused and ControlStillExists(name) then
         MCF_Invoke(DeleteControl, "", name)
     end
@@ -350,8 +367,9 @@ local function EnsureRect(i, x, y, w, h)
     local ok, made = MCF_Invoke(AddSpriteControl, "", name, S.sprite, anchor,
         { x = w, y = h, z = 0 }, { x = x, y = y, z = S.layerZ }, true)
     local created = ok and made ~= false
-    if created and i == 1 and type(ControlExists) == "function" then
+    if created and not NM.genVerified and type(ControlExists) == "function" then
         created = ControlStillExists(name)
+        if created then NM.genVerified = true end
     end
     if not created then
         if not NM.warnedCreate then
@@ -363,6 +381,24 @@ local function EnsureRect(i, x, y, w, h)
         return nil
     end
     return { name = name, exists = true, shown = true, alpha = nil, x = x, y = y, w = w, h = h, z = S.layerZ }
+end
+-- 把一个已有黑幕控件挪到新几何（只发确实变了的属性；隐藏的顺手显示回来）；必须在 WithFrame 内调用
+local function MoveRect(r, q)
+    local S = NM.state
+    if r.x ~= q.x or r.y ~= q.y or r.z ~= S.layerZ then
+        if MCF_Invoke(SetControlAbsolutePos, "", r.name, { x = q.x, y = q.y, z = S.layerZ }) ~= false then
+            r.x, r.y, r.z = q.x, q.y, S.layerZ
+        end
+    end
+    if r.w ~= q.w or r.h ~= q.h then
+        if MCF_Invoke(SetControlSize, "", r.name, { x = q.w, y = q.h }) ~= false then
+            r.w, r.h = q.w, q.h
+        end
+    end
+    if r.shown ~= true then
+        if type(ShowControl) == "function" then MCF_Invoke(ShowControl, "", r.name, true) end
+        r.shown = true
+    end
 end
 -- 某一深度档的目标透明度：第 k 档 = 深处值 × min(1, step × k / ref)；超过天光延伸格数的档位直接取深处值
 local function CaveTarget(cls, cave)
@@ -416,7 +452,7 @@ local function ApplyAlphas(items)
     end)
     return changed
 end
--- 整批重建黑幕控件：删掉旧代次，升代次后按最终几何新建，使黑幕排在同一显示帧里最新建出的方块之上
+-- 整批重建黑幕控件：删掉旧代次 + 隐藏备用，升代次后按最终几何新建，使黑幕排在同一显示帧里最新建出的方块之上
 local function RebuildPool(items)
     WithFrame(function()
         CleanupRetired(true)
@@ -425,19 +461,103 @@ local function RebuildPool(items)
         for i = 1, #old do
             RemoveOrRetire(old[i])
         end
+        local spare = NM.spare -- 上一代次的隐藏备用一并清掉
+        NM.spare = {}
+        for i = 1, #spare do
+            RemoveOrRetire(spare[i])
+        end
         NM.pool = {}
         NM.gen = (NM.gen % NM.GEN_WRAP) + 1
         NM.genTotal = NM.genTotal + 1
         if NM.genTotal > NM.GEN_WRAP then NM.genReused = true end
+        NM.nameSeq = 0
+        NM.genVerified = false
         for i = 1, #items do
             local q = items[i]
-            local r = EnsureRect(i, q.x, q.y, q.w, q.h)
+            local r = EnsureRect(NextName(), q.x, q.y, q.w, q.h)
             if r ~= nil then
                 NM.pool[i] = r
             else
                 NM.pool[i] = false
             end
         end
+        NM.activeCount = #items
+    end)
+    NM.lastAlpha = nil
+end
+-- 几何变化（镜头平移 / 缩放 / 光照洞变化）但方块没新建时复用控件池：几何完全相同的原地保留（零引擎调用），
+-- 其余按「未保留的旧控件 → 隐藏备用 → 新建」的顺序挪到新矩形，多出来的藏进备用池（上限 = maxRects），不再整批删建
+local function ApplyGeometry(items)
+    local S = NM.state
+    local maxSpare = Clamp(math.floor(tonumber(S.maxRects) or 192), 1, NM.HARD_MAX_RECTS) -- 备用控件上限
+    WithFrame(function()
+        CleanupRetired(true)
+        local old = NM.pool
+        local oldN = #old
+        local byKey = {} -- 几何签名 -> 旧控件下标列表
+        local i, j, k -- 旧控件 / 新矩形 / 备用候选索引
+        for i = 1, oldN do
+            local r = old[i]
+            if r ~= nil and r ~= false and r.exists == true and r.shown == true then
+                local key = string.format("%.0f,%.0f,%.0f,%.0f", r.x, r.y, r.w, r.h)
+                local lst = byKey[key]
+                if lst == nil then
+                    lst = {}
+                    byKey[key] = lst
+                end
+                lst[#lst + 1] = i
+            end
+        end
+        local keep = {} -- 新池（与 items 下标对齐）
+        local taken = {} -- 旧池下标是否已分配
+        for j = 1, #items do
+            local q = items[j]
+            local lst = byKey[string.format("%.0f,%.0f,%.0f,%.0f", q.x, q.y, q.w, q.h)]
+            if lst ~= nil and #lst > 0 then
+                local idx = lst[#lst]
+                lst[#lst] = nil
+                taken[idx] = true
+                keep[j] = old[idx]
+            end
+        end
+        local free = {} -- 可挪动的候选控件（未保留的旧控件在前，隐藏备用在后）
+        for i = 1, oldN do
+            if not taken[i] and old[i] ~= nil and old[i] ~= false and old[i].exists == true then
+                free[#free + 1] = old[i]
+            end
+        end
+        local spare = NM.spare
+        NM.spare = {}
+        for i = 1, #spare do
+            if spare[i] ~= nil and spare[i].exists == true then free[#free + 1] = spare[i] end
+        end
+        local fp = 1 -- 下一个可用候选下标
+        for j = 1, #items do
+            if keep[j] == nil then
+                local q = items[j]
+                local r = free[fp]
+                if r ~= nil then
+                    fp = fp + 1
+                    MoveRect(r, q)
+                    keep[j] = r
+                else
+                    local made = EnsureRect(NextName(), q.x, q.y, q.w, q.h)
+                    keep[j] = made or false
+                end
+            end
+        end
+        for k = fp, #free do
+            local r = free[k]
+            if r ~= nil and r.exists == true then
+                if #NM.spare < maxSpare then
+                    HideRect(r)
+                    NM.spare[#NM.spare + 1] = r
+                else
+                    RemoveOrRetire(r)
+                end
+            end
+        end
+        NM.pool = keep
         NM.activeCount = #items
     end)
     NM.lastAlpha = nil
@@ -839,24 +959,6 @@ local function CellOpaque(col, row)
     if opaque == nil then return true end
     return opaque[t] ~= false
 end
--- 某一格的黑幕分类：-1 = 地表档（全屏透明度），0 = 留空（受光 / 调试光），
--- 1..cells = 岩层带内的空气格（按深度档），cells + 1 = 岩层深处。lightCells = 调试光矩形的格坐标范围
--- 受光先判：地表和岩层里的受光格都要从黑幕镂空（方块着色公式按"不受黑幕覆盖"设计，
--- 地表受光格若还盖着全屏黑幕，会被着色再压一次 → 手持火把周围比不拿火把还黑）
-local function CaveCellCode(col, row, lightCells)
-    local depth = RK.DepthClass(col, row)
-    if LevelAt(col, row) > 0 then return 0 end
-    local i -- 调试光矩形索引
-    for i = 1, #lightCells do
-        local lc = lightCells[i]
-        if col >= lc[1] and col <= lc[3] and row >= lc[2] and row <= lc[4] then return 0 end
-    end
-    if depth <= 0 then return -1 end
-    local cells = NM.state.cave.cells -- 天光延伸格数
-    if depth > cells then return cells + 1 end
-    if CellOpaque(col, row) then return -1 end
-    return depth
-end
 -- 某格的目标黑幕透明度与实际盖在它上面的黑幕透明度。
 -- 岩层带内的不透明格目标更深但黑幕只盖地表档，差额由方块自身着色补（见 Render.NightCellKeep）；其余格两者相同
 CellAlpha = function(col, row)
@@ -871,96 +973,240 @@ CellAlpha = function(col, row)
     return target, target
 end
 NM.CellAlpha = CellAlpha
--- 视野内每格的黑幕分类表：下标 = (col - c1) * 高度 + (row - r1) + 1；网格之外的格子算地表档
-local function CaveClassGrid(c1, c2, r1, r2)
-    local cols = tonumber(Grid.columns) or 0 -- 网格列数
-    local rows = tonumber(Grid.rows) or 0 -- 网格行数
-    local cell = tonumber(Grid.cellSize) or 0 -- 格边长
-    local ox, oy = Grid.originX, Grid.originY -- 网格原点
-    local lights = NM.state.lights -- 调试光矩形
-    local lightCells = {} -- 调试光矩形的格坐标范围
-    local i, col, row, offset -- 循环索引 / 当前列 / 行 / 分类表下标
-    for i = 1, #lights do
-        local lt = lights[i]
-        lightCells[#lightCells + 1] = {
-            math.floor((lt.x1 - ox) / cell + 0.01), math.floor((lt.y1 - oy) / cell + 0.01),
-            math.ceil((lt.x2 - ox) / cell - 0.01) - 1, math.ceil((lt.y2 - oy) / cell - 0.01) - 1,
-        }
-    end
-    local height = r2 - r1 + 1 -- 视野行数
-    local grid = {} -- 黑幕分类表
-    for col = c1, c2 do
-        offset = (col - c1) * height
-        if col < 0 or col > cols - 1 then
-            for row = 1, height do grid[offset + row] = -1 end
-        else
-            for row = r1, r2 do
-                if row < 0 or row > rows - 1 then
-                    grid[offset + (row - r1) + 1] = -1
-                else
-                    grid[offset + (row - r1) + 1] = CaveCellCode(col, row, lightCells)
-                end
-            end
-        end
-    end
-    return grid, height
-end
--- 带矿洞分类的黑幕划分：视野内每格按分类表归类（0 留空），逐行游程、上下行相同的游程纵向合并，
--- 全部矩形互不重叠；按面积从大到小切到安全上限内写进 out。返回矩形数
-local function BuildCavePartition(c1, c2, r1, r2, out, limit, maxEdge)
-    local cell = tonumber(Grid.cellSize) or 0 -- 格边长
-    if cell <= 0 or c2 < c1 or r2 < r1 then return 0 end
-    local ox, oy = Grid.originX, Grid.originY -- 网格原点
-    local grid, height = CaveClassGrid(c1, c2, r1, r2) -- 分类表与视野行数
+-- 瓦片内按分类码表合并矩形：逐行游程、上下行相同游程纵向合并（codes = 局部 T×T 分类码表）
+local function TileBoxes(codes, T, c0, r0)
     local boxes = {} -- 合并后的矩形（格坐标 + 分类 cls）
     local active = {} -- 上一行仍可向下延展的游程
-    local row, col, code, key, box, i -- 行 / 列 / 分类 / 游程键 / 矩形 / 索引
-    for row = r1, r2 do
+    local ri, c, code, key, box -- 局部行 / 局部列 / 分类 / 游程键 / 矩形
+    for ri = 0, T - 1 do
         local nextActive = {} -- 本行产生的游程
-        col = c1
-        while col <= c2 do
-            code = grid[(col - c1) * height + (row - r1) + 1]
+        c = 0
+        while c < T do
+            code = codes[ri * T + c + 1]
             if code ~= 0 then
-                local startCol = col -- 游程起点列
-                col = col + 1
-                while col <= c2 and grid[(col - c1) * height + (row - r1) + 1] == code do
-                    col = col + 1
-                end
-                key = code .. ":" .. startCol .. ":" .. (col - 1)
+                local startC = c -- 游程起点（局部列）
+                c = c + 1
+                while c < T and codes[ri * T + c + 1] == code do c = c + 1 end
+                key = code .. ":" .. startC .. ":" .. (c - 1)
                 box = active[key]
                 if box == nil then
-                    box = { c1 = startCol, c2 = col - 1, r1 = row, r2 = row, cls = code }
+                    box = { c1 = c0 + startC, c2 = c0 + c - 1, r1 = r0 + ri, r2 = r0 + ri, cls = code }
                     boxes[#boxes + 1] = box
                 else
-                    box.r2 = row
+                    box.r2 = r0 + ri
                 end
                 nextActive[key] = box
             else
-                col = col + 1
+                c = c + 1
             end
         end
         active = nextActive
     end
-    table.sort(boxes, function(a, b)
-        local aa = (a.c2 - a.c1 + 1) * (a.r2 - a.r1 + 1)
-        local bb = (b.c2 - b.c1 + 1) * (b.r2 - b.r1 + 1)
-        if aa ~= bb then return aa > bb end
-        if a.cls ~= b.cls then return a.cls < b.cls end
-        return a.c1 < b.c1
-    end)
+    return boxes
+end
+-- 粗划分（矩形数超上限时的兜底，替代直接截断）：洞（0 类）只按整块外接矩形留空，其余格统一用瓦片主类，最多 4 块
+-- entry = 瓦片缓存项（mode 主类 / h 洞格外接矩形）
+local function CoarseBoxes(entry, T, c0, r0)
+    local boxes = {} -- 粗划分矩形（格坐标 + 分类 cls）
+    local cls = entry.mode -- 非洞格统一用主类
+    local h = entry.h -- 洞格外接矩形（局部坐标）
+    if h == nil then
+        boxes[1] = { c1 = c0, c2 = c0 + T - 1, r1 = r0, r2 = r0 + T - 1, cls = cls }
+        return boxes
+    end
+    -- 上带 / 下带（整宽）与左带 / 右带（只在洞的纵向范围内），互不重叠
+    if h[3] > 0 then boxes[#boxes + 1] = { c1 = c0, c2 = c0 + T - 1, r1 = r0, r2 = r0 + h[3] - 1, cls = cls } end
+    if h[4] < T - 1 then boxes[#boxes + 1] = { c1 = c0, c2 = c0 + T - 1, r1 = r0 + h[4] + 1, r2 = r0 + T - 1, cls = cls } end
+    if h[1] > 0 then boxes[#boxes + 1] = { c1 = c0, c2 = c0 + h[1] - 1, r1 = r0 + h[3], r2 = r0 + h[4], cls = cls } end
+    if h[2] < T - 1 then boxes[#boxes + 1] = { c1 = c0 + h[2] + 1, c2 = c0 + T - 1, r1 = r0 + h[3], r2 = r0 + h[4], cls = cls } end
+    return boxes
+end
+-- 带矿洞分类的黑幕划分（瓦片对齐）：视野按 tileCells×tileCells 格切成对齐的大瓦片（边长 = 单控件安全上限），
+-- 瓦片内逐格分类后按行游程、上下行相同游程纵向合并成互不重叠的矩形（瓦片之间不重叠、天然不超边长）；
+-- 每个瓦片的分类结果按（光照图 / 岩层 / 方块 / 调试光 / 深度档）版本缓存，镜头平移时没变的瓦片直接复用；
+-- 总矩形数超过 limit 时把矩形最多的瓦片逐个降级成粗划分（洞保持留空、其余格取主类，最多 4 块）直到不超上限。返回矩形数
+local function BuildCavePartition(c1, c2, r1, r2, out, limit, maxEdge)
+    local cell = tonumber(Grid.cellSize) or 0 -- 格边长
+    if cell <= 0 or c2 < c1 or r2 < r1 then return 0 end
+    local T = math.floor(maxEdge / cell + 0.5) -- 瓦片边长（格）= 单控件安全上限格数
+    if T < 1 then T = 1 end
+    local ox, oy = Grid.originX, Grid.originY -- 网格原点
+    local lights = NM.state.lights -- 调试光矩形
+    local lightCells = {} -- 调试光矩形的格坐标范围
+    local lk = {} -- 调试光格范围签名片段
+    local i -- 矩形索引
+    for i = 1, #lights do
+        local lt = lights[i]
+        local lc = {
+            math.floor((lt.x1 - ox) / cell + 0.01), math.floor((lt.y1 - oy) / cell + 0.01),
+            math.ceil((lt.x2 - ox) / cell - 0.01) - 1, math.ceil((lt.y2 - oy) / cell - 0.01) - 1,
+        }
+        lightCells[#lightCells + 1] = lc
+        lk[#lk + 1] = lc[1] .. ":" .. lc[2] .. ":" .. lc[3] .. ":" .. lc[4]
+    end
+    -- 逐格分类用到的常量提到循环外（白天 / 夜晚平移时这段每帧要跑整个视野，避开函数调用开销）
+    local blEnabled = BL.enabled -- 方块光照是否启用
+    local blMap, blRows, blCols = BL.map, BL.rows, BL.cols -- 光照图 / 行数 / 列数
+    local rkReady = (RK ~= nil and RK.ready == true) -- 岩层数据是否就绪
+    local rkTop, rkSign, rkCells = RK.top, RK.sign, RK.cells -- 岩层顶表 / 行号方向 / 天光延伸格数
+    local caveCells = (NM.state.cave ~= nil) and NM.state.cave.cells or 0 -- 深度档上限（天光延伸格数）
+    local opaque = R.opaque -- 方块是否整格不透明
+    local storeAt = Store.At -- 取格子方块类型
+    local nLightCells = #lightCells -- 调试光矩形数
+    -- 瓦片缓存键：分类结果依赖的全部输入版本（任一变化整份作废；镜头平移不影响 → 没变的瓦片直接命中）
+    local tileKey = tostring(BL.version) .. "|" .. tostring(RK.version) .. "|" .. tostring(Store.rev) .. "|"
+        .. tostring(caveCells) .. "|" .. table.concat(lk, ";") .. "|" .. tostring(blEnabled) .. "|"
+        .. tostring(rkReady) .. "|" .. tostring(opaque)
+    local cache = NM.tileCache -- 上一帧留下的瓦片缓存
+    if cache == nil or cache.key ~= tileKey then
+        cache = { key = tileKey, tiles = {} }
+        NM.tileCache = cache
+    end
+    local ctiles = cache.tiles -- 瓦片缓存表（"tx:ty" -> 缓存项）
+    local tx1, tx2 = math.floor(c1 / T), math.floor(c2 / T) -- 瓦片列范围
+    local ty1, ty2 = math.floor(r1 / T), math.floor(r2 / T) -- 瓦片行范围
+    local tiles = {} -- 本帧视野内的瓦片（entry = 缓存项 / boxes = 当前矩形 / n = 矩形数 / coarse = 是否已降级）
+    local total = 0 -- 当前总矩形数
+    local tx, ty, ri, c, li, code -- 瓦片列 / 瓦片行 / 局部行 / 局部列 / 调试光矩形索引 / 分类
+    for ty = ty1, ty2 do
+        for tx = tx1, tx2 do
+            local tkey = tx .. ":" .. ty -- 瓦片位置键
+            local entry = ctiles[tkey] -- 瓦片缓存项
+            if entry == nil then
+                local c0, r0 = tx * T, ty * T -- 瓦片左上角（格坐标）
+                local codes = {} -- 瓦片内分类码表（局部 T×T）
+                local counts = {} -- 瓦片内各类格数（挑主类用）
+                local hc1, hc2, hr1, hr2 = nil, nil, nil, nil -- 洞格（0 类）外接矩形（局部坐标）
+                for c = 0, T - 1 do
+                    local gc = c0 + c -- 当前格全局列号
+                    local top = rkTop[gc] -- 该列岩层顶行（nil = 非岩层）
+                    for ri = 0, T - 1 do
+                        local gr = r0 + ri -- 当前格全局行号
+                        local lv = 0 -- 方块光照等级
+                        if blEnabled and gc >= 0 and gc < blCols and gr >= 0 and gr < blRows then
+                            lv = blMap[gc * blRows + gr] or 0
+                        end
+                        code = nil
+                        if lv > 0 then
+                            code = 0 -- 受光格：从黑幕镂空
+                        elseif nLightCells > 0 then
+                            for li = 1, nLightCells do
+                                local lc = lightCells[li]
+                                if gc >= lc[1] and gc <= lc[3] and gr >= lc[2] and gr <= lc[4] then
+                                    code = 0 -- 调试光矩形内：留空
+                                    break
+                                end
+                            end
+                        end
+                        if code == nil then
+-- 格分类：-1 = 地表档（全屏透明度），1..caveCells = 岩层带内空气格（按深度档），caveCells + 1 = 岩层深处；
+-- 受光 / 调试光先判：地表和岩层里的受光格都要从黑幕镂空（方块着色公式按“不受黑幕覆盖”设计，
+-- 地表受光格若还盖着全屏黑幕，会被着色再压一次 → 手持火把周围比不拿火把还黑）；岩层带内实心格盖地表档、差额由方块自身着色补
+                            local depth = 0 -- 深度档
+                            if rkReady and top ~= nil then
+                                depth = (gr - top) * rkSign + 1
+                                if depth <= 0 then
+                                    depth = 0
+                                elseif depth > rkCells then
+                                    depth = rkCells + 1
+                                end
+                            end
+                            if depth <= 0 then
+                                code = -1
+                            elseif depth > caveCells then
+                                code = caveCells + 1
+                            else
+                                local bt = storeAt(gc, gr) -- 该格方块类型
+                                if bt ~= 0 and (opaque == nil or opaque[bt] ~= false) then
+                                    code = -1
+                                else
+                                    code = depth
+                                end
+                            end
+                        end
+                        codes[ri * T + c + 1] = code
+                        if code ~= 0 then
+                            counts[code] = (counts[code] or 0) + 1
+                        else
+                            if hc1 == nil then
+                                hc1, hc2, hr1, hr2 = c, c, ri, ri
+                            else
+                                if c < hc1 then hc1 = c end
+                                if c > hc2 then hc2 = c end
+                                if ri < hr1 then hr1 = ri end
+                                if ri > hr2 then hr2 = ri end
+                            end
+                        end
+                    end
+                end
+                local best = -1 -- 主类的格数
+                local mode = nil -- 瓦片主类（非洞格里格数最多的类，格数相同取更深的一档）
+                for cls, cnt in pairs(counts) do
+                    if cnt > best or (cnt == best and mode ~= nil and cls > mode) then
+                        best = cnt
+                        mode = cls
+                    end
+                end
+                local detail = TileBoxes(codes, T, c0, r0) -- 详细划分矩形
+                entry = { c0 = c0, r0 = r0, detail = detail, mode = mode, n = #detail, coarseList = nil,
+                    h = (hc1 ~= nil and { hc1, hc2, hr1, hr2 }) or nil }
+                ctiles[tkey] = entry
+            end
+            tiles[#tiles + 1] = { entry = entry, boxes = entry.detail, n = entry.n, coarse = false }
+            total = total + entry.n
+        end
+    end
+    if total > limit then
+        local order = {} -- 瓦片序号（按矩形数从多到少依次降级）
+        for i = 1, #tiles do order[i] = i end
+        table.sort(order, function(a, b)
+            local na, nb = tiles[a].n, tiles[b].n
+            if na ~= nb then return na > nb end
+            return a < b
+        end)
+        local k -- 降级顺序下标
+        for k = 1, #order do
+            if total <= limit then break end
+            local tw = tiles[order[k]]
+            if tw.n > 1 and not tw.coarse then
+                local entry = tw.entry
+                if entry.coarseList == nil then entry.coarseList = CoarseBoxes(entry, T, entry.c0, entry.r0) end
+                local cn = #entry.coarseList -- 粗划分矩形数
+                if cn < tw.n then
+                    total = total - tw.n + cn
+                    tw.boxes = entry.coarseList
+                    tw.n = cn
+                    tw.coarse = true
+                end
+            end
+        end
+    end
+    local list = {} -- 最终输出的矩形（格坐标 + cls）
+    for i = 1, #tiles do
+        local boxes = tiles[i].boxes
+        for j = 1, #boxes do list[#list + 1] = boxes[j] end
+    end
+    if #list > limit then
+        -- 上限比整屏最少块数还小（配置异常）：按面积从大到小保留，尽力覆盖
+        table.sort(list, function(a, b)
+            local aa = (a.c2 - a.c1 + 1) * (a.r2 - a.r1 + 1)
+            local bb = (b.c2 - b.c1 + 1) * (b.r2 - b.r1 + 1)
+            if aa ~= bb then return aa > bb end
+            if a.r1 ~= b.r1 then return a.r1 < b.r1 end
+            return a.c1 < b.c1
+        end)
+        for i = #list, limit + 1, -1 do list[i] = nil end
+    end
     local made = 0 -- 已写入的矩形数
-    for i = 1, #boxes do
-        box = boxes[i]
-        local before = #out -- 写入前的矩形数
-        SplitBlock({ x = ox + box.c1 * cell, y = oy + box.r1 * cell,
+    for i = 1, #list do
+        local box = list[i]
+        out[#out + 1] = { x = ox + box.c1 * cell, y = oy + box.r1 * cell,
             w = (box.c2 - box.c1 + 1) * cell, h = (box.r2 - box.r1 + 1) * cell,
-            cls = (box.cls >= 1) and box.cls or nil }, maxEdge, out, limit)
-        made = made + (#out - before)
-        if #out >= limit then break end
+            cls = (box.cls >= 1) and box.cls or nil }
+        made = made + 1
     end
     return made
-end
--- 显示帧：由 MCFBlocks.OnUpdate 在 Render.Frame 之后立刻调用。返回当前黑幕矩形数
+end-- 显示帧：由 MCFBlocks.OnUpdate 在 Render.Frame 之后立刻调用。返回当前黑幕矩形数
 function NM.Frame()
     NM.CleanupLegacy()
     if #NM.retired > 0 then CleanupRetired(false) end
@@ -1041,11 +1287,15 @@ function NM.Frame()
     local rects = geo.rects
     local used = #rects
     local createdNow = tonumber(R.created) or 0
--- 黑幕控件必须比当前在屏方块更新（后创建才压得住新方块）：几何变了或本帧有新方块就整批重建
-    if (NM.lastRectSig ~= geo.sig) or (NM.lastCreated ~= createdNow) or (NM.lastAlpha == nil) then
+-- 黑幕控件必须比当前在屏方块更新（后创建才压得住新方块）：本帧有新方块 / 首次 / 从隐藏恢复 → 整批重建；
+-- 只是几何或光照洞变了（方块没新建）→ 复用控件池挪位置，省掉整批删建
+    if (NM.lastCreated ~= createdNow) or (NM.lastAlpha == nil) or (NM.lastRectSig == nil) then
         RebuildPool(rects)
         NM.lastRectSig = geo.sig
         NM.lastCreated = createdNow
+    elseif NM.lastRectSig ~= geo.sig then
+        ApplyGeometry(rects)
+        NM.lastRectSig = geo.sig
     end
     if used > 0 then
         ApplyAlphas(rects)
