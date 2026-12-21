@@ -348,7 +348,7 @@ function NM.Clear()
     end
 end
 -- 隐藏当前池内所有黑幕（alpha=0 时只上一遍 0 透明度，不删控件）
-function NM.HideAll()
+function NM.HideAll(skipTint)
     if NM.lastAlpha ~= 0 then
         if #NM.pool > 0 and type(SetControlColour) == "function" then
             local colour = MakeBlack(0)
@@ -370,7 +370,7 @@ function NM.HideAll()
         NM.lastCreated = nil
         NM.loggedKey = nil
     end
-    if ApplyTints ~= nil then ApplyTints(0, BL.holeRects) end
+    if ApplyTints ~= nil and skipTint ~= true then ApplyTints(0, BL.holeRects) end
 end
 -- 下一代控件名：代次号 + 本代内递增序号（池里挪动 / 追加新建也保证名字唯一）；必须在 WithFrame 内调用
 local function NextName()
@@ -749,17 +749,48 @@ local function NightLightKey()
     return tostring(BL.version) .. "|" .. tostring(BL.enabled) .. "|" .. tostring(BL.maxLevel)
         .. "|" .. tostring(NM.state.cave ~= nil)
 end
-ApplyTints = function(alphaByte, holes)
+-- 空镂空 / 空光源表：LOD 简化与关闭黑幕时复用同一张表，避免每帧误判为变化
+local EMPTY_RECTS = {}
+-- 当前黑幕 LOD 模式：full / coarse / off（模块缺失时按 full）
+local function MaskModeNow()
+    local ZL = MCFBlocks.ZoomLod
+    if type(ZL) == "table" and type(ZL.GetMaskMode) == "function" then
+        return ZL.GetMaskMode()
+    end
+    return "full"
+end
+-- plain = true：忽略镂空与逐格矿洞透明度，并把方块夜色着色复位为原色
+ApplyTints = function(alphaByte, holes, plain)
     if type(R) == "table" and type(R.UpdateNightTint) == "function" then
-        R.UpdateNightTint(alphaByte, NM.state.lights, holes or BL.holeRects, LevelAt, BL.maxLevel,
-            NightLightKey(), CellAlpha, (NM.state.cave ~= nil) and NM.state.cave.alpha or 0)
+        local alphaFn = CellAlpha
+        local lightList = NM.state.lights
+        local holeList = holes or BL.holeRects
+        local caveAlpha = (NM.state.cave ~= nil) and NM.state.cave.alpha or 0
+        local key = NightLightKey()
+        if plain == true then
+            alphaFn = nil
+            lightList = EMPTY_RECTS
+            holeList = EMPTY_RECTS
+            caveAlpha = 0
+            key = key .. "|lod0"
+        end
+        R.UpdateNightTint(alphaByte, lightList, holeList, LevelAt, BL.maxLevel, key, alphaFn, caveAlpha)
     end
 end
 -- 显示帧预处理：Render.Frame 新建方块前先更新光照图与方块着色状态
 function NM.Prepare()
     local S = NM.state
+    local mode = MaskModeNow()
     if RK ~= nil then RK.Sync() end
     RefreshLightMap()
+    if mode == "off" then
+        ApplyTints(0, nil, true)
+        return
+    end
+    if mode == "coarse" then
+        ApplyTints(S.alpha, EMPTY_RECTS, true)
+        return
+    end
     UpdateVisibleHoles()
     ApplyTints(S.alpha, BL.holeRects)
 end
@@ -1162,11 +1193,23 @@ function NM.Frame()
     local S = NM.state
     local alpha = S.alpha
     RefreshLightMap()
-    UpdateVisibleHoles()
-    local caveOn = CaveOn()
+    local mode = MaskModeNow()
+    if mode == "off" then
+        NM.HideAll(true)
+        ApplyTints(0, nil, true)
+        return 0
+    end
+    if mode == "full" then UpdateVisibleHoles() end
+    local lodCoarse = (mode == "coarse")
+    local holesTable = lodCoarse and EMPTY_RECTS or BL.holeRects
+    local caveOn = (not lodCoarse) and CaveOn()
     if alpha <= 0 and not caveOn then
-        NM.HideAll()
-        ApplyTints(0, BL.holeRects)
+        NM.HideAll(lodCoarse == true)
+        if lodCoarse then
+            ApplyTints(0, nil, true)
+        else
+            ApplyTints(0, BL.holeRects)
+        end
         return 0
     end
     if not Grid.IsReady() or type(AddSpriteControl) ~= "function" then
@@ -1191,9 +1234,10 @@ function NM.Frame()
     local geo = NM.geo
     local same = (geo ~= nil and geo.vx1 == vx1 and geo.vy1 == vy1 and geo.vx2 == vx2 and geo.vy2 == vy2
         and geo.sprite == S.sprite and geo.z == S.layerZ and geo.tile == tileCells and geo.max == S.maxRects
-        and geo.lights == S.lights and geo.holes == BL.holeRects and geo.caveOn == caveOn and geo.caveCells == caveCells)
+        and geo.lights == S.lights and geo.holes == holesTable and geo.caveOn == caveOn and geo.caveCells == caveCells
+        and geo.mode == mode)
     if not same then
-        local holes = CollectHoles(vx1, vy1, vx2, vy2)
+        local holes = lodCoarse and EMPTY_RECTS or CollectHoles(vx1, vy1, vx2, vy2)
         local maxRects = Clamp(math.floor(tonumber(S.maxRects) or 192), 1, NM.HARD_MAX_RECTS)
         local rects = {} -- 切块后的最终黑幕矩形（cls = nil 地表档，数字 = 矿洞深度档）
         local caveRects = 0 -- 矿洞深度档矩形数
@@ -1223,8 +1267,8 @@ function NM.Frame()
             parts[i] = string.format("%.0f,%.0f,%.0f,%.0f,%s", q.x, q.y, q.w, q.h, tostring(q.cls))
         end
         geo = { vx1 = vx1, vy1 = vy1, vx2 = vx2, vy2 = vy2, sprite = S.sprite, z = S.layerZ,
-            tile = tileCells, max = S.maxRects, lights = S.lights, holes = BL.holeRects, caveOn = caveOn,
-            caveCells = caveCells, holesInView = #holes, rects = rects, caveRects = caveRects,
+            tile = tileCells, max = S.maxRects, lights = S.lights, holes = holesTable, caveOn = caveOn,
+            mode = mode, caveCells = caveCells, holesInView = #holes, rects = rects, caveRects = caveRects,
             sig = tostring(S.layerZ) .. "|" .. table.concat(parts, ";") }
         NM.geo = geo
     end
@@ -1249,7 +1293,11 @@ function NM.Frame()
         used = 0
     end
     NM.lastAlpha = alpha
-    ApplyTints(alpha, BL.holeRects)
+    if lodCoarse then
+        ApplyTints(alpha, nil, true)
+    else
+        ApplyTints(alpha, BL.holeRects)
+    end
     local caveAlpha = (S.cave ~= nil) and S.cave.alpha or 0 -- 岩层深处目标透明度
 -- 诊断日志：只在矩形数 / 挖洞数 / 透明度档位变化时写一行（透明度按 8 一档，黄昏渐变不逐帧刷屏）
     local key = tostring(used) .. "|" .. tostring(geo.caveRects) .. "|" .. tostring(geo.holesInView) .. "|"

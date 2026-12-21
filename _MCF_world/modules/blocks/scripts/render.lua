@@ -80,6 +80,8 @@ R.scanRev = nil         -- 上次扫描时的方块数据修订号
 R.retryIn = 0           -- 有控件没建出来时的重试倒计时（显示帧）
 R.scanFail = false      -- 本次整遍里是否有控件没建出来
 R.cullLeft = 0          -- 还要跑几帧剔除扫描（视口变了之后清掉离开视野的控件）
+R.lodActive = false     -- 缩放 LOD 激活：暂停逐格方块绘制并分帧清掉旧控件
+R.lodDeletePerFrame = 1200 -- LOD 激活时单帧最多清理的逐格控件数
 -- 黑夜方块着色状态：alpha 来自 NightMask（0..255），k = 255 - alpha 为方块亮度系数（255 原色）
 R.night = R.night or { alpha = 0, k = 255, lights = {}, lightsKey = "", holes = {}, holesKey = "", applied = {}, colours = {},
     levelAt = nil, maxLevel = 255, sourceKey = "", lit = nil, litSet = {}, alphaAt = nil }
@@ -964,6 +966,7 @@ function R.Clear()
     R.retryIn = 0
     R.scanFail = false
     R.cullLeft = 0
+    R.lodActive = false
     return removed
 end
 -- 显示帧兜底：复核并补删"删除指令被吞掉"的控件。
@@ -1004,6 +1007,41 @@ local function DeleteAt(pos)
     if type(name) ~= "string" then return false end
     DeleteName(name)
     R.list[pos] = false  -- keep slots stable, compact later
+    return true
+end
+-- LOD 激活时按预算清理逐格方块 / 遮罩控件（从列表尾端弹出，删除后置空）
+local function LodSuppressStep()
+    local budget = math.floor(tonumber(R.lodDeletePerFrame) or 1200)
+    if budget < 1 then budget = 1 end
+    local deleted = 0
+    local list = R.list
+    while #list > 0 and deleted < budget do
+        local pos = #list
+        local name = list[pos]
+        list[pos] = nil
+        if type(name) == "string" then
+            DeleteName(name)
+            deleted = deleted + 1
+        end
+    end
+    if #list == 0 then R.cursor = 0 end
+    return deleted
+end
+R.LodSuppressStep = LodSuppressStep
+-- 切换缩放 LOD 的逐格方块开关；关闭时下一次 Frame 会按新视野整遍重扫
+function R.SetLodActive(on)
+    local want = (on == true)
+    if R.lodActive == want then return false end
+    R.lodActive = want
+    R.scanLeft = 0
+    R.cullLeft = 0
+    R.viewValid = false
+    if want then
+        R.scanDirty = false
+    else
+        R.scanDirty = true
+        R.scanRev = nil
+    end
     return true
 end
 local function Compact()
@@ -1725,6 +1763,11 @@ function R.Frame(colFrom, colTo, rowFrom, rowTo)
     if R.enabled ~= true then return 0 end
     if not Grid.IsReady() then return 0 end
     if type(AddSpriteControl) ~= "function" then return 0 end
+-- 缩放 LOD 激活：逐格方块层暂停，分帧清掉旧逐格控件，由粗块方块层接管
+    if R.lodActive == true then
+        R.LodSuppressStep()
+        return 0
+    end
 -- 先消化遮罩区域种子（预算内），再按新账本画
     ProcessSeeds()
     local rect = R.viewRect

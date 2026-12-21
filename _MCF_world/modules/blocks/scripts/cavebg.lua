@@ -386,6 +386,21 @@ local function SyncLightBins(c1, c2, r1, r2)
 end
 -- 显示帧：由 MCFBlocks.OnUpdate 在 NightMask.Frame 之后调用。返回本帧处理的格子数
 function CG.Frame(colFrom, colTo, rowFrom, rowTo)
+    local ZL = MCFBlocks.ZoomLod
+    if type(ZL) == "table" and ZL.caveBgOff == true then
+        if CG.lodOff ~= true then
+            CG.lodOff = true
+            if CG.count > 0 then CG.Clear() end
+            CG.want = {}
+            CG.code = {}
+            CG.lightBin = {}
+            CG.queue = {}
+            CG.head = 1
+            CG.viewKey = nil
+        end
+        return 0
+    end
+    CG.lodOff = false
     local RK = MCFBlocks.Rock
     if CG.enabled ~= true or RK == nil or RK.on ~= true or R.enabled ~= true or not Grid.IsReady() then
         if CG.DIAG and not CG.diagOff then

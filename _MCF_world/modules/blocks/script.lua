@@ -4,8 +4,10 @@ SID.Load("modules/blocks/scripts/util.lua")
 SID.Load("modules/blocks/scripts/gridmath.lua")
 SID.Load("modules/blocks/scripts/store.lua")
 SID.Load("modules/blocks/scripts/lightgrid.lua")
+SID.Load("modules/blocks/scripts/zoomlod.lua")
 SID.Load("modules/blocks/scripts/rock.lua")
 SID.Load("modules/blocks/scripts/render.lua")
+SID.Load("modules/blocks/scripts/blocklod.lua")
 SID.Load("modules/blocks/scripts/nightmask.lua")
 SID.Load("modules/blocks/scripts/cavebg.lua")
 MCFBlocks = MCFBlocks or {}
@@ -16,6 +18,8 @@ local Render = MCFBlocks.Render
 local NightMask = MCFBlocks.NightMask
 local Rock = MCFBlocks.Rock
 local CaveBg = MCFBlocks.CaveBg
+local ZoomLod = MCFBlocks.ZoomLod
+local BlockLod = MCFBlocks.BlockLod
 local REFRESH_EVERY = 60  -- frames between two data refresh batches
 local RETRY_FRAMES = 15  -- frames between two failed framework calls
 local MAX_FAILURES = 200
@@ -971,6 +975,10 @@ function MCFBlocks.OnUpdate(timeDelta)
     local mcol, mrow = Grid.MouseCell()
     Render.SetMouseCell(mcol, mrow)
     local colFrom, colTo, rowFrom, rowTo = Grid.ViewExtents(1)
+-- 缩放 LOD：按视野跨度判定档位，逐格方块层 / 粗块方块层按档位切换
+    if type(ZoomLod) == "table" and type(ZoomLod.Update) == "function" then ZoomLod.Update() end
+    local lodOn = (type(ZoomLod) == "table" and ZoomLod.blockLodOn == true)
+    if type(Render) == "table" and type(Render.SetLodActive) == "function" then Render.SetLodActive(lodOn) end
     local sampling = (type(NightMask) == "table" and type(NightMask.state) == "table"
         and (tonumber(NightMask.state.alpha) or 0) > 0) -- 入夜后才采样
     local t0, t1, t2, t3 -- 各段时间戳（秒）
@@ -980,6 +988,12 @@ function MCFBlocks.OnUpdate(timeDelta)
         NightMask.Prepare()
     end
     Render.Frame(colFrom, colTo, rowFrom, rowTo)
+-- 缩放 LOD 粗块方块层：取代被抑制的逐格方块层
+    if lodOn and type(BlockLod) == "table" and type(BlockLod.Frame) == "function" then
+        BlockLod.Frame(colFrom, colTo, rowFrom, rowTo, tonumber(ZoomLod.stride) or 1)
+    elseif type(BlockLod) == "table" and type(BlockLod.Frame) == "function" then
+        BlockLod.Frame(colFrom, colTo, rowFrom, rowTo, 1)
+    end
     if sampling then t1 = Now() end
 -- 黑夜遮罩与方块同帧渲染：紧跟在 Render.Frame 之后覆盖同一视口，镜头移动不穿帮
     if type(NightMask) == "table" and type(NightMask.Frame) == "function" then
@@ -1008,6 +1022,7 @@ end
 -- 离开战局：删掉自己建的控件，状态归零，下一局 Load 重新拉一遍布局
 function MCFBlocks.Cleanup()
     if MCFScriptDisabled() then return end
+    if type(ZoomLod) == "table" and type(ZoomLod.Reset) == "function" then ZoomLod.Reset() end
     Render.Clear()
     if type(Rock) == "table" and type(Rock.Reset) == "function" then Rock.Reset() end
     Render.enabled = false
