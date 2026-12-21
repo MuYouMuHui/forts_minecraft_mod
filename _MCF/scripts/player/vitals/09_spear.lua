@@ -128,7 +128,7 @@ local function CollectTargets(actor, ax, ay, face, minReach, reach, unit, height
 -- 这里再叠一层长矛自己的 minReach / heightTol）；调用方按 dist 统一排序。
     if type(MCFMob) == "table" and type(MCFMob.HitCandidates) == "function" then
         local okMob, mobList = MCF_Invoke(MCFMob.HitCandidates, ax, ay, reach, face, unit)
-        -- 严格一轮空手而归时补一轮宽松兜底（与近战同口径：忽略维度 / 放宽竖直）
+        -- 严格一轮空手而归时补一轮宽松兜底（与近战同口径：放宽竖直，仍限本维度）
         if okMob and type(mobList) == "table" and #mobList == 0 then
             local okLoose, looseList = MCF_Invoke(MCFMob.HitCandidates, ax, ay, reach, face, unit,
                 { loose = true })

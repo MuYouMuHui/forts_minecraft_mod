@@ -82,8 +82,8 @@ R.scanFail = false      -- 本次整遍里是否有控件没建出来
 R.cullLeft = 0          -- 还要跑几帧剔除扫描（视口变了之后清掉离开视野的控件）
 -- 黑夜方块着色状态：alpha 来自 NightMask（0..255），k = 255 - alpha 为方块亮度系数（255 原色）
 R.night = R.night or { alpha = 0, k = 255, lights = {}, lightsKey = "", holes = {}, holesKey = "", applied = {}, colours = {},
-    levelAt = nil, maxLevel = 15, sourceKey = "", lit = nil, litSet = {}, alphaAt = nil }
-R.night.maxLevel = R.night.maxLevel or 15
+    levelAt = nil, maxLevel = 255, sourceKey = "", lit = nil, litSet = {}, alphaAt = nil }
+R.night.maxLevel = R.night.maxLevel or 255
 R.night.sourceKey = R.night.sourceKey or ""
 R.night.holes = R.night.holes or {}
 R.night.holesKey = R.night.holesKey or ""
@@ -1058,7 +1058,7 @@ local function NightColourFor(k)
 end
 -- 这一格当前该用的方块着色亮度（0-255 乘色）：
 --   · 调试光矩形内保持原色 255；
---   · 受光格（已从黑幕镂空）按亮度等级压暗：k = 255 - 目标透明度 × (1 - L / MaxLevel)；
+--   · 受光格（已从黑幕镂空）直接取光照强度（0-255，已按每格衰减），不低于黑夜底色；
 --   · 未受光格只在该格"目标透明度 > 实际盖着的黑幕透明度"时补差（矿洞带内的实心格由方块自己补暗）：
 --     k = 255 × (255 - 目标) / (255 - 黑幕)；其余保持原色 255，不双重压暗。
 -- 目标 / 黑幕透明度由 NightMask 的 alphaAt 给出，没有就都用全屏透明度
@@ -1096,13 +1096,18 @@ local function NightCellKeep(col, row)
         if k < 0 then k = 0 elseif k > 255 then k = 255 end
         return math.floor(k + 0.5)
     end
-    local maxL = tonumber(n.maxLevel) or 15
-    if maxL < 1 then maxL = 15 end
+    local maxL = tonumber(n.maxLevel) or 255
+    if maxL < 1 then maxL = 255 end
     if lv >= maxL then return 255 end
-    local v = 255 - target * (1 - lv / maxL)
-    if v < 0 then v = 0 elseif v > 255 then v = 255 end
+-- 受光格亮度直接取光照强度（0-255），不低于黑夜底色（255 - 目标透明度）
+    local v = lv
+    local base = 255 - target
+    if v < base then v = base end
+    if v > 255 then v = 255 end
     return math.floor(v + 0.5)
 end
+-- 供 CaveBg 按同一公式给矿洞背景分档（返回 0-255 保留亮度）
+R.NightCellKeep = NightCellKeep
 -- 给一个方块 / 地下遮罩控件套夜间色；insideFrame = true 表示调用方已经在 WithControlFrame 内
 local function ApplyNightColour(name, insideFrame)
     if type(SetControlColour) ~= "function" then return false end
@@ -1150,7 +1155,7 @@ function R.ResetNightTint()
     n.holesKey = ""
     n.applied = {}
     n.levelAt = nil
-    n.maxLevel = 15
+    n.maxLevel = 255
     n.sourceKey = ""
     n.lit = nil
     n.litSet = {}
@@ -1262,8 +1267,8 @@ function R.UpdateNightTint(alpha, lights, holes, levelAt, maxLevel, sourceKey, a
     a = math.floor(a + 0.5)
     local list = (type(lights) == "table") and lights or {}
     local holeList = (type(holes) == "table") and holes or {}
-    local ml = tonumber(maxLevel) or 15
-    if ml < 1 then ml = 15 end
+    local ml = tonumber(maxLevel) or 255
+    if ml < 1 then ml = 255 end
     local fn = (type(levelAt) == "function") and levelAt or nil
     local sk = tostring(sourceKey or "")
     local aa = (type(alphaAt) == "function") and alphaAt or nil

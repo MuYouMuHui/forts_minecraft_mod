@@ -678,6 +678,9 @@ function UI.BuildModePage()
                     AddImage(coverName, sprite,
                         LX(tonumber(mc.coverX) or 10), LY(tonumber(mc.coverY) or 10),
                         coverW, coverH, host, 4)
+                    if disabled then
+                        Tint(coverName, ModeCardTint(mc, disabled, false, isLead))
+                    end
                 end
             end
             -- 序号胶囊 01..04
@@ -709,9 +712,14 @@ function UI.BuildModePage()
             AddText(titleName, FitTextPx(title, titleStyle, titleBudget),
                 LX(tonumber(mc.titleX) or 18), LY(tonumber(mc.titleY) or 158), titleStyle, host, 6)
             RegisterClamp(titleName, titleBudget, titleStyle)
-            -- 3 行介绍
+            if disabled then
+                Tint(titleName, ModeCardTint(mc, disabled, false, isLead))
+            end
+            -- 3 行介绍（禁用的模式改为显示未完成提示）
             local desc = ""
-            if type(Vote) == "table" and type(Vote.OptionDesc) == "function" then
+            if disabled then
+                desc = Text("mode_disabled_note", "未完成，暂时禁用")
+            elseif type(Vote) == "table" and type(Vote.OptionDesc) == "function" then
                 local ok, text = MCF_Invoke(Vote.OptionDesc, id)
                 if ok and type(text) == "string" then desc = text end
             end
@@ -831,7 +839,10 @@ local function RefreshModePage()
             end
             if rateRatio > 1 then rateRatio = 1 end
             UI.SetBar(rec.rate, rateRatio)
-            local rateText = Fmt(Text("mode_rate_fmt", "%d%% · %d 票"), math.floor(ratio * 100 + 0.5), tally)
+            local rateText = ""
+            if not disabled then
+                rateText = Fmt(Text("mode_rate_fmt", "%d%% · %d 票"), math.floor(ratio * 100 + 0.5), tally)
+            end
             SetText(rec.rateName, FitTextPx(rateText, rec.rateStyle, rec.rateBudget))
             if Panel ~= nil and rec.handle ~= nil then
                 Panel.SetSprite(rec.handle, ModeCardPart(mc, disabled, selected, rec.isLead))

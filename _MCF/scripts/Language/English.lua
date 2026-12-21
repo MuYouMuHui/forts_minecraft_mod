@@ -583,6 +583,7 @@ MCF_Language.Add("English", {
     mcf_xp_bar = "XP %d  -  Lv %d  -  Total %d/%d",
 -- Bloodmoon Siege: mode / detail vote / layouts / HUD / shop
     mode_bloodmoon = "Bloodmoon Siege",
+    mode_disabled_note = "Unfinished - temporarily disabled",
     mode_bloodmoon_desc = "Build by day, defend by night;\nEvery 5th night the bloodmoon rises with its commander;\nSlay foes for embers and upgrade your team at the supply post.",
     detail_group_formation = "Formation",
     detail_group_formation_hint = "Co-op defense or player versus",

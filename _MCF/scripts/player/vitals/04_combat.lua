@@ -317,8 +317,7 @@ function __MCF_SCOPE.V.Attack(actor, frame, nowSec, forceSwing)
 -- 动物：同一刀也砍得到。距离 / 身前 / 视线三条判定和打人完全一样，
 -- 鼠标离谁近就打谁；身前没人时也走这条路，所以打猎不需要另设按键。
 -- 严格一轮（维度 + 竖直 1.2 格）一个都没选中时，再放一轮宽松兜底
--- （忽略维度、竖直 1.6 格、身前容差 0.35 格、距离 ×1.15）：单维度场景里
--- 维度标记对不上也不会"看得见、砍不到"。
+-- （同维度、竖直 1.6 格、身前容差 0.35 格、距离 ×1.15）。
     local bestMob, bestMobScore = nil, nil
     local mobFound, mobBlocked, mobErr = 0, 0, nil
     local mobLooseHit = false

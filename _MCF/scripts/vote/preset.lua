@@ -83,12 +83,24 @@ local function Toast(text)
     end
     MCF_Invoke(MCF_DynamicUI_ShowW, "HUD", "MCF_PRESET", body, 3, colour)
 end
+-- 该模式是否已被配置临时禁用
+local function ModeDisabled(id)
+    if type(Vote) == "table" and type(Vote.OptionDisabled) == "function" then
+        local ok, off = MCF_Invoke(Vote.OptionDisabled, id)
+        return ok and off == true
+    end
+    return false
+end
 -- 落地：把两轮投票都写成已结算，再走同一条 ApplyAll 应用链
 function P.Apply(id)
     data = data or {}
     local key = tostring(id or "")
     local def = P.DEFS[key]
     if def == nil then return false end
+    if ModeDisabled(def.mode) then
+        LogBoth("preset rejected: mode disabled: " .. tostring(def.mode))
+        return false
+    end
     local frame = ToInt(data.mcfFrame)
     local round = ToInt(data.mcfWorldCount)
     local seed = SeedOf(round)
@@ -130,6 +142,10 @@ end
 function P.Request(id)
     local key = tostring(id or "")
     if P.DEFS[key] == nil then return false end
+    if ModeDisabled(P.DEFS[key].mode) then
+        LogBoth("preset rejected: mode disabled: " .. tostring(P.DEFS[key].mode))
+        return false
+    end
     if type(McfDebugKeysAllowed) == "function" then
         local ok, allowed = MCF_Invoke(McfDebugKeysAllowed)
         if not ok or allowed ~= true then return false end

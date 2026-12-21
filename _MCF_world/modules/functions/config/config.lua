@@ -21,6 +21,14 @@ MCFunctions.Config = {
                 "cobblestone", "cobbled_deepslate",
             },
         },
+        coal_any = {
+            label = "煤炭或木炭",
+            label_en = "Coal or charcoal",
+            label_ru = "Уголь или древесный уголь",
+            items = {
+                "coal", "charcoal",
+            },
+        },
     },
 --  功能方块 GUI
 -- 面板左上角（屏幕像素）；容器贴图是 352x332（176x166 放大 2 倍）

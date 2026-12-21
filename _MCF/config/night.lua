@@ -6,6 +6,10 @@ Grid = Grid or {}
 Grid.config = Grid.config or {}
 Grid.config.Night = {
     Enabled = true,          -- 总开关：false = 完全关闭黑夜与黑幕 / master switch
+    -- 禁用黑夜与光照系统的维度（维度 key -> true）：不画黑幕、不传播方块光、不启用矿洞加深
+    DisabledDims = {
+        nether = true,
+    },
     HoursPerDay = 24,        -- 一天的小时数 / hours per day
     HourFrames = 300,         -- 1 小时时长（帧）：25 帧=1 秒=5 游戏分钟，300 帧=12 秒 / frames per hour
     StartHour = 8,           -- 锚点时刻显示的小时（0-23）：开局从 08:00 开始 / hour at anchor frame
@@ -70,26 +74,26 @@ Grid.config.Night = {
     -- 方块光源（以光源格为圆心的圆形光照：亮度按欧氏直线距离衰减，实心方块挡光但自身可被照亮）
     BlockLight = {
         Enabled = true,          -- 方块光源总开关 / block light switch
-        MaxLevel = 15,           -- 最高亮度等级（0-15）/ max light level
-        Falloff = 2.5,           -- 每远离 1 格（欧氏直线距离）衰减的亮度，可小数；照亮半径约 Level / Falloff 格
+        MaxLevel = 255,          -- 最高亮度（0-255，原版 15 级 ×17）/ max brightness
+        Falloff = 50,            -- 每远离 1 格（欧氏直线距离）衰减的亮度（0-255 尺度）/ brightness lost per cell
         MaxSources = 512,        -- 全图最多参与传播的光源格数（性能上限）/ max light source cells
         -- 手持火把动态光源：玩家手持 torch 时所在格成为光源
         HeldTorch = {
             Enabled = true,      -- 手持火把发光开关 / held torch light switch
-            Level = 14,          -- 亮度等级（MC 火把 14）/ light level
+            Level = 238,         -- 亮度（火把 14 级 ×17）/ light brightness
             MaxPlayers = 16,     -- 同屏最多参与的手持火把玩家数 / max held-torch players
             HeadOffset = 1.65,   -- 光源取玩家头部所在格：脚底向上偏移格数（人物头部中心）/ head offset in cells
         },
-        -- 发光方块名 -> MC 原版方块亮度（Java 版）
+        -- 发光方块名 -> 亮度（原版 15 级亮度 ×17，0-255）
         Sources = {
-            lava = 15, lava_flow = 15,
-            lava_f1 = 15, lava_f2 = 15, lava_f3 = 15, lava_fall = 15,
-            glowstone = 15, shroomlight = 15,
-            end_rod = 14, furnace_lit = 13,
-            torch = 14,
-            nether_portal = 11, crying_obsidian = 10,
-            ender_chest = 7, magma_block = 3,
-            brewing_stand = 1,
+            lava = 255, lava_flow = 255,
+            lava_f1 = 255, lava_f2 = 255, lava_f3 = 255, lava_fall = 255,
+            glowstone = 255, shroomlight = 255,
+            end_rod = 238, furnace_lit = 221,
+            torch = 238,
+            nether_portal = 187, crying_obsidian = 170,
+            ender_chest = 119, magma_block = 51,
+            brewing_stand = 17,
         },
         -- 透光方块名（空气天然透光；这些方块不挡光但自身仍可被照亮）
         Transparent = {

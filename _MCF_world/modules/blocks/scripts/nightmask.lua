@@ -48,11 +48,11 @@ NM.state = {
     blockLight = nil,
     cave = nil,
 }
--- 方块光源配置与全图光照图（col * rows + row 索引，值 0..MaxLevel）
+-- 方块光源配置与全图光照图（col * rows + row 索引，值 0..MaxLevel，亮度 0-255）
 local BL = {
     enabled = false,
-    maxLevel = 15,
-    falloff = 2.5,
+    maxLevel = 255,
+    falloff = 50,
     maxSources = 512,
     sources = {},
     transparent = {},
@@ -165,11 +165,11 @@ function NM.SetState(st)
         S.blockLight = srcBL
         if type(srcBL) == "table" then
             BL.enabled = (srcBL.enabled ~= false)
-            local ml = math.floor(tonumber(srcBL.maxLevel) or 15)
-            if ml < 1 then ml = 1 elseif ml > 15 then ml = 15 end
+            local ml = math.floor(tonumber(srcBL.maxLevel) or 255)
+            if ml < 1 then ml = 1 elseif ml > 255 then ml = 255 end
             BL.maxLevel = ml
-            local fo = tonumber(srcBL.falloff) or 2.5
-            if fo < 1 then fo = 1 elseif fo > 15 then fo = 15 end
+            local fo = tonumber(srcBL.falloff) or 50
+            if fo < 1 then fo = 1 elseif fo > 255 then fo = 255 end
             BL.falloff = fo
             local ms = math.floor(tonumber(srcBL.maxSources) or 512)
             if ms < 1 then ms = 1 end
@@ -724,7 +724,7 @@ local function RefreshLightMap()
     if type(sources) ~= "table" then return end
     local maxL = BL.maxLevel
     local falloff = BL.falloff
-    if falloff == nil or falloff < 1 then falloff = 1 end
+    if falloff == nil or falloff < 1 then falloff = 50 end
 -- 同格多源先取最高等级，仍受 maxSources 唯一光源格上限约束
     local cellSeed = {}
     local seedList = {}

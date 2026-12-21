@@ -714,6 +714,11 @@ local function CollectMobs(out, cx, cy, range)
     if type(MCFMob) ~= "table" or type(MCFMob.ListAlive) ~= "function" then return end
     local ok, list = MCF_Invoke(MCFMob.ListAlive)
     if not ok or type(list) ~= "table" then return end
+    local myDim = 0 -- 本机视图维度
+    if type(MCFMob.ViewDim) == "function" then
+        local okD, v = MCF_Invoke(MCFMob.ViewDim)
+        if okD and tonumber(v) ~= nil then myDim = math.floor(tonumber(v)) end
+    end
     local r2 = nil
     if cx ~= nil and cy ~= nil and tonumber(range) ~= nil then
         local r = tonumber(range) * 128
@@ -721,7 +726,12 @@ local function CollectMobs(out, cx, cy, range)
     end
     for i = 1, #list do
         local rec = list[i]
-        if type(rec) == "table" and rec.id ~= nil then
+        local sameDim = true -- 与视图维度是否一致
+        if type(rec) == "table" and type(MCFMob.DimOf) == "function" then
+            local okDim, d = MCF_Invoke(MCFMob.DimOf, rec)
+            sameDim = okDim and math.floor(tonumber(d) or 0) == myDim
+        end
+        if type(rec) == "table" and rec.id ~= nil and sameDim then
 -- 远处的怪不建控件（每只 2 个 sprite 控件，全图怪都建会拖帧）
             local keep = true
             if r2 ~= nil then

@@ -609,14 +609,30 @@ local function ViewDim()
     end
     return d
 end
--- 方块光源配置归一化：传给 _MCF_world 方块模块（0-15 亮度，参考 MC 原版方块亮度）
+-- 维度索引转维度 key（主世界 0 返回 "overworld"；未知维度返回 nil）
+local function DimKeyOf(dim)
+    if dim == 0 then return "overworld" end
+    if type(Dim) == "table" and type(Dim.DefByIndex) == "function" then
+        local ok, def = MCF_Invoke(Dim.DefByIndex, dim)
+        if ok and type(def) == "table" and type(def.key) == "string" then return def.key end
+    end
+    return nil
+end
+-- 当前查看维度是否禁用黑夜与光照系统（config.night.DisabledDims 按维度 key 开关）
+local function LightingDisabledForView()
+    local list = (type(C) == "table") and C.DisabledDims or nil
+    if type(list) ~= "table" then return false end
+    local key = DimKeyOf(ViewDim())
+    return key ~= nil and list[key] == true
+end
+-- 方块光源配置归一化：传给 _MCF_world 方块模块（0-255 亮度，按 MC 原版方块亮度级 ×17）
 local blockLightCache = nil
 -- 读取手持火把配置（返回开关、亮度、人数上限）
 local function HeldTorchConfig()
     local raw = (type(C) == "table" and type(C.BlockLight) == "table") and C.BlockLight or nil
     local ht = (raw ~= nil) and raw.HeldTorch or nil
     local enabled = true -- 手持火把发光开关
-    local level = 14 -- 手持火把亮度等级
+    local level = 238 -- 手持火把亮度（0-255）
     local maxPlayers = 16 -- 同屏最多手持火把玩家数
     local headCells = 1.65 -- 光源中心相对脚底的头部高度（格）
     if type(ht) == "table" then
@@ -628,7 +644,7 @@ local function HeldTorchConfig()
         local hc = tonumber(ht.HeadOffset)
         if hc ~= nil and hc >= 0 then headCells = hc end
     end
-    if level > 15 then level = 15 end
+    if level > 255 then level = 255 end
     if maxPlayers > 64 then maxPlayers = 64 end
     if headCells > 4 then headCells = 4 end
     return enabled, level, maxPlayers, headCells
@@ -636,7 +652,7 @@ end
 -- 方块光源配置（dynamic 非空时附带当帧动态光源与变化签名）
 local function BlockLightState(dynamic)
     if blockLightCache == nil then
-        local out = { enabled = true, maxLevel = 15, falloff = 2.5, maxSources = 512,
+        local out = { enabled = true, maxLevel = 255, falloff = 50, maxSources = 512,
             sources = {}, transparent = {}, key = "default" }
         local raw = (type(C) == "table" and type(C.BlockLight) == "table") and C.BlockLight or nil
         if raw ~= nil then
@@ -644,12 +660,12 @@ local function BlockLightState(dynamic)
             local ml = tonumber(raw.MaxLevel)
             if ml ~= nil and ml >= 1 then
                 out.maxLevel = math.floor(ml)
-                if out.maxLevel > 15 then out.maxLevel = 15 end
+                if out.maxLevel > 255 then out.maxLevel = 255 end
             end
             local fo = tonumber(raw.Falloff)
             if fo ~= nil and fo >= 1 then
                 out.falloff = fo
-                if out.falloff > 15 then out.falloff = 15 end
+                if out.falloff > 255 then out.falloff = 255 end
             end
             local ms = tonumber(raw.MaxSources)
             if ms ~= nil and ms >= 1 then out.maxSources = math.floor(ms) end
@@ -916,6 +932,10 @@ function N.MaskState()
             caveAlpha = N.CaveAlphaFor(frameNow)
         end
     end
+    if LightingDisabledForView() then
+        alpha = 0
+        caveAlpha = 0
+    end
     local lights = {}
 -- 白天有矿洞加深层时调试光也要镂空
     if alpha > 0 or caveAlpha > 0 then
@@ -956,9 +976,10 @@ function N.MaskState()
         sprite = C.Sprite or DEFAULTS.Sprite,
         lights = lights,
 -- 白天矿洞里的手持火把也是光源：有矿洞加深层时同样要收集
-        blockLight = BlockLightState((alpha > 0 or caveAlpha > 0) and CollectHeldTorchLights() or nil),
+        blockLight = (not LightingDisabledForView())
+            and BlockLightState((alpha > 0 or caveAlpha > 0) and CollectHeldTorchLights() or nil) or nil,
         cave = {
-            enabled = CaveEnabled(),
+            enabled = CaveEnabled() and not LightingDisabledForView(),
             alpha = caveAlpha,
             step = caveStep,
             cells = caveCells,

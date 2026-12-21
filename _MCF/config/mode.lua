@@ -34,15 +34,15 @@ Mode.config = {
 -- 第一轮：模式
 -- terrain 字段是"这个模式固定用哪套地形生成"，nil / "detail" = 由详情投票的地形组决定。
 -- 顺序 = 投票界面上卡片的从左到右顺序，也是平票时的优先序：
--- 起床战争 → 饥饿游戏 → 生存对抗。
+-- 起床战争 → 饥饿游戏 → 生存对抗 → 血月筑城。
     Modes = {
         {
-            id = "survival",
-            label_key = "mode_survival",
-            desc_key = "mode_survival_desc",
-            thumb = "MCFV_THUMB_MODE_SURVIVAL",
-            terrain = "detail",
-            layout = "survival_warroom",
+            id = "bedwars",
+            label_key = "mode_bedwars",
+            desc_key = "mode_bedwars_desc",
+            thumb = "MCFV_THUMB_MODE_BEDWARS",
+            terrain = "skyisland",
+            layout = "bedwars_loadout",
         },
         {
             id = "hunger",
@@ -53,12 +53,12 @@ Mode.config = {
             layout = "hunger_arena",
         },
         {
-            id = "bedwars",
-            label_key = "mode_bedwars",
-            desc_key = "mode_bedwars_desc",
-            thumb = "MCFV_THUMB_MODE_BEDWARS",
-            terrain = "skyisland",
-            layout = "bedwars_loadout",
+            id = "survival",
+            label_key = "mode_survival",
+            desc_key = "mode_survival_desc",
+            thumb = "MCFV_THUMB_MODE_SURVIVAL",
+            terrain = "detail",
+            layout = "survival_warroom",
         },
 -- 血月筑城（守夜指挥台）：白天补给筑城 → 夜晚守城 → 血月高压波 → 夜烬买装备 / 加固。
         {
@@ -68,6 +68,7 @@ Mode.config = {
             thumb = "MCFV_THUMB_MODE_BLOODMOON",
             terrain = "siege",
             layout = "bloodmoon_command",
+            disabled = true, -- 临时禁用：卡片置灰显示未完成；恢复时删除本行
         },
     },
 -- 第二轮：详情分组

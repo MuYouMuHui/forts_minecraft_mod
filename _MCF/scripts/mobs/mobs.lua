@@ -1963,9 +1963,8 @@ end
 --  口径与打玩家一致：水平 reach、竖直 1.2 格（同层 / 一格台阶都够）、
 --  只在 face 那一侧；视线检查由调用方补（它才知道攻击者位置）。
 --  只收 tag = "animal"：村民等交互实体保持无敌，免得商店村民被顺手砍掉。
---  opts.loose = true 是"宽松兜底"：忽略维度、竖直放到 1.6 格、身前容差放到
---  0.35 格、距离放到 reach×1.15。只用于严格匹配一只都没选中时的第二次尝试，
---  保证单维度场景里不会因为维度标记对不上而"看得见、砍不到"。
+--  opts.loose = true 是"宽松兜底"：竖直放到 1.6 格、身前容差放到
+--  0.35 格、距离放到 reach×1.15；仍然只认本机视图维度内的生物。
 --  能不能被玩家 / 射弹打到：动物 + 怪物。
 --  村民之类的交互实体保持无敌（不然商店村民会被顺手砍掉），
 --  所以这里必须用白名单，不能写成 tag ~= "villager"。
@@ -1992,8 +1991,7 @@ function M.HitCandidates(ax, ay, reach, face, unit, opts)
     local ids = M.Sorted()
     for i = 1, #ids do
         local rec = box.list[ids[i]]
-        if IsHittable(rec)
-            and (loose or M.DimOf(rec) == myDim) then
+        if IsHittable(rec) and M.DimOf(rec) == myDim then
             local rx, ry = tonumber(rec.x), tonumber(rec.y)
             if rx ~= nil and ry ~= nil then
                 local dx, dy = rx - px, ry - py

@@ -198,6 +198,14 @@ function R.RegisterDefaults()
         key = { P = { tag = "planks" } },
         category = "material",
     })
+-- 2.55) 火把：1 煤炭/木炭 + 1 木棍 -> 4 个（和原版一致，竖排，2x2 背包可合）
+    AddCraft({
+        id = "craft_torch",
+        output = { item = "torch", count = 4 },
+        pattern = { "C", "S" },
+        key = { C = { tag = "coal_any" }, S = { item = "stick" } },
+        category = "functional",
+    })
 -- 2.6) 下界合金锭：4 个下界合金碎片 + 4 个金锭（无序）
     AddCraft({
         id = "craft_netherite_ingot",

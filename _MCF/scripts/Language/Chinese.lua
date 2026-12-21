@@ -583,6 +583,7 @@ MCF_Language.Add("Chinese", {
     mcf_xp_bar = "经验 %d  ·  等级 %d  ·  累计 %d/%d",
 -- 血月筑城：模式 / 详情投票 / 专属布局 / HUD / 商店
     mode_bloodmoon = "血月筑城",
+    mode_disabled_note = "未完成，暂时禁用",
     mode_bloodmoon_desc = "白天筑城备战，夜晚抵御尸潮；\n每 5 夜血月降临，血月指挥官带队压境；\n击杀获得夜烬，在补给站永久强化团队。",
     detail_group_formation = "对局形态",
     detail_group_formation_hint = "合作守城还是玩家对抗",
