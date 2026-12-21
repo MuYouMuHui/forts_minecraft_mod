@@ -3,6 +3,7 @@ local SID = MCF_SID
 SID.Load("modules/blocks/scripts/util.lua")
 SID.Load("modules/blocks/scripts/gridmath.lua")
 SID.Load("modules/blocks/scripts/store.lua")
+SID.Load("modules/blocks/scripts/lightgrid.lua")
 SID.Load("modules/blocks/scripts/rock.lua")
 SID.Load("modules/blocks/scripts/render.lua")
 SID.Load("modules/blocks/scripts/nightmask.lua")

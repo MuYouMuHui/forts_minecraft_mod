@@ -1,7 +1,8 @@
 -- modules/blocks/scripts/nightmask.lua —— 黑夜遮罩 + 方块光源 + 矿洞加深层（整合渲染：全视野大矩形 + 受光格精确镂空）
 -- 与方块控件同处 _MCF_world 的 Lua 状态、同一个 OnUpdate 显示帧：
---   · 先按方块光照图逐格提取受光格矩形（每行连续亮格合并、相同宽度上下行纵向合并）+ 调试光矩形，再对视野框求补集并合并成跨格大矩形；
---   · 无光照区域时整个视野框就是一个大矩形，按引擎单控件安全上限（TileCells，默认 12 格 = 1536 世界单位）均分成最少大块；
+--   · 视野按 TileCells×TileCells 大瓦片（默认 64 格）分类合并：同外观相邻格拼成大片黑幕矩形，镜头平移时世界对齐的瓦片几何保持不变；
+--   · 光照由稀疏分块光照（lightgrid.lua）按 16×16 格瓦片增量维护，方块 / 动态光源变化只重算附近瓦片与受影响的可见分类瓦片；
+--   · 受光格矩形只按当前视野生成，避免大地图上全图生成与全图遍历；
 --   · 受光格从黑幕精确镂空（圆形光斑只露出真正受光的格子，未受光格 / 天空 / 人物都在黑幕下），受光方块由 Render 逐格着色提亮；
 --   · 主世界岩层范围内叠一层矿洞加深黑幕（Rock.DepthClass 分深度档），与基础黑幕叠加后达到该深度档的目标透明度；
 --   · 黑幕控件必须排在当前在屏方块之后，方块新建（Render.created 变化）或几何变化时整批重建；透明度仅变化时只刷颜色，稳态零调用。
@@ -15,7 +16,7 @@ local NM = {}
 MCFBlocks.NightMask = NM
 NM.PREFIX = "mcfb_night_"
 NM.HARD_MAX_RECTS = 256
-NM.HARD_MAX_TILE_CELLS = 12
+NM.HARD_MAX_TILE_CELLS = 256
 NM.MAX_LIGHTS = 8
 NM.LEGACY_ACTOR_PREFIX = "mcf_night_actor_"
 NM.LEGACY_ACTOR_MAX = 64
@@ -41,7 +42,7 @@ NM.geo = nil              -- 上次算出的黑幕几何（视野 / 光照 / 岩
 NM.state = {
     alpha = 0,
     layerZ = -215,
-    tileCells = 12,
+    tileCells = 64,
     maxRects = 192,
     sprite = "MCF_GRID_TEX",
     lights = {},
@@ -69,6 +70,10 @@ local BL = {
     version = 0,
 }
 NM.BlockLight = BL
+-- 绑定稀疏光照模块（模块加载顺序：lightgrid.lua 在 nightmask.lua 之前）
+if type(MCFBlocks.LightGrid) == "table" and type(MCFBlocks.LightGrid.Attach) == "function" then
+    MCFBlocks.LightGrid.Attach(BL)
+end
 -- 前向声明：ApplyTints 在 HideAll 里也会调用；CellAlpha / CleanupRetired 定义在文件后段
 local ApplyTints = nil
 local CellAlpha = nil
@@ -114,6 +119,22 @@ local function SameRects(a, b)
     end
     return true
 end
+-- 作废与格子矩形相交的分类瓦片缓存项（缓存结构 = { T, tiles }）
+local function InvalidateTileCellRange(col1, row1, col2, row2)
+    local cache = NM.tileCache
+    if cache == nil or cache.tiles == nil then return end
+    local T = tonumber(cache.T) or 1
+    if T < 1 then T = 1 end
+    local tx1, tx2 = math.floor(col1 / T), math.floor(col2 / T)
+    local ty1, ty2 = math.floor(row1 / T), math.floor(row2 / T)
+    local ty
+    for ty = ty1, ty2 do
+        local tx
+        for tx = tx1, tx2 do
+            cache.tiles[tx .. ":" .. ty] = nil
+        end
+    end
+end
 -- 主脚本推送状态：alpha=0 表示白天 / 加载 / 关闭黑夜，不绘制
 function NM.SetState(st)
     local S = NM.state
@@ -125,7 +146,7 @@ function NM.SetState(st)
     S.alpha = alpha
     if okState then
         S.layerZ = tonumber(st.layerZ) or -215
-        local tc = math.floor(tonumber(st.tileCells) or 12)
+        local tc = math.floor(tonumber(st.tileCells) or 64)
         S.tileCells = Clamp(tc, 1, NM.HARD_MAX_TILE_CELLS)
         local mr = math.floor(tonumber(st.maxRects) or 192)
         S.maxRects = Clamp(mr, 1, NM.HARD_MAX_RECTS)
@@ -176,6 +197,7 @@ function NM.SetState(st)
             BL.maxSources = ms
             BL.sources = (type(srcBL.sources) == "table") and srcBL.sources or {}
             BL.transparent = (type(srcBL.transparent) == "table") and srcBL.transparent or {}
+            BL.names = (type(R) == "table" and type(R.name) == "table") and R.name or {}
             local dyn = {} -- 动态光源列表
             if type(srcBL.dynamic) == "table" then
                 local di -- 动态光源索引
@@ -585,217 +607,146 @@ local function CameraRect()
     end
     return minX, maxX, minY, maxY
 end
--- 路径中间格是否透光：空气（非隐藏）或透明方块可通过
-local function LightPassable(col, row, cols, rows, names, transparent, hidden)
-    if col < 0 or row < 0 or col >= cols or row >= rows then return false end
-    local bt = Store.At(col, row)
-    if bt == 0 then
-        local hc = (hidden ~= nil) and hidden[col] or nil
-        return not (type(hc) == "table" and hc[row] == true)
-    end
-    local nm = names[bt]
-    return nm ~= nil and transparent[nm] == true
-end
--- 两格中心连线的中间格遮挡检查（Bresenham，不含起点与终点，终点自身允许受光）
-local function LightRayClear(c0, r0, c1, r1, cols, rows, names, transparent, hidden)
-    local dc = c1 - c0
-    local dr = r1 - r0
-    local adc = (dc >= 0) and dc or -dc
-    local adr = (dr >= 0) and dr or -dr
-    local sc = (dc >= 0) and 1 or -1
-    local sr = (dr >= 0) and 1 or -1
-    local err = adc - adr
-    local c, r = c0, r0
-    while true do
-        local e2 = err * 2
-        if e2 > -adr then err = err - adr; c = c + sc end
-        if e2 < adc then err = err + adc; r = r + sr end
-        if c == c1 and r == r1 then return true end
-        if not LightPassable(c, r, cols, rows, names, transparent, hidden) then return false end
-    end
-end
--- 单个光源按欧氏直线距离向外圆形扩散：level 随距离每格降低 falloff，多源同格取最大值
-local function StampCircularLight(map, c0, r0, level, cols, rows, names, transparent, hidden, maxL, falloff)
-    local reach = math.ceil(level / falloff)
-    local c1 = c0 - reach
-    local c2 = c0 + reach
-    if c1 < 0 then c1 = 0 end
-    if c2 >= cols then c2 = cols - 1 end
-    local r1 = r0 - reach
-    local r2 = r0 + reach
-    if r1 < 0 then r1 = 0 end
-    if r2 >= rows then r2 = rows - 1 end
-    local c
-    for c = c1, c2 do
-        local dc = c - c0
-        local dc2 = dc * dc
-        local base = c * rows
-        local r
-        for r = r1, r2 do
-            if c ~= c0 or r ~= r0 then
-                local dr = r - r0
-                local d = math.sqrt(dc2 + dr * dr)
-                local lv = math.ceil(level - d * falloff - 1e-6)
-                if lv > 0 then
-                    if lv > maxL then lv = maxL end
-                    local idx = base + r
-                    if (map[idx] or 0) < lv then
-                        if LightRayClear(c0, r0, c, r, cols, rows, names, transparent, hidden) then
-                            map[idx] = lv
-                        end
-                    end
-                end
-            end
-        end
-    end
-end
--- 逐格精确提取受光格的黑幕镂空矩形：每行连续亮格合并成横向长条，上下行宽完全相同的长条再纵向合并
-local function BuildLightHoleRects(cols, rows)
-    local map = BL.map
-    local boxes = {} -- 受光格矩形（格坐标）
-    local active = {} -- 上一行仍可向下延展的横向长条
-    local row
-    for row = 0, rows - 1 do
-        local nextActive = {} -- 本行产生的横向长条
-        local col = 0
-        while col < cols do
-            if (map[col * rows + row] or 0) > 0 then
-                local c1 = col
-                col = col + 1
-                while col < cols and (map[col * rows + row] or 0) > 0 do col = col + 1 end
-                local c2 = col - 1
-                local key = tostring(c1) .. ":" .. tostring(c2)
-                local box = active[key]
-                if box ~= nil then
-                    box.r2 = row
-                else
-                    box = { c1 = c1, c2 = c2, r1 = row, r2 = row }
-                    boxes[#boxes + 1] = box
-                end
-                nextActive[key] = box
-            else
-                col = col + 1
-            end
-        end
-        active = nextActive
-    end
-    local out = {} -- 世界坐标受光格矩形
-    local ox = tonumber(Grid.originX) or 0 -- 网格原点 x
-    local oy = tonumber(Grid.originY) or 0 -- 网格原点 y
+-- 视野框：相机矩形吸附到格边界并向四周扩 2 格（Prepare 的可见镂空与 Frame 的几何共用）
+local function ViewBounds()
     local cell = tonumber(Grid.cellSize) or 0 -- 格边长
-    if cell <= 0 then return out end
-    local i
-    for i = 1, #boxes do
-        local b = boxes[i]
-        if b ~= nil then
-            out[#out + 1] = {
-                x1 = ox + b.c1 * cell,
-                y1 = oy + b.r1 * cell,
-                x2 = ox + (b.c2 + 1) * cell,
-                y2 = oy + (b.r2 + 1) * cell,
-            }
-        end
-    end
-    return out
+    if cell <= 0 then return 0, 0, 0, 0 end
+    local minX, maxX, minY, maxY = CameraRect()
+    local pad = cell * 2 -- 视野外扩距离
+    local ox, oy = Grid.originX, Grid.originY -- 网格原点
+    local vx1 = ox + math.floor((minX - pad - ox) / cell) * cell -- 视野左边界
+    local vx2 = ox + math.ceil((maxX + pad - ox) / cell) * cell -- 视野右边界
+    local vy1 = oy + math.floor((minY - pad - oy) / cell) * cell -- 视野下边界
+    local vy2 = oy + math.ceil((maxY + pad - oy) / cell) * cell -- 视野上边界
+    return vx1, vy1, vx2, vy2
 end
-local function RefreshLightMap()
-    local cols = tonumber(Grid.columns) or 0
-    local rows = tonumber(Grid.rows) or 0
-    local rev = (type(Store) == "table" and tonumber(Store.rev)) or 0
-    local nameRef = (type(R) == "table") and R.name or nil
-    local hiddenRev = (type(R) == "table") and R.hiddenRev or nil
-    if BL.rev == rev and BL.cols == cols and BL.rows == rows
-        and BL.builtKey == BL.key and BL.nameRef == nameRef and BL.hiddenRev == hiddenRev then
+-- 按当前相机跨度选有效瓦片边长（2 的幂，受配置 TileCells 上限约束）：小视野用小块少画屏外区域，大视野用大块少控件
+local function EffectiveTileCells(cell)
+    local S = NM.state
+    local maxAllowed = Clamp(math.floor(tonumber(S.tileCells) or 64), 1, NM.HARD_MAX_TILE_CELLS)
+    if cell <= 0 then return maxAllowed end
+    local minX, maxX, minY, maxY = CameraRect()
+    local span = math.max(maxX - minX, maxY - minY)
+    if span <= 0 then return maxAllowed end
+    local spanCells = math.ceil(span / cell / 16) * 16 -- 16 格量化，小幅平移不改瓦片尺寸
+    local want = math.max(8, math.ceil(spanCells / 2)) -- 期望边长约为视野跨度一半
+    local p = 8 -- 选不小于 want 的最小 2 的幂
+    while p < want and p < maxAllowed do p = p * 2 end
+    if p > maxAllowed then p = maxAllowed end
+    if p > NM.HARD_MAX_TILE_CELLS then p = NM.HARD_MAX_TILE_CELLS end
+    if p < 1 then p = 1 end
+    return p
+end
+-- 当前视野内的镂空矩形（表引用保持稳定，避免几何每帧误判变化）
+local holeTable = {} -- 当前视野内的受光镂空矩形
+local holeKey = nil -- 上次生成镂空矩形时的输入签名
+-- 两组受光格矩形内容是否一致
+local function SameHoleRects(a, b)
+    if #a ~= #b then return false end
+    local i
+    for i = 1, #b do
+        local p, q = a[i], b[i]
+        if p.x1 ~= q.x1 or p.y1 ~= q.y1 or p.x2 ~= q.x2 or p.y2 ~= q.y2 then return false end
+    end
+    return true
+end
+-- 由稀疏光照表刷新当前视野的受光格矩形
+local function UpdateVisibleHoles()
+    local LG = MCFBlocks.LightGrid
+    if type(LG) ~= "table" or type(LG.HoleRects) ~= "function" or BL.enabled ~= true then
+        if #holeTable > 0 then
+            holeTable = {}
+            BL.holeRects = holeTable
+        end
+        holeKey = nil
         return
     end
-    BL.rev = rev
-    BL.cols = cols
-    BL.rows = rows
-    BL.builtKey = BL.key
-    BL.nameRef = nameRef
-    BL.hiddenRev = hiddenRev
-    local map = {}
-    BL.map = map
-    BL.holeRects = {}
-    if not BL.enabled or cols < 1 or rows < 1 then return end
-    if type(Store) ~= "table" or type(Store.At) ~= "function" then return end
-    local names = (type(nameRef) == "table") and nameRef or {}
-    local sources = BL.sources
-    if type(sources) ~= "table" then return end
-    local maxL = BL.maxLevel
-    local falloff = BL.falloff
-    if falloff == nil or falloff < 1 then falloff = 50 end
--- 同格多源先取最高等级，仍受 maxSources 唯一光源格上限约束
-    local cellSeed = {}
-    local seedList = {}
-    local seedCount = 0
-    local function AddSeed(sc, sr, sl)
-        if seedCount >= BL.maxSources then return end
-        if sc < 0 or sr < 0 or sc >= cols or sr >= rows then return end
-        local slv = math.floor(tonumber(sl) or 0)
-        if slv < 1 then slv = 1 elseif slv > maxL then slv = maxL end
-        local idx = sc * rows + sr
-        local prev = cellSeed[idx]
-        if prev == nil then
-            cellSeed[idx] = slv
-            seedList[#seedList + 1] = idx
-            seedCount = seedCount + 1
-        elseif slv > prev then
-            cellSeed[idx] = slv
+    local vx1, vy1, vx2, vy2 = ViewBounds()
+    local key = tostring(BL.version) .. "|" .. tostring(vx1) .. ":" .. tostring(vy1) .. ":" .. tostring(vx2) .. ":" .. tostring(vy2)
+    if key == holeKey then return end
+    holeKey = key
+    local fresh = LG.HoleRects(vx1, vy1, vx2, vy2)
+    if not SameHoleRects(holeTable, fresh) then
+        holeTable = fresh
+        BL.holeRects = holeTable
+    end
+end
+-- 刷新稀疏光照图，并按变化区域作废分类瓦片缓存
+local function RefreshLightMap()
+    local LG = MCFBlocks.LightGrid
+    if type(LG) ~= "table" or type(LG.Refresh) ~= "function" then return end
+    local changed = LG.Refresh()
+    if type(R) == "table" then R.lightRefreshDirty = changed end
+    BL.map = LG.map
+    if LG.resetCount ~= NM.lightResetSeen then
+        NM.lightResetSeen = LG.resetCount
+        NM.tileCache = nil
+    end
+    local cache = NM.tileCache -- 当前分类瓦片缓存
+    if cache ~= nil and type(LG.changedTiles) == "table" then
+        local LT = tonumber(LG.T) or 16 -- 光照瓦片边长
+        local i
+        for i = 1, #LG.changedTiles do
+            local ct = LG.changedTiles[i]
+            InvalidateTileCellRange(ct.tx * LT, ct.ty * LT, ct.tx * LT + LT - 1, ct.ty * LT + LT - 1)
         end
     end
-    local col
-    for col = 0, cols - 1 do
-        local row
-        for row = 0, rows - 1 do
-            local bt = Store.At(col, row)
-            if bt ~= 0 then
-                local nm = names[bt]
-                local lvl = nil
-                if nm ~= nil then lvl = tonumber(sources[nm]) end
-                if lvl ~= nil and lvl > 0 then AddSeed(col, row, lvl) end
+    if NM.storeWatch == nil and type(Store) == "table" and type(Store.Watch) == "function" then
+        if MCFBlocks.nightStoreWatch == nil then MCFBlocks.nightStoreWatch = Store.Watch() end
+        NM.storeWatch = MCFBlocks.nightStoreWatch
+    end
+    if NM.storeWatch ~= nil and type(Store) == "table" and type(Store.Drain) == "function" then
+        local evs = Store.Drain(NM.storeWatch)
+        if evs == nil then
+            NM.tileCache = nil
+        else
+            local i
+            for i = 1, #evs do
+                local ev = evs[i]
+                local col, row = tonumber(ev.col), tonumber(ev.row)
+                if col ~= nil and row ~= nil then
+                    local count = tonumber(ev.count) or 1
+                    InvalidateTileCellRange(col, row, col, row + count - 1)
+                end
             end
         end
     end
-    local dyn = BL.dynamic -- 手持火把等动态光源
-    if type(dyn) == "table" then
-        local di -- 动态光源索引
-        for di = 1, #dyn do
-            if seedCount >= BL.maxSources then break end
-            local e = dyn[di] -- 当前动态光源项
-            local dc = math.floor(tonumber(e.col) or -1)
-            local dr = math.floor(tonumber(e.row) or -1)
-            local dl = tonumber(e.level) or 0
-            if dc >= 0 and dr >= 0 and dl > 0 then AddSeed(dc, dr, dl) end
-        end
+-- 影响格子分类的配置变化：整体作废分类瓦片缓存
+    local S = NM.state
+    local caveCells = (S.cave ~= nil) and S.cave.cells or -1 -- 当前天光延伸格数
+    local rkReady = (RK ~= nil and RK.ready == true) -- 岩层数据是否就绪
+    local rkVer = (RK ~= nil and RK.version) or 0 -- 岩层版本
+    local rkSign = (RK ~= nil and RK.sign) or 1 -- 行号方向
+    local rkCells = (RK ~= nil and RK.cells) or 0 -- 岩层深度档上限
+    local opaqueRef = (type(R) == "table") and R.opaque or nil -- 方块不透明表
+    local nameRef = (type(R) == "table") and R.name or nil -- 方块名表
+    local hiddenRev = (type(R) == "table") and R.hiddenRev or nil -- 隐藏空气版本
+    if NM.tileRKVer ~= rkVer or NM.tileRkReady ~= rkReady or NM.tileRkSign ~= rkSign or NM.tileRkCells ~= rkCells
+        or NM.tileCaveCells ~= caveCells or NM.tileLights ~= S.lights or NM.tileOpaque ~= opaqueRef
+        or NM.tileHiddenRev ~= hiddenRev or NM.tileBlEnabled ~= BL.enabled or NM.tileName ~= nameRef then
+        NM.tileRKVer = rkVer
+        NM.tileRkReady = rkReady
+        NM.tileRkSign = rkSign
+        NM.tileRkCells = rkCells
+        NM.tileCaveCells = caveCells
+        NM.tileLights = S.lights
+        NM.tileOpaque = opaqueRef
+        NM.tileHiddenRev = hiddenRev
+        NM.tileBlEnabled = BL.enabled
+        NM.tileName = nameRef
+        NM.tileCache = nil
     end
-    local hidden = (type(R) == "table" and type(R.hidden) == "table") and R.hidden or nil
-    local transparent = BL.transparent
-    local i -- 光源索引
-    for i = 1, #seedList do
-        local idx = seedList[i]
-        local sc = math.floor(idx / rows)
-        local sr = idx - sc * rows
-        local lv = cellSeed[idx]
-        if lv > 0 then
-            if (map[idx] or 0) < lv then map[idx] = lv end
-            StampCircularLight(map, sc, sr, lv, cols, rows, names, transparent, hidden, maxL, falloff)
-        end
-    end
--- 精确按受光格生成镂空矩形：只让 Level>0 的格子露出黑幕，未受光格 / 天空 / 人物都被黑幕压暗
-    BL.holeRects = BuildLightHoleRects(cols, rows)
-    BL.version = BL.version + 1
 end
 -- 取某格方块光照等级（0 = 无光）
 local function LevelAt(col, row)
-    if not BL.enabled then return 0 end
-    if col < 0 or row < 0 or col >= BL.cols or row >= BL.rows then return 0 end
-    return BL.map[col * BL.rows + row] or 0
+    local LG = MCFBlocks.LightGrid
+    if type(LG) == "table" and type(LG.LevelAt) == "function" then return LG.LevelAt(col, row) end
+    return 0
 end
 NM.LevelAt = LevelAt
 -- 光照状态键：光照图重算 / 配置变化时让 Render 刷新方块着色
 local function NightLightKey()
-    return tostring(BL.rev) .. "|" .. tostring(BL.builtKey) .. "|" .. tostring(BL.enabled) .. "|" .. tostring(BL.maxLevel)
+    return tostring(BL.version) .. "|" .. tostring(BL.enabled) .. "|" .. tostring(BL.maxLevel)
         .. "|" .. tostring(NM.state.cave ~= nil)
 end
 ApplyTints = function(alphaByte, holes)
@@ -809,6 +760,7 @@ function NM.Prepare()
     local S = NM.state
     if RK ~= nil then RK.Sync() end
     RefreshLightMap()
+    UpdateVisibleHoles()
     ApplyTints(S.alpha, BL.holeRects)
 end
 -- 收集裁剪到视野框内的光照矩形（调试光 + 方块光照区域）
@@ -1033,7 +985,6 @@ local function BuildCavePartition(c1, c2, r1, r2, out, limit, maxEdge)
     local ox, oy = Grid.originX, Grid.originY -- 网格原点
     local lights = NM.state.lights -- 调试光矩形
     local lightCells = {} -- 调试光矩形的格坐标范围
-    local lk = {} -- 调试光格范围签名片段
     local i -- 矩形索引
     for i = 1, #lights do
         local lt = lights[i]
@@ -1042,24 +993,22 @@ local function BuildCavePartition(c1, c2, r1, r2, out, limit, maxEdge)
             math.ceil((lt.x2 - ox) / cell - 0.01) - 1, math.ceil((lt.y2 - oy) / cell - 0.01) - 1,
         }
         lightCells[#lightCells + 1] = lc
-        lk[#lk + 1] = lc[1] .. ":" .. lc[2] .. ":" .. lc[3] .. ":" .. lc[4]
     end
     -- 逐格分类用到的常量提到循环外（白天 / 夜晚平移时这段每帧要跑整个视野，避开函数调用开销）
     local blEnabled = BL.enabled -- 方块光照是否启用
-    local blMap, blRows, blCols = BL.map, BL.rows, BL.cols -- 光照图 / 行数 / 列数
+    local LG = MCFBlocks.LightGrid -- 稀疏光照模块
+    local levelAt = (type(LG) == "table" and LG.LevelAt) or nil -- 光照等级查询
+    local blRows, blCols = BL.rows, BL.cols -- 光照图行数 / 列数
     local rkReady = (RK ~= nil and RK.ready == true) -- 岩层数据是否就绪
     local rkTop, rkSign, rkCells = RK.top, RK.sign, RK.cells -- 岩层顶表 / 行号方向 / 天光延伸格数
     local caveCells = (NM.state.cave ~= nil) and NM.state.cave.cells or 0 -- 深度档上限（天光延伸格数）
     local opaque = R.opaque -- 方块是否整格不透明
     local storeAt = Store.At -- 取格子方块类型
     local nLightCells = #lightCells -- 调试光矩形数
-    -- 瓦片缓存键：分类结果依赖的全部输入版本（任一变化整份作废；镜头平移不影响 → 没变的瓦片直接命中）
-    local tileKey = tostring(BL.version) .. "|" .. tostring(RK.version) .. "|" .. tostring(Store.rev) .. "|"
-        .. tostring(caveCells) .. "|" .. table.concat(lk, ";") .. "|" .. tostring(blEnabled) .. "|"
-        .. tostring(rkReady) .. "|" .. tostring(opaque)
-    local cache = NM.tileCache -- 上一帧留下的瓦片缓存
-    if cache == nil or cache.key ~= tileKey then
-        cache = { key = tileKey, tiles = {} }
+    -- 分类瓦片缓存：仅由 RefreshLightMap 的局部作废机制维护，镜头平移不失效
+    local cache = NM.tileCache -- 当前瓦片缓存
+    if cache == nil or cache.T ~= T then
+        cache = { T = T, tiles = {} }
         NM.tileCache = cache
     end
     local ctiles = cache.tiles -- 瓦片缓存表（"tx:ty" -> 缓存项）
@@ -1083,8 +1032,8 @@ local function BuildCavePartition(c1, c2, r1, r2, out, limit, maxEdge)
                     for ri = 0, T - 1 do
                         local gr = r0 + ri -- 当前格全局行号
                         local lv = 0 -- 方块光照等级
-                        if blEnabled and gc >= 0 and gc < blCols and gr >= 0 and gr < blRows then
-                            lv = blMap[gc * blRows + gr] or 0
+                        if blEnabled and levelAt ~= nil and gc >= 0 and gc < blCols and gr >= 0 and gr < blRows then
+                            lv = tonumber(levelAt(gc, gr)) or 0
                         end
                         code = nil
                         if lv > 0 then
@@ -1213,6 +1162,7 @@ function NM.Frame()
     local S = NM.state
     local alpha = S.alpha
     RefreshLightMap()
+    UpdateVisibleHoles()
     local caveOn = CaveOn()
     if alpha <= 0 and not caveOn then
         NM.HideAll()
@@ -1224,20 +1174,14 @@ function NM.Frame()
         return 0
     end
     local cell = tonumber(Grid.cellSize) or 0 -- 格边长
-    local tileCells = Clamp(math.floor(tonumber(S.tileCells) or 12), 1, NM.HARD_MAX_TILE_CELLS)
+    local tileCells = EffectiveTileCells(cell)
     local maxEdge = tileCells * cell -- 单个黑幕控件的最大边长
     if cell <= 0 or maxEdge <= 0 then
         NM.HideAll()
         return 0
     end
-    local minX, maxX, minY, maxY = CameraRect()
-    local pad = cell * 2
     local ox, oy = Grid.originX, Grid.originY
--- 视野框吸附到格边界：镜头在同一格内小幅平移不改几何签名
-    local vx1 = ox + math.floor((minX - pad - ox) / cell) * cell
-    local vx2 = ox + math.ceil((maxX + pad - ox) / cell) * cell
-    local vy1 = oy + math.floor((minY - pad - oy) / cell) * cell
-    local vy2 = oy + math.ceil((maxY + pad - oy) / cell) * cell
+    local vx1, vy1, vx2, vy2 = ViewBounds()
     if vx2 <= vx1 or vy2 <= vy1 then
         NM.HideAll()
         return 0

@@ -17,6 +17,7 @@ RK.top = {}              -- 列号 -> 岩层顶格行号（nil = 该列没有岩
 RK.deep = {}             -- 列号 -> 深板岩层顶格行号（nil = 该列没有深板岩）
 RK.dirt = {}             -- 列号 -> 泥土层顶格行号（nil = 该列没有泥土）
 RK.base = { top = {}, deep = {}, dirt = {} } -- 生成期岩层快照：列号 -> 自然结构挖空前的原始顶格行号
+RK.seenColRev = {}      -- 上次扫描时每列的方块修订号（未变列直接跳过）
 RK.rev = nil             -- 上次计算时的方块数据修订号
 RK.version = 0           -- 岩层数据版本号：变化时夜幕几何与岩石背景要重算
 -- 取更靠天空一侧的行号（行号增大 = 下的地图取小值，反之取大值）
@@ -48,6 +49,7 @@ function RK.SetStrata(rockText, deepText, dirtText)
     RK.base = base
     RK.ready = false
     RK.rev = nil
+    RK.seenColRev = {}
     RK.version = RK.version + 1
 end
 -- 设定当前镜像是否主世界；变化时清空列数据（生成期快照保留，换维度时由 SetStrata 整份替换）
@@ -64,6 +66,7 @@ function RK.Reset()
     RK.top = {}
     RK.deep = {}
     RK.dirt = {}
+    RK.seenColRev = {}
     RK.ready = false
     RK.rev = nil
     RK.version = RK.version + 1
@@ -91,6 +94,7 @@ function RK.Sync()
     local rev = Store.rev
     if RK.ready and rev == RK.rev then return false end
     RK.rev = rev
+    local fullScan = (RK.ready ~= true) -- 未就绪时整图重扫
     local cols = tonumber(Grid.columns) or 0
     local rows = tonumber(Grid.rows) or 0
     local stride = Store.stride
@@ -99,29 +103,41 @@ function RK.Sync()
     local startRow, step = 0, 1 -- 从天空一侧往下的扫描起点与步长
     if RK.sign < 0 then startRow, step = rows - 1, -1 end
     local col, row, top, deep, dirt -- 当前列 / 行 / 岩层顶 / 深板岩顶 / 泥土顶
+    local colRev = (type(Store) == "table") and Store.colRev or nil -- 每列修订号（增量扫描用）
+    if RK.seenColRev == nil then RK.seenColRev = {} end
     for col = 0, cols - 1 do
-        local rowBase = col * stride
-        top, deep, dirt = nil, nil, nil
-        row = startRow
-        while row >= 0 and row < rows do
-            local layer = layers[rowBase + row + 1]
-            if layer ~= nil then
-                if dirt == nil and layer == "dirt" then dirt = row end
-                if top == nil and (layer == "stone" or layer == "deepslate") then top = row end
-                if deep == nil and layer == "deepslate" then deep = row end
-                if top ~= nil and deep ~= nil then break end
+        local needScan = true -- 本列是否需要重扫
+        if colRev ~= nil and fullScan ~= true then
+            local cr = colRev[col] or 0 -- 本列当前修订号
+            if RK.seenColRev[col] == cr then needScan = false end
+            RK.seenColRev[col] = cr
+        elseif colRev ~= nil then
+            RK.seenColRev[col] = colRev[col] or 0
+        end
+        if needScan then
+            local rowBase = col * stride
+            top, deep, dirt = nil, nil, nil
+            row = startRow
+            while row >= 0 and row < rows do
+                local layer = layers[rowBase + row + 1]
+                if layer ~= nil then
+                    if dirt == nil and layer == "dirt" then dirt = row end
+                    if top == nil and (layer == "stone" or layer == "deepslate") then top = row end
+                    if deep == nil and layer == "deepslate" then deep = row end
+                    if top ~= nil and deep ~= nil then break end
+                end
+                row = row + step
             end
-            row = row + step
-        end
 -- 快照兜底：镜像里被自然结构挖空 / 替换掉的格子没有标记，顶格仍按快照算
-        if snap ~= nil then
-            top = CloserToSky(top, snap.top[col])
-            deep = CloserToSky(deep, snap.deep[col])
-            dirt = CloserToSky(dirt, snap.dirt[col])
+            if snap ~= nil then
+                top = CloserToSky(top, snap.top[col])
+                deep = CloserToSky(deep, snap.deep[col])
+                dirt = CloserToSky(dirt, snap.dirt[col])
+            end
+            RK.top[col] = CloserToSky(RK.top[col], top)
+            RK.deep[col] = CloserToSky(RK.deep[col], deep)
+            RK.dirt[col] = CloserToSky(RK.dirt[col], dirt)
         end
-        RK.top[col] = CloserToSky(RK.top[col], top)
-        RK.deep[col] = CloserToSky(RK.deep[col], deep)
-        RK.dirt[col] = CloserToSky(RK.dirt[col], dirt)
     end
     RK.ready = true
     RK.version = RK.version + 1

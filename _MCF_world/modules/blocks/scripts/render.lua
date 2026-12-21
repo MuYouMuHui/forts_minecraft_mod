@@ -133,8 +133,26 @@ local MASK_PREFIX = "mcfbm_"  -- 地下遮罩控件名前缀，与方块控件�
 local function MaskName(col, row)
     return MASK_PREFIX .. col .. "_" .. row
 end
+-- 方块定义内容签名：框架每 60 帧重下发同一份定义时不重复重建表与全屏重扫
+local function DefsSignature(defs)
+    local parts = {}
+    local i
+    for i = 1, #defs do
+        local def = defs[i]
+        if type(def) == "table" and def.id ~= nil and type(def.sprite) == "string" then
+            local anim = type(def.anim) == "table" and def.anim or nil
+            parts[#parts + 1] = tostring(def.id) .. "," .. def.sprite .. "," .. tostring(def.opaque ~= false)
+                .. "," .. tostring(def.ore == true) .. "," .. tostring(def.name or "") .. "," .. tostring(def.liquid or "")
+                .. "," .. tostring(anim ~= nil and anim.frames or 0) .. "," .. tostring(anim ~= nil and anim.frametime or 0)
+        end
+    end
+    return table.concat(parts, "|")
+end
 function R.SetDefs(defs)
     if type(defs) ~= "table" then return false end
+    local sig = DefsSignature(defs)
+    if R.defsSig == sig and R.defs ~= nil then return true end
+    R.defsSig = sig
     R.defs = {}
     R.ore = {}
     R.oreCount = 0

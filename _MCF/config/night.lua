@@ -19,7 +19,7 @@ Grid.config.Night = {
     LightRadiusCells = 2,    -- 调试光半径（格）：2 = 以玩家所在格为中心 5x5 格 / debug light radius in cells
     MaxLights = 8,           -- 同时参与镂空的最多调试光数量（性能上限）/ max lights rendered
     MaxRects = 256,          -- 黑色矩形控件池上限（基础层 + 矿洞加深层共用）/ max black rects pool
-    TileCells = 12,          -- 黑幕单块最大边长（格）：12 格 = 1536 世界单位 < 2048 / max mask tile edge in cells
+    TileCells = 64,          -- 黑幕单块最大边长（格）：默认 64 格 = 8192 世界单位，越大黑幕控件越少，可按实测调整
     WorldMarginCells = 8,    -- 调试光裁剪用的世界框在网格四周外扩格数 / world bound margin cells
     ToastSeconds = 2,        -- 调试提示停留秒数 / toast duration in seconds
     -- 24 小时关键帧：hour 0-24 之间线性插值；sky 是肉眼可见天空色（0-255），darkness 0-1 控制黑幕浓度

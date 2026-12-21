@@ -34,7 +34,7 @@ local DEFAULTS = {
     LightRadiusCells = 2,
     MaxLights = 8,
     MaxRects = 256,
-    TileCells = 12,
+    TileCells = 64,
     WorldMarginCells = 8,
     ToastSeconds = 2,
 -- 矿洞：岩层深处透明度（白天 / 新月夜）、每档递增量、天光延伸格数
@@ -721,7 +721,7 @@ local function WorldBox()
     if margin < 0 then margin = 0 end
     local m = margin * cell
     local tileCells = math.floor(Num("TileCells", DEFAULTS.TileCells))
-    if tileCells < 1 then tileCells = 12 end
+    if tileCells < 1 then tileCells = 64 end
     return { x1 = gx - m, y1 = gy - m, x2 = gx + cols * cell + m, y2 = gy + rows * cell + m, tile = tileCells * cell }
 end
 -- 收集本维度里开着调试光、在线且活着玩家的亮区（所在格 ± 半径 → 世界矩形，已裁到黑幕世界框）
@@ -958,7 +958,7 @@ function N.MaskState()
         end
     end
     local tileCells = math.floor(Num("TileCells", DEFAULTS.TileCells))
-    if tileCells < 1 then tileCells = 12 end
+    if tileCells < 1 then tileCells = 64 end
     local maxRects = math.floor(Num("MaxRects", DEFAULTS.MaxRects))
     if maxRects < 1 then maxRects = 1 end
     local caveStep = CaveNum("Step", DEFAULTS.CaveStep)
