@@ -6,19 +6,21 @@ local ZL = {}
 MCFBlocks.ZoomLod = ZL
 ZL.Config = {
     Enabled = true,                -- 总开关：false = 保持原有全细节绘制
-    Level1Cells = 700,             -- 进入 1 级缩放的视野格数阈值（约 26×26 格；黑幕转粗模式）
-    Level2Cells = 6000,            -- 进入 2 级缩放的视野格数阈值（约 77×77 格）
+    Level1Cells = 450,             -- 进入 1 级缩放的视野格数阈值（约 26×18 格；黑幕转粗模式 + 开启 2x2 方块合批）
+    Level2Cells = 3200,            -- 进入 2 级缩放的视野格数阈值（约 57×57 格）
     Level3Cells = 0,               -- 保留字段：3 级不再按绝对格数触发，改由覆盖率 / 最远缩放判定
-    Level1Coverage = 0.25,         -- 视野覆盖地图比例阈值 1 级
-    Level2Coverage = 0.55,         -- 视野覆盖地图比例阈值 2 级
-    Level3Coverage = 0.90,         -- 视野覆盖地图比例阈值 3 级（含滞回约 97% 才禁用黑幕）
-    Level3ZoomRatio = 0.95,        -- 相机缩放到最远档的比例阈值 3 级（GetCameraZoom/GetMaxZoom 可用时生效）
-    Hysteresis = 0.08,             -- 阈值滞回比例：防止缩放边界反复跳级
+    Level1Coverage = 0.15,         -- 视野覆盖地图比例阈值 1 级
+    Level2Coverage = 0.40,         -- 视野覆盖地图比例阈值 2 级
+    Level3Coverage = 0.82,         -- 视野覆盖地图比例阈值 3 级（含滞回约 85% 覆盖时禁用黑幕）
+    Level3ZoomRatio = 0.88,        -- 相机缩放到最远档的比例阈值 3 级（无 GetMaxZoom 时用 FarZoomAbs 兜底）
+    FarZoomAbs = 25,               -- 引擎缩放上限兜底值（与 _MCF/config/camera.lua 的 ZOOM_MAX 一致）
+    Hysteresis = 0.04,             -- 阈值滞回比例：防止缩放边界反复跳级（越小响应越及时）
     BlockChunkBudget = { [1] = 0, [2] = 0, [3] = 0 }, -- 保留字段：方块细节改由 batching 重复纹理合并，不再使用粗块代表方块
     MaxBlockStride = 1,            -- 保留字段：不再使用粗块方块层
     BlockLodMinLevel = 99,         -- 保留字段：不再禁用逐格方块层
     CaveBgOffLevel = 99,           -- 保留字段：矿洞背景改由平铺合批保留细节
     CaveBatchMinLevel = 1,         -- 从第几级缩放开始启用矿洞背景平铺合批
+    SolidBatchMinLevel = 1,        -- 从第几级缩放开始启用实心方块 2x2 合批（0 级近景逐格原贴图）
     MaskMode = { [0] = "full", [1] = "coarse", [2] = "coarse", [3] = "off" }, -- 各级黑幕模式
     ChunkBuildsPerFrame = 64,      -- 粗块方块单帧最多新扫描的块数（分帧铺开防卡顿）
     ControlDeletePerFrame = 1200,  -- LOD 切换时单帧最多删除的旧控件数
@@ -121,12 +123,16 @@ function ZL.Update()
     if mapCells > 0 then coverage = cells / mapCells end
     if coverage > 1 then coverage = 1 end
     local zoomRatio = nil
-    if type(GetCameraZoom) == "function" and type(GetMaxZoom) == "function" then
+    if type(GetCameraZoom) == "function" then
         local okZ, z = MCF_Invoke(GetCameraZoom)
-        local okM, mz = MCF_Invoke(GetMaxZoom)
         z = okZ and tonumber(z) or nil
-        mz = okM and tonumber(mz) or nil
-        if z ~= nil and mz ~= nil and z > 0 and mz > 0 then zoomRatio = z / mz end
+        local mz = nil
+        if type(GetMaxZoom) == "function" then
+            local okM, v = MCF_Invoke(GetMaxZoom)
+            mz = okM and tonumber(v) or nil
+        end
+        if mz == nil or mz <= 0 then mz = tonumber(C.FarZoomAbs) or 25 end
+        if z ~= nil and z > 0 and mz > 0 then zoomRatio = z / mz end
     end
     local prev = tonumber(ZL.level) or 0
     local level = 0
