@@ -356,6 +356,7 @@ local TAG_EXAMPLE = {
     logs = "biomes_oak_log",
     log = "biomes_oak_log",
     cobble = "cobblestone",
+    coal_any = "coal",             -- 煤炭或木炭标签取煤炭作代表
     cobblestone = "cobblestone",
     stone = "stone",
     woods = "oak_planks",
