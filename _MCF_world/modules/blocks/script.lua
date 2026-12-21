@@ -446,18 +446,8 @@ local function MCFScriptDisabled()
     end
     return MCF_MODE_DISABLED == true
 end
--- 批量图集在引擎资源域预加载；只启用 db 注册器确认已加载的名称
+-- 合批直接复用原始方块贴图，不再需要 db 阶段生成图集精灵；只激活合批模块
 local function RegisterBatchAssets()
-    if type(MCFBatchSpriteNames) ~= "table" or #MCFBatchSpriteNames < 1 then return false end
-    local i
-    for i = 1, #MCFBatchSpriteNames do
-        local e = MCFBatchSpriteNames[i]
-        if type(e) == "table" and type(e[1]) == "string" and type(e[2]) == "string" then
-            if type(Render.RegisterBatch) == "function" then
-                Render.RegisterBatch(e[1], e[2], e[3], e[4])
-            end
-        end
-    end
     if type(MCFBlocks.Batching) == "table" and type(MCFBlocks.Batching.Activate) == "function" then
         MCFBlocks.Batching.Activate()
     end

@@ -74,20 +74,27 @@ end
 -- 实心方块合批是否可用：配置开启且 db 批量精灵已注册
 function B.SolidEnabled()
     local c = Config()
-    return type(c) == "table" and c.Enabled == true and c.Solid ~= false and c.Registered == true
+    return type(c) == "table" and c.Enabled == true and c.Solid ~= false
         and type(AddSpriteControl) == "function"
 end
 -- 矿洞背景合批是否可用：要求特效生成与移动接口可用
 function B.CaveEnabled()
     local c = Config()
-    return type(c) == "table" and c.Enabled == true and c.Cave ~= false and c.Registered == true
+    return type(c) == "table" and c.Enabled == true and c.Cave ~= false
         and type(SpawnEffectEx) == "function" and type(SetEffectPosition) == "function"
 end
--- 取某原始方块贴图在指定幂次形状上的批量贴图名
-local function SolidSprite(original, cols, rows)
-    local list = R.atlasByOriginal and R.atlasByOriginal[original]
-    if type(list) ~= "table" then return nil end
-    return list[tostring(cols) .. "x" .. tostring(rows)]
+-- 该合并边长是否允许（配置里的方形状）
+local function SolidShape(size)
+    local c = Config()
+    local shapes = type(c) == "table" and c.SolidShapes or nil
+    if type(shapes) ~= "table" then return size >= 2 and size <= 4 end
+    return shapes[tostring(size) .. "x" .. tostring(size)] == true
+end
+-- 合并块直接复用原始方块贴图（拉伸覆盖整个方框），不再使用单独生成的图集贴图
+local function SolidSprite(original, size)
+    if type(original) ~= "string" or original == "" then return nil end
+    if not SolidShape(size) then return nil end
+    return original
 end
 -- 生成唯一的合批控件名
 local function SolidName()
@@ -257,7 +264,7 @@ local function PlanSolid(c1, c2, r1, r2)
         end
         local liquid = (type(R.liquid) == "table" and R.liquid[bt] ~= nil) or IsAnimatedFor(bt)
         local opaque = (type(R.opaque) == "table" and R.opaque[bt] == true) or cover == true
-        if liquid or not opaque or SolidSprite(original, 1, 1) == nil then
+        if liquid or not opaque or not (SolidShape(2) or SolidShape(3) or SolidShape(4)) then
             cache[index] = false
             return nil
         end
@@ -273,7 +280,7 @@ local function PlanSolid(c1, c2, r1, r2)
         cache[index] = original
         return original
     end
-    return MCFBlocks.TilePlan.Build(c1, c2, r1, r2, KeyAt, true)
+    return MCFBlocks.TilePlan.Build(c1, c2, r1, r2, KeyAt)
 end
 -- 实心方块合批签名：只依赖会改变择格 / 贴图 / 遮挡关系的输入（不含 alpha，稳态不重规划）
 local function SolidSignature(c1, c2, r1, r2)
@@ -328,13 +335,14 @@ function B.FrameSolid(c1, c2, r1, r2)
         local original, depthTag = q.key:match("^(.-)#(%d+)$")
         local depth = tonumber(depthTag) or 0
         if original == nil then original = q.key end
-        local sprite = SolidSprite(original, q.w, q.h)
+        local size = q.s or q.w
+        local sprite = SolidSprite(original, size)
         if sprite ~= nil then
-            local key = sprite .. "#" .. tostring(depth) .. "|" .. q.x .. "," .. q.y .. "," .. q.w .. "," .. q.h
-            desired[key] = { sprite = sprite, q = q, depth = depth, col = q.x, row = q.y }
+            local key = original .. "#" .. tostring(depth) .. "|" .. q.x .. "," .. q.y .. "," .. size .. "," .. size
+            desired[key] = { sprite = sprite, q = q, depth = depth, col = q.x, row = q.y, size = size }
             local x, y
-            for x = q.x, q.x + q.w - 1 do
-                for y = q.y, q.y + q.h - 1 do
+            for x = q.x, q.x + size - 1 do
+                for y = q.y, q.y + size - 1 do
                     covered[x * rows + y] = true
                 end
             end
@@ -387,7 +395,7 @@ function B.CollectSolidNames()
     solid.sig, solid.active, solid.complete = nil, false, false
     return names
 end
--- 矿洞背景平铺特效路径
+-- 矿洞背景平铺特效路径：3 个贴图族 × 2x2/3x3/4x4 方框，特效文件复用原贴图（拉伸绘制）
 local function CaveFile(family, w, h)
     local rel = "effects/mcf_cave_tile_" .. tostring(family) .. "_" .. tostring(w) .. "x" .. tostring(h) .. ".lua"
     if type(MCF_SID) == "table" and type(MCF_SID.Join) == "function" then return MCF_SID.Join(rel) end
@@ -449,7 +457,7 @@ function B.FrameCave(c1, c2, r1, r2)
             and (type(R.liquid) ~= "table" or R.liquid[t] == nil) then return nil end
         return RK.Family(col, row)
     end
-    local plan = MCFBlocks.TilePlan.Build(vc1, vc2, vr1, vr2, KeyAt, true)
+    local plan = MCFBlocks.TilePlan.Build(vc1, vc2, vr1, vr2, KeyAt)
     local desired = {}
     local i
     for i = 1, #plan do

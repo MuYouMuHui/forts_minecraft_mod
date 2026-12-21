@@ -1,7 +1,7 @@
--- 矿洞背景平铺精灵：deep，2×2 格，每块复用同一特效
+-- 矿洞背景平铺精灵：deep，2×2 格，复用原背景贴图拉伸绘制
 local FX_NAME = "mcf_cave_tile_deep_2x2"
 local frames = {
-    { texture = path .. "/ui/block/batch/mcf_cave_tile_deep_2x2.png" },
+    { texture = path .. "/ui/block/cave_bg_deep.png" },
 }
 frames.duration = 1
 frames.blendColour = false
@@ -30,7 +30,7 @@ Effects = {
         Additive = false,
         TimeToLive = 86400,
         Angle = 0,
-        InitialSize = 2.666667,
+        InitialSize = 5.333333,
         ExpansionRate = 0,
         AngularVelocity = 0,
         RandomAngularVelocityMagnitude = 0,
