@@ -11,8 +11,8 @@ ZL.Config = {
     Level3Cells = 0,               -- 保留字段：3 级不再按绝对格数触发，改由覆盖率 / 最远缩放判定
     Level1Coverage = 0.15,         -- 视野覆盖地图比例阈值 1 级
     Level2Coverage = 0.40,         -- 视野覆盖地图比例阈值 2 级
-    Level3Coverage = 0.82,         -- 视野覆盖地图比例阈值 3 级（含滞回约 85% 覆盖时禁用黑幕）
-    Level3ZoomRatio = 0.88,        -- 相机缩放到最远档的比例阈值 3 级（无 GetMaxZoom 时用 FarZoomAbs 兜底）
+    Level3Coverage = 0.50,         -- 视野覆盖地图比例阈值 3 级（含滞回约 52% 覆盖时禁用黑幕）
+    Level3ZoomRatio = 0.70,        -- 相机缩放到最远档的比例阈值 3 级（无 GetMaxZoom 时用 FarZoomAbs 兜底）
     FarZoomAbs = 25,               -- 引擎缩放上限兜底值（与 _MCF/config/camera.lua 的 ZOOM_MAX 一致）
     Hysteresis = 0.04,             -- 阈值滞回比例：防止缩放边界反复跳级（越小响应越及时）
     BlockChunkBudget = { [1] = 0, [2] = 0, [3] = 0 }, -- 保留字段：方块细节改由 batching 重复纹理合并，不再使用粗块代表方块
