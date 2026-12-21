@@ -1,9 +1,9 @@
--- modules/blocks/scripts/tileplan.lua —— 同纹理方形合并规划：4x4 / 3x3 / 2x2（剩余单格交给逐格路径）
+-- modules/blocks/scripts/tileplan.lua —— 同纹理方形合并规划：仅 2x2（剩余单格交给逐格路径）
 MCFBlocks = MCFBlocks or {}
 local TP = {}
 MCFBlocks.TilePlan = TP
-TP.SIZES = { 4, 3, 2 } -- 只合并到 4x4 / 3x3 / 2x2 的方形块，复用原方块贴图拉伸绘制
--- 在范围内规划互不重叠的同纹理方形：从左上开始逐格贪心取能放下的最大方框，剩余单格不合批
+TP.SIZES = { 2 } -- 只合并 2x2 同纹理方框，复用原方块贴图拉伸绘制
+-- 在范围内规划互不重叠的同纹理 2x2 方框：从左上开始逐格贪心，剩余单格不合批
 function TP.Build(c1, c2, r1, r2, keyAt)
     local out = {}
     local W = c2 - c1 + 1
