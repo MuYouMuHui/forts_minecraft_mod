@@ -619,10 +619,10 @@ function MCFBlocks.Update(frame)
     if State.pendingDim ~= nil then return end
 -- 共享物理帧号喂给渲染层：水/岩浆的动画帧号从这里推，全端一致
     Render.SetFrame(frame)
--- 黑夜遮罩状态：每 2 物理帧向框架拉一次透明度 / 分层 / 调试光亮区（本地显示表现）
+-- 黑夜遮罩状态：每物理帧向框架拉一次透明度 / 分层 / 调试光亮区（本地显示表现，及时响应缩放与光源）
     if State.phase == "warm" or State.phase == "live" then
         State.nightOff = false
-        if frame - (State.lastNight or -1000) >= 2 then
+        if frame - (State.lastNight or -1000) >= 1 then
             State.lastNight = frame
             local st = CallFramework("mcf_night_mask_state", {})
             if type(NightMask) == "table" and type(NightMask.SetState) == "function" then

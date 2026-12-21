@@ -304,8 +304,17 @@ function B.FrameSolid(c1, c2, r1, r2)
         if solid.count > 0 then B.ClearSolid() end
         return 0
     end
--- 夜色 / 矿洞透明度变化时，只刷新天光带合批控件的灰度
+-- 视野缩放控制 LOD 合批：近景（0 级）不合批，逐格画原贴图；缩小到门槛后才开 2x2 合批
     local ZL = MCFBlocks.ZoomLod
+    local minLevel = 0
+    if type(ZL) == "table" and type(ZL.Config) == "table" then
+        minLevel = tonumber(ZL.Config.SolidBatchMinLevel) or 0
+    end
+    if type(ZL) == "table" and (tonumber(ZL.level) or 0) < minLevel then
+        if solid.count > 0 or #solid.pool > 0 or solid.active == true then B.ClearSolid() end
+        return nil
+    end
+-- 夜色 / 矿洞透明度变化时，只刷新天光带合批控件的灰度
     local full = (type(ZL) ~= "table" or type(ZL.GetMaskMode) ~= "function" or ZL.GetMaskMode() == "full")
     local n = R.night or {}
     local tintKey = tostring(n.alpha) .. "|" .. tostring(n.caveAlpha) .. "|" .. tostring(full)
