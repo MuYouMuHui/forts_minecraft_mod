@@ -1,4 +1,10 @@
 -- msf/bridge.lua —— 把设置项接进 _MSF 设置框架
+-- 分组零（画质，等级滑条 + 手动开关）：
+--   qualityPreset  画质档位：低 / 中 / 高 / 最高（默认高；作为四个手动开关的一键预设）
+--   caveBg         方块背景：关 / 开（默认开）
+--   nightMask      夜晚黑幕：关 / 开（默认开）
+--   lod             LOD 技术：关 / 开（默认关）
+--   barInterval     血条和名称更新间隔：1–25 物理帧（默认 10）
 -- 分组一（矿物 / 透视，等级滑条）：
 --   xrayMode  Xray 矿物透视：仅裸露 / 鼠标附近 / 全图可见
 --   lavaCull  下界岩浆矿物剔除：关闭 / 随透视 / 始终遮挡
@@ -18,6 +24,12 @@ local Bridge = MCF_MSF
 -- sourceId 是 _MSF 里的稳定标识；框架会把它转成回调路径 "mods/<小写 sourceId>/script.lua"。
 -- 未发布工坊用文件夹名；上架后改成 PublishedFileId。
 local MOD_ID = "_MCF"
+local KEY_QUALITY = "qualityPreset"
+local KEY_CAVE_BG = "caveBg"
+local KEY_NIGHT_MASK = "nightMask"
+local KEY_LOD = "lod"
+local KEY_BAR_INTERVAL = "barInterval"
+local GROUP_GRAPHICS = "graphics"
 local KEY_XRAY = "xrayMode"
 local KEY_LAVA = "lavaCull"
 local GROUP_GAMEPLAY = "gameplay"
@@ -33,7 +45,8 @@ local KEY_OPEN_KB = "openKeybinds"
 -- 开关键名表（Sync 落地 / 反向同步 / 偏好恢复共用同一份顺序）
 local TOGGLE_KEYS = { KEY_RUN, KEY_LINES, KEY_HUD, KEY_CHEAT, KEY_RULES, KEY_LOCK }
 local BUTTON_KEYS = { KEY_DUMP, KEY_OPEN_KB }
-local KNOWN_KEYS = { [KEY_XRAY] = true, [KEY_LAVA] = true }
+local KNOWN_KEYS = { [KEY_QUALITY] = true, [KEY_CAVE_BG] = true, [KEY_NIGHT_MASK] = true,
+    [KEY_LOD] = true, [KEY_BAR_INTERVAL] = true, [KEY_XRAY] = true, [KEY_LAVA] = true }
 -- 进个人偏好桶的键（胜利检查是共享状态，走 data.mcfRules，不进桶）
 local PREF_KEYS = { [KEY_RUN] = true, [KEY_LINES] = true, [KEY_HUD] = true,
     [KEY_CHEAT] = true, [KEY_LOCK] = true }
@@ -43,6 +56,8 @@ for i = 1, #BUTTON_KEYS do KNOWN_KEYS[BUTTON_KEYS[i]] = true end
 -- 与 config/ore.lua 的 XrayMode / XrayLavaMode 保持一致
 local DEFAULT_XRAY = 1
 local DEFAULT_LAVA = 1
+-- 画质默认档位：3 = 高（1 低 / 2 中 / 3 高 / 4 最高）
+local DEFAULT_QUALITY = 3
 -- 框架还没就绪时的重探间隔（物理帧；25 帧 = 1 秒）
 local RETRY_FRAMES = 25
 
@@ -99,6 +114,65 @@ local function ReadyClient()
     return false
 end
 
+-- ===== 画质设置文案（三语）=====
+local LABEL_QUALITY = {
+    Chinese = "画质",
+    English = "Graphics quality",
+    Russian = "Качество графики",
+}
+local HINT_QUALITY = {
+    Chinese = "低 / 中 / 高 / 最高：调节方块背景、夜晚黑幕、LOD 与血条名称跟踪间隔（默认高）",
+    English = "Low / Medium / High / Ultra: cave background, night mask, LOD and name/bar tracking interval (default High)",
+    Russian = "Низкое / Среднее / Высокое / Макс.: фон пещер, ночная маска, LOD и интервал полос (по умолчанию Высокое)",
+}
+local TEXTS_QUALITY = {
+    low = { Chinese = "低", English = "Low", Russian = "Низкое" },
+    medium = { Chinese = "中", English = "Medium", Russian = "Среднее" },
+    high = { Chinese = "高", English = "High", Russian = "Высокое" },
+    ultra = { Chinese = "最高", English = "Ultra", Russian = "Максимальное" },
+}
+-- ===== 画质手动开关文案（三语）=====
+local LABEL_CAVE_BG = {
+    Chinese = "方块背景",
+    English = "Block background",
+    Russian = "Фон блоков",
+}
+local HINT_CAVE_BG = {
+    Chinese = "洞穴 / 暗处方块的背景层（默认开）",
+    English = "Background layer for blocks in caves / darkness (default On)",
+    Russian = "Фоновый слой блоков в пещерах и темноте (по умолчанию Вкл)",
+}
+local LABEL_NIGHT_MASK = {
+    Chinese = "夜晚黑幕",
+    English = "Night mask",
+    Russian = "Ночная маска",
+}
+local HINT_NIGHT_MASK = {
+    Chinese = "夜晚屏幕黑幕（默认开；关闭时删除全部黑幕控件）",
+    English = "Night darkness screen mask (default On; turning off deletes all mask controls)",
+    Russian = "Ночное затемнение экрана (по умолчанию Вкл; при выключении удаляет маску)",
+}
+local LABEL_LOD = {
+    Chinese = "LOD 技术",
+    English = "LOD",
+    Russian = "LOD",
+}
+local HINT_LOD = {
+    Chinese = "远景缩放的方块 LOD（默认关）",
+    English = "Zoom-based block LOD (default Off)",
+    Russian = "LOD блоков при отдалении (по умолчанию Выкл)",
+}
+local LABEL_BAR_INTERVAL = {
+    Chinese = "血条和名称更新间隔",
+    English = "Name/bar update interval",
+    Russian = "Интервал обновления полос и имён",
+}
+local HINT_BAR_INTERVAL = {
+    Chinese = "血条与名称位置每隔多少物理帧检查一次（1–25 帧，默认 10）",
+    English = "Physics frames between name/bar position checks (1–25, default 10)",
+    Russian = "Кадров физики между проверками полос и имён (1–25, по умолчанию 10)",
+}
+local UNIT_FRAMES = { Chinese = "帧", English = "frames", Russian = "кадр." }
 local LABEL_LAVA = {
     Chinese = "下界岩浆矿物剔除",
     English = "Nether lava culling",
@@ -354,6 +428,17 @@ local function ForcePanel(key, value)
         force = true,
     })
 end
+-- 切换画质档位后把四个手动开关的生效值回写面板（source=api 不会触发再次落地）
+local function PushQualityOverrides()
+    if type(Grid) ~= "table" or type(Grid.Graphics) ~= "table" then return end
+    if type(Grid.Graphics.GetOverrides) ~= "function" then return end
+    local ok, ov = MCF_Invoke(Grid.Graphics.GetOverrides)
+    if not ok or type(ov) ~= "table" then return end
+    ForcePanel(KEY_CAVE_BG, ov.caveBg == true and 2 or 1)
+    ForcePanel(KEY_NIGHT_MASK, ov.nightMask == true and 2 or 1)
+    ForcePanel(KEY_LOD, ov.lod == true and 2 or 1)
+    ForcePanel(KEY_BAR_INTERVAL, tonumber(ov.barInterval) or 10)
+end
 -- 按钮类设置：只在 action 事件里执行，不落任何值
 local function RunAction(key)
     if key == KEY_DUMP then
@@ -379,6 +464,23 @@ local function RunAction(key)
 end
 -- 各开关的本机实时状态（档位值；nil = 该功能模块当前不可用）
 local function LiveLevel(key)
+    if key == KEY_QUALITY then
+        if type(Grid) == "table" and type(Grid.Graphics) == "table" then
+            return tonumber(Grid.Graphics.selected)
+        end
+        return nil
+    end
+    if key == KEY_CAVE_BG or key == KEY_NIGHT_MASK or key == KEY_LOD or key == KEY_BAR_INTERVAL then
+        if type(Grid) ~= "table" or type(Grid.Graphics) ~= "table"
+            or type(Grid.Graphics.manual) ~= "table" then
+            return nil
+        end
+        local manual = Grid.Graphics.manual
+        if key == KEY_CAVE_BG then return manual.caveBg == true and 2 or 1 end
+        if key == KEY_NIGHT_MASK then return manual.nightMask == true and 2 or 1 end
+        if key == KEY_LOD then return manual.lod == true and 2 or 1 end
+        return tonumber(manual.barInterval)
+    end
     if key == KEY_RUN then
         local actors = (type(MCFActors) == "table") and MCFActors or nil
         if type(actors) == "table" and type(actors.SprintModeIsHold) == "function" then
@@ -437,6 +539,8 @@ end
 
 -- 各开关的注册默认档（reset 事件 / 值缺失时的回落口径）
 local TOGGLE_DEFAULTS = {
+    [KEY_QUALITY] = DEFAULT_QUALITY,
+    [KEY_CAVE_BG] = 2, [KEY_NIGHT_MASK] = 2, [KEY_LOD] = 1, [KEY_BAR_INTERVAL] = 10,
     [KEY_RUN] = 1, [KEY_LINES] = 1, [KEY_HUD] = 1,
     [KEY_CHEAT] = 1, [KEY_RULES] = 2, [KEY_LOCK] = 2,
 }
@@ -445,7 +549,35 @@ local function ApplyValue(key, value)
     local number = tonumber(value)
     if number == nil then number = TOGGLE_DEFAULTS[key] or 1 end
     state.applying = true
-    if key == KEY_XRAY then
+    if key == KEY_QUALITY then
+-- 画质档位：交给 Grid.Graphics 用档位默认值重写四个手动开关并同步世界 / 血条
+        local preset = math.floor(number)
+        if preset < 1 or preset > 4 then preset = DEFAULT_QUALITY end
+        if type(Grid) == "table" and type(Grid.Graphics) == "table"
+            and type(Grid.Graphics.SetPreset) == "function" then
+            MCF_Invoke(Grid.Graphics.SetPreset, preset, "msf")
+        end
+    elseif key == KEY_CAVE_BG or key == KEY_NIGHT_MASK or key == KEY_LOD then
+-- 手动开关：单独覆盖方块背景 / 夜晚黑幕 / LOD（1 关 / 2 开）
+        if type(Grid) == "table" and type(Grid.Graphics) == "table"
+            and type(Grid.Graphics.SetOption) == "function" then
+            MCF_Invoke(Grid.Graphics.SetOption, key, math.floor(number), "msf")
+        end
+    elseif key == KEY_BAR_INTERVAL then
+-- 血条和名称更新间隔：手动覆盖物理帧采样间隔（1–25 帧）
+        local lo, hi = 1, 25
+        local qc = (type(Grid) == "table") and Grid.QualityConfig or nil
+        if type(qc) == "table" then
+            lo = math.floor(tonumber(qc.BarIntervalMin) or lo)
+            hi = math.floor(tonumber(qc.BarIntervalMax) or hi)
+        end
+        local frames = math.floor(number)
+        if frames < lo then frames = lo elseif frames > hi then frames = hi end
+        if type(Grid) == "table" and type(Grid.Graphics) == "table"
+            and type(Grid.Graphics.SetOption) == "function" then
+            MCF_Invoke(Grid.Graphics.SetOption, "barInterval", frames, "msf")
+        end
+    elseif key == KEY_XRAY then
         if type(Ore) ~= "table" or type(Ore.Xray) ~= "table" then
             state.applying = false
             return false
@@ -541,6 +673,12 @@ function Bridge.Sync()
         return false
     end
     local values = result.value
+    if values[KEY_QUALITY] ~= nil then ApplyValue(KEY_QUALITY, values[KEY_QUALITY]) end
+-- 手动开关在档位之后落地，保留玩家单独调过的方块背景 / 夜晚黑幕 / LOD / 血条间隔
+    if values[KEY_CAVE_BG] ~= nil then ApplyValue(KEY_CAVE_BG, values[KEY_CAVE_BG]) end
+    if values[KEY_NIGHT_MASK] ~= nil then ApplyValue(KEY_NIGHT_MASK, values[KEY_NIGHT_MASK]) end
+    if values[KEY_LOD] ~= nil then ApplyValue(KEY_LOD, values[KEY_LOD]) end
+    if values[KEY_BAR_INTERVAL] ~= nil then ApplyValue(KEY_BAR_INTERVAL, values[KEY_BAR_INTERVAL]) end
     if values[KEY_LAVA] ~= nil then ApplyValue(KEY_LAVA, values[KEY_LAVA]) end
     if values[KEY_XRAY] ~= nil then ApplyValue(KEY_XRAY, values[KEY_XRAY]) end
     local i
@@ -671,6 +809,80 @@ local function RegisterAll()
     })
     MSFClient.AddGroup({
         modId = MOD_ID,
+        key = GROUP_GRAPHICS,
+        label = { Chinese = "画质", English = "Graphics", Russian = "Графика" },
+        order = 0,
+    })
+    local qualityDef = {
+        modId = MOD_ID,
+        key = KEY_QUALITY,
+        type = "level",
+        label = LABEL_QUALITY,
+        hint = HINT_QUALITY,
+        order = 1,
+        levels = {
+            { value = 1, text = "low" },
+            { value = 2, text = "medium" },
+            { value = 3, text = "high" },
+            { value = 4, text = "ultra" },
+        },
+        texts = TEXTS_QUALITY,
+        default = DEFAULT_QUALITY,
+    }
+    local quality = MSFClient.AddSetting(qualityDef)
+    local qCave = MSFClient.AddSetting({
+        modId = MOD_ID,
+        key = KEY_CAVE_BG,
+        type = "level",
+        label = LABEL_CAVE_BG,
+        hint = HINT_CAVE_BG,
+        order = 2,
+        levels = LEVELS_OFFON,
+        texts = TEXTS_OFFON,
+        default = 2,
+    })
+    local qNight = MSFClient.AddSetting({
+        modId = MOD_ID,
+        key = KEY_NIGHT_MASK,
+        type = "level",
+        label = LABEL_NIGHT_MASK,
+        hint = HINT_NIGHT_MASK,
+        order = 3,
+        levels = LEVELS_OFFON,
+        texts = TEXTS_OFFON,
+        default = 2,
+    })
+    local qLod = MSFClient.AddSetting({
+        modId = MOD_ID,
+        key = KEY_LOD,
+        type = "level",
+        label = LABEL_LOD,
+        hint = HINT_LOD,
+        order = 4,
+        levels = LEVELS_OFFON,
+        texts = TEXTS_OFFON,
+        default = 1,
+    })
+    local qBar = MSFClient.AddSetting({
+        modId = MOD_ID,
+        key = KEY_BAR_INTERVAL,
+        type = "int",
+        label = LABEL_BAR_INTERVAL,
+        hint = HINT_BAR_INTERVAL,
+        order = 5,
+        min = 1,
+        max = 25,
+        step = 1,
+        default = 10,
+        unit = UNIT_FRAMES,
+    })
+    local manualOk = true
+    if type(qCave) ~= "table" or qCave.ok ~= true then manualOk = false end
+    if type(qNight) ~= "table" or qNight.ok ~= true then manualOk = false end
+    if type(qLod) ~= "table" or qLod.ok ~= true then manualOk = false end
+    if type(qBar) ~= "table" or qBar.ok ~= true then manualOk = false end
+    MSFClient.AddGroup({
+        modId = MOD_ID,
         key = "ore_vision",
         label = { Chinese = "矿物 / 透视", English = "Ores / X-ray", Russian = "Руды / X-ray" },
         order = 1,
@@ -770,11 +982,16 @@ local function RegisterAll()
             .. " lavaCull=" .. (lavaEnabled and "enabled" or "disabled"))
     end
     if addFail ~= nil
+        or manualOk ~= true
+        or type(quality) ~= "table" or quality.ok ~= true
         or type(lava) ~= "table" or lava.ok ~= true
         or type(xray) ~= "table" or xray.ok ~= true then
         if not state.failureLogged and type(Log) == "function" then
             state.failureLogged = true
-            MCF_Invoke(Log, "[MCF.MSF] AddSetting failed: lava="
+            MCF_Invoke(Log, "[MCF.MSF] AddSetting failed: quality="
+                .. tostring(type(quality) == "table" and quality.code or "?")
+                .. " manual=" .. tostring(manualOk)
+                .. " lava="
                 .. tostring(type(lava) == "table" and lava.code or "?")
                 .. " xray=" .. tostring(type(xray) == "table" and xray.code or "?")
                 .. " gameplay=" .. tostring(addFail or "ok"))
@@ -806,7 +1023,7 @@ local function RegisterAll()
     state.triedFrame = nil
     if not state.failureLogged and type(Log) == "function" then
         state.failureLogged = true
-        MCF_Invoke(Log, "[MCF.MSF] settings registered: xrayMode/lavaCull/gameplay")
+        MCF_Invoke(Log, "[MCF.MSF] settings registered: qualityPreset/caveBg/nightMask/lod/barInterval/xrayMode/lavaCull/gameplay")
     end
     -- 注册时 disabled 字段已随定义生效；这里再跑一次保证 reason 与
     -- 运行时判定完全一致（并在需要时把面板存量值拉回默认档）
@@ -910,6 +1127,8 @@ function Bridge.OnSetting(payload)
         return { ok = true }
     end
     ApplyValue(key, payload.value)
+-- 玩家切换画质档位后，把四个手动开关的生效值回写到面板（保持界面与引擎一致）
+    if key == KEY_QUALITY then PushQualityOverrides() end
 -- 应用后按实时状态写偏好桶（权限钳制 / 部分生效都能拿到真实落点）
     local live = LiveLevel(key)
     if live ~= nil then SavePref(key, live) end

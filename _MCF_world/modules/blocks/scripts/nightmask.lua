@@ -1193,12 +1193,18 @@ local function BuildCavePartition(c1, c2, r1, r2, out, limit, maxEdge)
         made = made + 1
     end
     return made
-end-- 显示帧：由 MCFBlocks.OnUpdate 在 Render.Frame 之后立刻调用。返回当前黑幕矩形数
+end-- 关闭黑幕时彻底删除全部黑幕控件（主池 / 备用 / 待重试）；没有控件时不重复开帧
+local function DeleteAllMaskControls()
+    if #NM.pool > 0 or #NM.spare > 0 or #NM.retired > 0 then
+        NM.Clear()
+    end
+end
+-- 显示帧：由 MCFBlocks.OnUpdate 在 Render.Frame 之后立刻调用。返回当前黑幕矩形数
 function NM.Frame()
     NM.CleanupLegacy()
     if #NM.retired > 0 then CleanupRetired(false) end
     if NM.maskEnabled ~= true then
-        NM.HideAll(true)
+        DeleteAllMaskControls()
         ApplyTints(0, nil, true)
         NM.geo = nil
         if not NM.maskDisabledLogged and type(Util) == "table" and type(Util.Log) == "function" then
@@ -1213,8 +1219,9 @@ function NM.Frame()
     RefreshLightMap()
     local mode = MaskModeNow()
     if mode == "off" then
-        NM.HideAll(true)
+        DeleteAllMaskControls()
         ApplyTints(0, nil, true)
+        NM.geo = nil
         return 0
     end
 -- 粗黑幕同样保留光镂空：缩小视野时手持火把 / 火把的光仍然亮（不再整屏盖黑）
