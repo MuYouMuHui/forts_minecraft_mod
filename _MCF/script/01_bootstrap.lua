@@ -710,13 +710,17 @@ function mcf_api_SurfaceAtWorld(x, y, maxCells)
     end
     return nil
 end
--- 从世界点往下找"主地形"表面（世界 y）；高空浮空平台不算地面。
--- 需求：出生 / 复活点不能落在高空平台上。旧接口 mcf_api_SurfaceAtWorld
--- 从地图顶端向下扫，返回**第一个**实心顶面 —— 地图上方有玩家搭的浮空
--- 平台（或树冠）时会先撞上它，人就被复活到高空平台上。
--- 规则：逐格向下扫；遇到实心方块先记下顶面，再要求表面块往下连续
--- minDepth 格也是实心 —— 只有真正的地形（草皮/泥土/石头连续体）满足；
--- 悬空段（1~3 格厚的浮空平台、树冠）整段跳过，继续向下找。
+-- 从世界点往下找"主地形"表面（世界 y）；高空浮空平台不算地面，地下矿洞底板也不算地表。
+-- 需求：出生 / 复活点不能落在高空平台上，也不能落进地表下的矿洞里。旧接口
+-- mcf_api_SurfaceAtWorld 从地图顶端向下扫，返回**第一个**实心顶面 —— 地图上方有
+-- 玩家搭的浮空平台（或树冠）时会先撞上它，人就被复活到高空平台上。
+-- 规则：逐格向下扫；遇到实心方块先记下顶面：
+--   · 植被（树叶 / 原木 / 树苗）不算地面，整段跳过；
+--   · 表面块往下连续 minDepth 格都是实心 → 是地形 / 厚实心结构，返回顶面；
+--   · 天然材质（草 / 土 / 岩石 / 矿物 / 沙等）的薄层（1~minDepth-1 格），
+--     如果下方紧邻的空腔不超过 maxCaveGap 格、且空腔下面还有实心块（矿洞底板 /
+--     更深的岩层）→ 这就是被矿洞削薄的地表皮，返回它的顶面，不再往下钻进洞里；
+--   · 其它薄层（高空浮空平台、树冠、木板 / 圆石屋顶等人造方块）整段跳过，继续向下找。
 -- 整列都找不到合格地面时退回第一个实心顶面（旧行为），保证总有落点。
 -- maxCells：最多往下找几格；minDepth：判定"是地面"所需的最小连续厚度。
 function mcf_api_GroundSurfaceAtWorld(x, y, maxCells, minDepth)
@@ -729,6 +733,9 @@ function mcf_api_GroundSurfaceAtWorld(x, y, maxCells, minDepth)
     local cell = Grid.Grid.cellSize
     local scanned = 0
     local firstTop = nil
+-- 薄地表壳下方紧邻的洞穴竖向空腔上限（格）：普通矿道 / 洞室约 3~8 格高，
+-- 超过这个距离的悬空薄层（高空浮空平台、树冠）仍按悬空处理。
+    local maxCaveGap = 8
     while scanned <= limit do
         if Blocks.IsSolid(col, row) then
 -- 半格方块按真实碰撞面上表面算（床不会被当成整格高的地面）
@@ -739,7 +746,24 @@ function mcf_api_GroundSurfaceAtWorld(x, y, maxCells, minDepth)
                     or (Grid.Grid.originY + row * cell)
             end
             if firstTop == nil then firstTop = top end
--- 表面块往下连续 need 格都实心才算"地面"；浮空平台 / 树冠整段跳过
+-- 取顶部方块的定义：区分天然地形 / 植被 / 人造方块
+            local topType = Blocks.At(col, row)
+            local def = (type(Blocks) == "table" and type(Blocks.byId) == "table")
+                and Blocks.byId[topType] or nil
+            local cat = (type(def) == "table") and tostring(def.category or "") or ""
+            local name = (type(def) == "table") and tostring(def.name or "") or ""
+            local veg = (cat == "leaves" or cat == "log" or cat == "sapling")
+            local natural = (cat == "grass" or cat == "soil" or cat == "ore"
+                or name == "stone" or name == "deepslate" or name == "bedrock"
+                or name == "sand" or name == "red_sand" or name == "sandstone"
+                or name == "gravel" or name == "clay" or name == "mud"
+                or name == "snow" or name == "snow_block" or name == "ice"
+                or name == "packed_ice" or name == "end_stone"
+                or name == "netherrack" or name == "basalt" or name == "blackstone"
+                or name == "obsidian" or name == "magma_block"
+                or name:match("_sand$") ~= nil or name:match("_gravel$") ~= nil
+                or name:match("_nylium$") ~= nil)
+-- 表面块往下连续 need 格都实心且不是植被才算"地面"；树冠 / 树干整段跳过
             local deep = true
             for d = 1, need do
                 if not Blocks.IsSolid(col, row + down * d) then
@@ -747,10 +771,23 @@ function mcf_api_GroundSurfaceAtWorld(x, y, maxCells, minDepth)
                     break
                 end
             end
-            if deep then return top end
+            if deep and not veg then return top end
+-- 跳过当前整段实心块，再量一下到下一段实心（矿洞底板 / 更深处岩层）之间隔了几格空气
             while scanned <= limit and Blocks.IsSolid(col, row) do
                 row = row + down
                 scanned = scanned + 1
+            end
+            local gap = 0
+            local probe = row
+            while scanned + gap <= limit and not Blocks.IsSolid(col, probe) do
+                gap = gap + 1
+                probe = probe + down
+            end
+-- 薄地形壳（例如 1 格草皮 / 泥土下方就是矿洞）：材质天然且下方空腔不深时，
+-- 这里就是地表顶面，直接返回，避免继续往下找到矿洞底板把人复活进洞里。
+            if natural and gap >= 1 and gap <= maxCaveGap
+                and scanned + gap <= limit and Blocks.IsSolid(col, probe) then
+                return top
             end
         else
             row = row + down

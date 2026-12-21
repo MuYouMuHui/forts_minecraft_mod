@@ -12,7 +12,7 @@ local DEFAULT = {
     ZOOM_RESTORE_EASE = 0.1,  -- 写镜头的缓动
     START_ZOOM = 0,  -- 开局缩放到人物：0 = 自动（按 START_ZOOM_FACTOR 拉近当前视野）
     START_ZOOM_FACTOR = 4,  -- 自动档的拉近倍数（4 = 视野缩到 1/4，人物放大）
-    START_ZOOM_MAX = true,  -- true = 开局把视野放到最大（优先于 START_ZOOM）
+    START_ZOOM_MAX = false,  -- false = 开局按 START_ZOOM / START_ZOOM_FACTOR 拉近到人物；true = 开局最远全览（优先于 START_ZOOM）
     FOLLOW_EPS = 0.5,  -- 跟随死区（世界单位）
     FOLLOW_EASE = 0.15,  -- 每次重写镜头的缓动（引擎文档：0 = 顿挫）
     FOLLOW_NAME = "MCF_ACTOR_FOLLOW",
@@ -31,7 +31,7 @@ function Camera.ApplySettings(t)
     Camera.ZOOM_MAX = num("ZOOM_MAX")
     Camera.START_ZOOM = num("START_ZOOM")
     Camera.START_ZOOM_FACTOR = num("START_ZOOM_FACTOR")
-    Camera.START_ZOOM_MAX = (t.START_ZOOM_MAX ~= false)
+    Camera.START_ZOOM_MAX = (t.START_ZOOM_MAX == true)
     Camera.ZOOM_RESTORE_DURATION = num("ZOOM_RESTORE_DURATION")
     Camera.ZOOM_RESTORE_EASE = num("ZOOM_RESTORE_EASE")
     Camera.FOLLOW_EPS = num("FOLLOW_EPS")
@@ -112,7 +112,8 @@ function Camera.FocusOnActor(x, y)
     if not Camera.Available() then return false end
     local minZoom, maxZoom = Camera.ZoomLimits()
     local zoom = tonumber(Camera.START_ZOOM) or 0
-    if Camera.START_ZOOM_MAX ~= false then
+-- 只有显式开启 START_ZOOM_MAX 才用最远全览；默认走自动拉近到人物
+    if Camera.START_ZOOM_MAX == true then
         zoom = maxZoom
     elseif zoom <= 0 then
         local base = nil

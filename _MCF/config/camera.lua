@@ -26,6 +26,7 @@ do
     C.START_ZOOM = 0
 -- 自动档的拉近倍数：4 = 视野缩到原来的 1/4，人物放大、看得很近
     C.START_ZOOM_FACTOR = 4
--- 开局把视野放到最大（true = 优先使用引擎最大缩放，忽略 START_ZOOM / START_ZOOM_FACTOR）
-    C.START_ZOOM_MAX = true
+-- 开局强制把视角拉近到操控人物身上（false = 按 START_ZOOM / START_ZOOM_FACTOR 自动拉近；
+-- true = 优先使用引擎最大缩放，即最远全览视野，会忽略 START_ZOOM / START_ZOOM_FACTOR）
+    C.START_ZOOM_MAX = false
 end
