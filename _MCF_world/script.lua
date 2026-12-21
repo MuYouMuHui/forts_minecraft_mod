@@ -144,3 +144,16 @@ function mcf_blocks_debug_stats(activeFlag)
     end
     return { alive = false }
 end
+-- 画质档位同步入口：caveBg / nightMask / lod 支持位置参数或打包表
+function mcf_blocks_set_quality(caveBg, nightMask, lod)
+    if type(caveBg) == "table" then
+        local args = caveBg
+        caveBg = args.caveBg or args[1]
+        nightMask = args.nightMask or args[2]
+        lod = args.lod or args[3]
+    end
+    if MCFBlocks ~= nil and type(MCFBlocks.SetQuality) == "function" then
+        return MCFBlocks.SetQuality(caveBg, nightMask, lod)
+    end
+    return false
+end

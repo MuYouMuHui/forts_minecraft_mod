@@ -21,6 +21,26 @@ local NightMask = MCFBlocks.NightMask
 local Rock = MCFBlocks.Rock
 local CaveBg = MCFBlocks.CaveBg
 local ZoomLod = MCFBlocks.ZoomLod
+-- 画质档位开关（由框架通过 mcf_blocks_set_quality 同步）
+MCFBlocks.Quality = { caveBg = true, nightMask = true, lod = true }
+local function QualityFlag(v, default)
+    if v == nil then return default end
+    return not (v == false or v == 0 or v == "0" or v == "false" or v == "off")
+end
+-- 应用画质开关：方块背景 / 夜晚黑幕 / 缩放 LOD；返回当前三开关状态
+function MCFBlocks.SetQuality(caveBg, nightMask, lod)
+    local cave = QualityFlag(caveBg, true)
+    local night = QualityFlag(nightMask, true)
+    local useLod = QualityFlag(lod, true)
+    MCFBlocks.Quality = { caveBg = cave, nightMask = night, lod = useLod }
+    if type(CaveBg) == "table" then CaveBg.enabled = cave end
+    if type(NightMask) == "table" then NightMask.maskEnabled = night end
+    if type(ZoomLod) == "table" then
+        if type(ZoomLod.Config) == "table" then ZoomLod.Config.Enabled = useLod end
+        if not useLod and type(ZoomLod.Reset) == "function" then ZoomLod.Reset() end
+    end
+    return MCFBlocks.Quality
+end
 local REFRESH_EVERY = 60  -- frames between two data refresh batches
 local RETRY_FRAMES = 15  -- frames between two failed framework calls
 local MAX_FAILURES = 200

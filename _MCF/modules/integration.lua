@@ -164,6 +164,15 @@ function OnKey(key, down)
 -- 改键支持更复杂的组合之后就会错位。
         MCF_Invoke(KB.TrackModifiers, key, down)
     end
+-- 画质全屏面板打开时独占输入：所有按键 / 鼠标都交给画质面板处理
+    if type(Grid) == "table" and type(Grid.Graphics) == "table"
+        and type(Grid.Graphics.IsOpen) == "function" then
+        local okOpen, gfxOpen = MCF_Invoke(Grid.Graphics.IsOpen)
+        if okOpen and gfxOpen == true then
+            MCF_Invoke(Grid.Graphics.OnKey, key, down)
+            return true
+        end
+    end
     -- Key trace: keyboard keys only. Mouse clicks used to consume the whole
     -- budget (12 mouse-left lines), so we could not tell whether the engine
     -- delivers keyboard keys to the mod at all.
@@ -241,6 +250,12 @@ function OnKey(key, down)
 end
 function OnControlActivated(name, code, doubleClick)
     if pending then return false end
+-- 画质面板按钮 / 关闭按钮优先认领，面板打开时吞掉后续底层控件点击
+    if type(Grid) == "table" and type(Grid.Graphics) == "table"
+        and type(Grid.Graphics.OnControlActivated) == "function" then
+        local okGfx, gfxClaim = MCF_Invoke(Grid.Graphics.OnControlActivated, name, code, doubleClick)
+        if okGfx and gfxClaim == true then return true end
+    end
     if Call(actors.OnControlActivated, name, code, doubleClick) == true then return true end
     return Call(core.OnControlActivated, name, code, doubleClick) == true
 end

@@ -297,6 +297,8 @@ function Update(frame)
     Grid.Api.OnUpdate(frame)
 -- 黑夜机制：物理帧确立 / 缓存本局昼夜锚点（共同 data，只写一次）
     if MCFNight ~= nil and type(MCFNight.Update) == "function" then MCF_Invoke(MCFNight.Update, frame) end
+-- 画质档位：自动检查 OnUpdate / OnDraw 平均延迟、同步世界开关与界面按钮
+    if Grid.Graphics ~= nil and type(Grid.Graphics.Update) == "function" then MCF_Invoke(Grid.Graphics.Update, frame) end
 -- 经验账本（重）进对局恢复：每次脚本装载后跑一次（重进 = 重新装载 => 天然一次）。
 -- 做三件事：建齐 data.mcfXP/mcfTotalXP/mcfLevel/mcfLevelFlashFrame、把键规整成
 -- 字符串形式（旧存档的数字键就地迁移）、按共同人物记录的镜像补水。
@@ -343,6 +345,8 @@ function OnUpdate(timeDelta)
         if Grid.DebugMetrics ~= nil and Grid.DebugMetrics.active == true then Grid.DebugMetrics.EndLoop("onupdate") end
         return
     end
+-- 画质自动档：记录 OnUpdate 进入间隔（只在自动档采样）
+    if Grid.Graphics ~= nil and type(Grid.Graphics.NoteDisplay) == "function" then MCF_Invoke(Grid.Graphics.NoteDisplay, "onupdate") end
 -- 方块加载界面：由显示帧驱动，每个显示帧重画一次方块生成进度。
 -- 传最后物理帧号，超时 / 自动隐藏仍按物理帧计时；
 -- lastFrame 为 nil 表示物理循环还没跑过（菜单 / 开局首帧前），不驱动。
@@ -376,6 +380,8 @@ function OnDraw(timeDelta)
         if Grid.DebugMetrics ~= nil and Grid.DebugMetrics.active == true then Grid.DebugMetrics.EndLoop("ondraw") end
         return
     end
+-- 画质自动档：记录 OnDraw 进入间隔（只在自动档采样）
+    if Grid.Graphics ~= nil and type(Grid.Graphics.NoteDisplay) == "function" then MCF_Invoke(Grid.Graphics.NoteDisplay, "ondraw") end
     Grid.Api.OnDraw(timeDelta)
 -- 起床战争：生物（村民 / 守卫）的分段角色全部是本机表现，只读共同 data.mcfMobs。
     if type(MCFMob) == "table" and type(MCFMob.Draw) == "function" then
@@ -414,6 +420,8 @@ function OnRestart()
     MCF.titleShown = false
     MCF.titleTryFrame = nil
     MCF.sprintHintShown = false
+-- 画质档位：换局回到默认档位并重置采样与界面
+    if Grid.Graphics ~= nil and type(Grid.Graphics.Reset) == "function" then MCF_Invoke(Grid.Graphics.Reset, "restart") end
     Grid.Api.OnRestart()
 -- 黑夜机制：换局清掉本机黑幕控件状态与锚点缓存
     if MCFNight ~= nil and type(MCFNight.ResetLocal) == "function" then MCF_Invoke(MCFNight.ResetLocal) end
@@ -453,6 +461,8 @@ function Cleanup()
         MCF_Invoke(MCFLog.CacheFlush)
     end
     if McfScriptDisabled() then return end
+-- 画质档位：离开战局关闭面板、移除按钮并清空采样
+    if Grid.Graphics ~= nil and type(Grid.Graphics.Reset) == "function" then MCF_Invoke(Grid.Graphics.Reset, "cleanup") end
 -- 物理帧号作废：OnUpdate 侧的加载界面驱动靠它判断"在对局内"
     MCF.lastFrame = nil
 -- 音效系统：离开战局清掉本机节拍状态（事件注册留到下一局 Load 重新做）

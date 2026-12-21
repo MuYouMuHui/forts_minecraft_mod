@@ -71,10 +71,16 @@ local function DeltaSeconds(value, fallback)
     if dt < 0 then dt = 0 elseif dt > 0.25 then dt = 0.25 end
     return dt
 end
--- 显示帧目标追踪：每 5 个物理帧采样一次目标坐标，OnUpdate 用真实 dt 线性平滑靠近
-local SAMPLE_PHYSICS_FRAMES = 5
-local SAMPLE_SECONDS = SAMPLE_PHYSICS_FRAMES * PHYSICS_PERIOD
+-- 显示帧目标追踪：位置目标由 Update 物理帧按 sampleInterval 采集，
+-- 只有物理帧发现位置变化时，显示帧才按真实 dt 做平滑靠近
+Bar.sampleInterval = 15  -- 物理帧跟踪间隔（画质档位：15/12/10/5）
 Bar.motion = {}
+Bar.snapshot = nil       -- 物理帧采集的血条快照
+Bar.snapshotMap = {}     -- 快照按 key 索引
+Bar.needsRedraw = false  -- 物理帧发现位置或状态变化后置 true
+Bar.animating = false    -- 当前是否处于平滑位移动画中
+Bar.drawnLift = 0        -- 上次绘制使用的心跳抬升
+Bar.lastPhysFrame = nil  -- 上次物理帧采集帧号
 local function MotionPosition(key, x, y, timeDelta, physicsFrame)
     x = tonumber(x) or 0
     y = tonumber(y) or 0
@@ -105,19 +111,20 @@ local function MotionPosition(key, x, y, timeDelta, physicsFrame)
         return x, y, 1
     end
     local changed = (x ~= st.toX or y ~= st.toY)
-    if frame - st.sampleFrame >= SAMPLE_PHYSICS_FRAMES or (st.idle == true and changed) then
+    if changed then
         st.sampleFrame = frame
-        if changed then
-            st.fromX, st.fromY = st.drawX, st.drawY
-            st.toX, st.toY = x, y
-            st.alpha = 0
-            st.idle = false
-        elseif st.alpha >= 1 then
-            st.idle = true
-        end
+        st.fromX, st.fromY = st.drawX, st.drawY
+        st.toX, st.toY = x, y
+        st.alpha = 0
+        st.idle = false
+    elseif st.alpha >= 1 then
+        st.idle = true
     end
     if st.alpha < 1 then
-        local alpha = st.alpha + dt / SAMPLE_SECONDS
+        local interval = tonumber(Bar.sampleInterval) or 15
+        if interval < 1 then interval = 1 end
+        local sampleSeconds = interval * PHYSICS_PERIOD
+        local alpha = st.alpha + dt / sampleSeconds
         if alpha > 1 then alpha = 1 end
         st.alpha = alpha
         st.drawX = st.fromX + (st.toX - st.fromX) * alpha
@@ -803,14 +810,142 @@ local function NormalizeTarget(t)
         isTestDummy = (actor.isTestDummy == true),
     }
 end
--- 每 5 物理帧采样目标，显示帧按真实 dt 平滑移动控件
-local function SmoothPosition(t, timeDelta, physicsFrame)
-    local x = tonumber(t.x) or 0
-    local y = tonumber(t.y) or 0
+-- 坐标差值（nil 安全，用于物理帧快照比较）
+local function DiffAbs(a, b)
+    local na = tonumber(a) or 0
+    local nb = tonumber(b) or 0
+    return math.abs(na - nb)
+end
+-- 按当前设置收集目标并计算血量 / 可见性快照（只在物理帧调用）
+local function BuildSnapshot(s, controlled, selfPid, localTeam)
+    local list = {}
+    local map = {}
+    local rawList = CollectTargets(selfPid, localTeam, s.ownOnly)
+    if s.mobBars ~= false then
+        local cx, cy = nil, nil
+        if controlled ~= nil then
+            cx, cy = tonumber(controlled.x), tonumber(controlled.y)
+        end
+        CollectMobs(rawList, cx, cy, s.mobBarRange)
+    end
+    for i = 1, #rawList do
+        local t = NormalizeTarget(rawList[i])
+        if t ~= nil then
+            local skip = false
+            if s.ownOnly == true then
+                if selfPid == nil or t.playerId ~= selfPid then skip = true end
+            end
+            if not skip and s.localTeamOnly == true and localTeam > 0 and t.teamId ~= localTeam then
+                skip = true
+            end
+            if not skip then
+                local hp, hpMax = 0, 0
+                if t.mob ~= nil then
+                    hp, hpMax = tonumber(t.hp) or 0, tonumber(t.hpMax) or 0
+                elseif t.actor ~= nil then
+                    hp, hpMax = HealthOf(t.actor)
+                elseif t.playerId ~= nil then
+                    local V = P.Vitals
+                    if V ~= nil and type(V.Get) == "function" then
+                        local ok, v = MCF_Invoke(V.Get, t.playerId)
+                        if ok and type(v) == "table" then
+                            hp, hpMax = tonumber(v.hp) or 0, tonumber(v.hpMax) or 0
+                        end
+                    end
+                end
+                local visible = (hpMax > 0) and (hp > 0) and (t.actor == nil or t.actor.vitalsDown ~= true)
+                if visible and s.hideMasked ~= false and MaskedAt(t.x, t.y) then
+                    visible = false
+                end
+                local entry = {
+                    key = t.key, target = t,
+                    x = tonumber(t.x) or 0, y = tonumber(t.y) or 0,
+                    hp = hp, hpMax = hpMax, visible = visible,
+                }
+                list[#list + 1] = entry
+                map[t.key] = entry
+            end
+        end
+    end
+    return list, map
+end
+-- 物理帧入口：按 sampleInterval 采集位置与状态，只有发生变化才通知显示帧重绘
+function Bar.OnPhysicsFrame(frame, controlledArg)
+    local s = Bar.settings
+    if s.enabled ~= true then
+        if Bar.snapshot ~= nil or next(Bar.cache) ~= nil then Bar.Clear() end
+        return false
+    end
+    local f = tonumber(frame)
+    if f == nil then return false end
+    local interval = math.floor(tonumber(Bar.sampleInterval) or 15)
+    if interval < 1 then interval = 1 end
+    if Bar.lastPhysFrame ~= nil and f >= Bar.lastPhysFrame and (f - Bar.lastPhysFrame) < interval then
+        return false
+    end
+    Bar.lastPhysFrame = f
+    local localTeam = 0
+    if type(GetLocalTeamId) == "function" then
+        local ok, v = MCF_Invoke(GetLocalTeamId)
+        if ok then localTeam = tonumber(v) or 0 end
+    end
+    local controlled = controlledArg
+    if controlled == nil and type(MCFActors) == "table" and type(MCFActors.GetControlled) == "function" then
+        local ok, a = MCF_Invoke(MCFActors.GetControlled)
+        if ok then controlled = a end
+    end
+    local selfPid = (controlled ~= nil) and tonumber(controlled.playerId) or nil
+    local list, map = BuildSnapshot(s, controlled, selfPid, localTeam)
+    local old = Bar.snapshotMap or {}
+    local changed = (Bar.snapshot == nil)
+    local k, entry, prev
+    for k, entry in pairs(map) do
+        prev = old[k]
+        if prev == nil then
+            changed = true
+        else
+            if DiffAbs(prev.x, entry.x) > 0.01 or DiffAbs(prev.y, entry.y) > 0.01 then changed = true end
+            if prev.visible ~= entry.visible or prev.hp ~= entry.hp or prev.hpMax ~= entry.hpMax
+                or prev.target.teamId ~= entry.target.teamId
+                or prev.target.playerId ~= entry.target.playerId
+                or prev.target.liftY ~= entry.target.liftY then
+                changed = true
+            end
+        end
+    end
+    for k in pairs(old) do
+        if map[k] == nil then
+            changed = true
+            Bar.motion[k] = nil
+        end
+    end
+    Bar.snapshot = {
+        frame = f, list = list, map = map,
+        selfPid = selfPid, localTeam = localTeam, controlled = controlled,
+    }
+    Bar.snapshotMap = map
+    if changed then Bar.needsRedraw = true end
+    return changed
+end
+-- 设置物理帧跟踪间隔（1..250；画质档位 15/12/10/5）
+function Bar.SetSampleInterval(n)
+    local v = math.floor(Num(n, 15, 1, 250) + 0.5)
+    if Bar.sampleInterval ~= v then
+        Bar.sampleInterval = v
+        Bar.lastPhysFrame = nil
+    end
+    return Bar.sampleInterval
+end
+-- 快照坐标 -> 显示坐标（仅玩家走平滑，怪物保持原坐标）
+local function SmoothPosition(entry, timeDelta, physicsFrame)
+    local x = tonumber(entry.x) or 0
+    local y = tonumber(entry.y) or 0
+    local t = entry.target
     if t.mob ~= nil then return x, y, 1 end
     return MotionPosition(t.key, x, y, timeDelta, physicsFrame)
 end
 -- 每显示帧入口（由 script.lua 的 OnUpdate 调用）
+-- 只有物理帧快照发现位置 / 状态变化或平滑动画尚未完成时才重绘
 function Bar.OnFrame(timeDelta, interpolationFactor, physicsFrame, displayTick)
     local s = Bar.settings
     if s.enabled ~= true then
@@ -818,17 +953,11 @@ function Bar.OnFrame(timeDelta, interpolationFactor, physicsFrame, displayTick)
         return
     end
     Bar.frames = Bar.frames + 1
-    local localTeam = 0
-    if type(GetLocalTeamId) == "function" then
-        local ok, v = MCF_Invoke(GetLocalTeamId)
-        if ok then localTeam = tonumber(v) or 0 end
-    end
-    local controlled = nil
-    if type(MCFActors) == "table" and type(MCFActors.GetControlled) == "function" then
-        local ok, a = MCF_Invoke(MCFActors.GetControlled)
-        if ok then controlled = a end
-    end
-    local selfPid = (controlled ~= nil) and tonumber(controlled.playerId) or nil
+    local snap = Bar.snapshot
+    if snap == nil then return end
+    local localTeam = tonumber(snap.localTeam) or 0
+    local controlled = snap.controlled
+    local selfPid = snap.selfPid
     local lift = 0
     if s.beatEnabled ~= false and controlled ~= nil then
         local SRB = BeatModule()
@@ -841,56 +970,25 @@ function Bar.OnFrame(timeDelta, interpolationFactor, physicsFrame, displayTick)
             if okL and type(vL) == "number" and vL == vL then lift = vL end
         end
     end
+    local liftChanged = math.abs((tonumber(lift) or 0) - (tonumber(Bar.drawnLift) or 0)) > 0.001
+    if Bar.needsRedraw ~= true and Bar.animating ~= true and not liftChanged then
+        return
+    end
     local seen = {}
-    local self = Bar
-    local function Visit(t)
-        if s.ownOnly == true then
-            if selfPid == nil or t.playerId ~= selfPid then return end
-        end
-        if s.localTeamOnly == true and localTeam > 0 and t.teamId ~= localTeam then
-            return
-        end
-        local hp, hpMax = 0, 0
+    local list = snap.list or {}
+    local animating = false
+    for i = 1, #list do
+        local entry = list[i]
+        local t = entry.target
+        local sx, sy, alpha = SmoothPosition(entry, timeDelta, physicsFrame)
+        if alpha ~= nil and alpha < 1 then animating = true end
         if t.mob ~= nil then
--- 怪物 / 动物：hp 在 NormalizeTarget 里已经查好
-            hp, hpMax = tonumber(t.hp) or 0, tonumber(t.hpMax) or 0
-        elseif t.actor ~= nil then
-            hp, hpMax = HealthOf(t.actor)
-        elseif t.playerId ~= nil then
--- Bar 上根本没有 Vitals 字段（血量表挂在 P = MCFPlayers 上），
--- 条件 `self.Vitals ~= nil` 永远为 false -> 远端玩家 hp 恒 0
--- -> visible 恒 false -> "看不见对方玩家的血条"。
--- 本机人物走 t.actor 那条分支，所以只有别人的血条不显示。
-            local V = P.Vitals
-            if V ~= nil and type(V.Get) == "function" then
-                local ok, v = MCF_Invoke(V.Get, t.playerId)
-                if ok and type(v) == "table" then
-                    hp, hpMax = tonumber(v.hp) or 0, tonumber(v.hpMax) or 0
-                end
-            end
-        end
--- 死亡 / 没有血量上限：不画
-        local visible = (hpMax > 0) and (hp > 0) and (t.actor == nil or t.actor.vitalsDown ~= true)
-        local sx, sy = SmoothPosition(t, timeDelta, physicsFrame)
-        t.x, t.y = sx, sy
-        if visible and s.hideMasked ~= false and MaskedAt(t.x, t.y) then
-            visible = false
+            t.x, t.y = entry.x, entry.y
+        else
+            t.x, t.y = sx, sy
         end
         seen[t.key] = true
-        DrawBar(t, t.key, hp, hpMax, visible, localTeam, lift, selfPid)
-    end
-    local list = CollectTargets(selfPid, localTeam, s.ownOnly)
--- 怪物 / 动物：和玩家同一套血条（same style —— 同宽度 / 同层深 / 同配色）
-    if s.mobBars ~= false then
-        local cx, cy = nil, nil
-        if controlled ~= nil then
-            cx, cy = tonumber(controlled.x), tonumber(controlled.y)
-        end
-        CollectMobs(list, cx, cy, s.mobBarRange)
-    end
-    for i = 1, #list do
-        local t = NormalizeTarget(list[i])
-        if t ~= nil then Visit(t) end
+        DrawBar(t, t.key, entry.hp, entry.hpMax, entry.visible, localTeam, lift, selfPid)
     end
 -- 已经消失的对象：删控件
     local stale = nil
@@ -906,14 +1004,23 @@ function Bar.OnFrame(timeDelta, interpolationFactor, physicsFrame, displayTick)
     for id in pairs(Bar.motion) do
         if not seen[id] then Bar.motion[id] = nil end
     end
+    Bar.animating = animating
+    Bar.needsRedraw = false
+    Bar.drawnLift = tonumber(lift) or 0
 end
--- 换局 / 关闭界面：清掉全部血条控件
+-- 换局 / 关闭界面：清掉全部血条控件并重置物理帧快照
 function Bar.Clear()
     local ids = {}
     for id in pairs(Bar.cache) do ids[#ids + 1] = id end
     for i = 1, #ids do DeleteBar(ids[i]) end
     Bar.cache = {}
     Bar.motion = {}
+    Bar.snapshot = nil
+    Bar.snapshotMap = {}
+    Bar.needsRedraw = false
+    Bar.animating = false
+    Bar.drawnLift = 0
+    Bar.lastPhysFrame = nil
     Bar.built = 0
 end
 -- 调试：当前血条数量

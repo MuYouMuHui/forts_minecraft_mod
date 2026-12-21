@@ -36,6 +36,8 @@ NM.genReused = false      -- 代次号是否已经回绕过
 NM.lastCreated = nil
 NM.lastRectSig = nil
 NM.activeCount = 0
+NM.maskEnabled = true      -- 画质档位开关：false 时隐藏全部黑幕并跳过后续绘制
+NM.maskDisabledLogged = false
 NM.lastAlpha = nil
 NM.loggedKey = nil
 NM.geo = nil              -- 上次算出的黑幕几何（视野 / 光照 / 岩层都没变就直接复用）
@@ -1195,6 +1197,17 @@ end-- 显示帧：由 MCFBlocks.OnUpdate 在 Render.Frame 之后立刻调用。�
 function NM.Frame()
     NM.CleanupLegacy()
     if #NM.retired > 0 then CleanupRetired(false) end
+    if NM.maskEnabled ~= true then
+        NM.HideAll(true)
+        ApplyTints(0, nil, true)
+        NM.geo = nil
+        if not NM.maskDisabledLogged and type(Util) == "table" and type(Util.Log) == "function" then
+            NM.maskDisabledLogged = true
+            Util.Log("night mask disabled by quality preset")
+        end
+        return 0
+    end
+    NM.maskDisabledLogged = false
     local S = NM.state
     local alpha = S.alpha
     RefreshLightMap()

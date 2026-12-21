@@ -491,6 +491,11 @@ function MCFActors.Update(frame)
     __MCF_SCOPE.Actors.Tick(now)
 -- 把被操控人物的世界坐标告诉框架：挖掘/放置要用它算距离。
     local ctl = __MCF_SCOPE.State.controlled
+-- 世界血条：物理帧按画质档位间隔采集位置/血量快照，变化才通知显示帧平滑更新
+    if MCFPlayers ~= nil and type(MCFPlayers.WorldBar) == "table"
+        and type(MCFPlayers.WorldBar.OnPhysicsFrame) == "function" then
+        MCF_Invoke(MCFPlayers.WorldBar.OnPhysicsFrame, engineFrame, ctl)
+    end
 -- 弓箭：物理帧步进 + 拉弓推进
     local RangedMod = (MCFModules ~= nil) and MCFModules.ranged or nil
     if RangedMod ~= nil then
