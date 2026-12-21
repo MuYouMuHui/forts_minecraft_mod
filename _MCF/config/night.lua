@@ -75,7 +75,7 @@ Grid.config.Night = {
     BlockLight = {
         Enabled = true,          -- 方块光源总开关 / block light switch
         MaxLevel = 255,          -- 最高亮度（0-255，原版 15 级 ×17）/ max brightness
-        Falloff = 50,            -- 每远离 1 格（欧氏直线距离）衰减的亮度（0-255 尺度）/ brightness lost per cell
+        Falloff = 40,            -- 每远离 1 格（欧氏直线距离）衰减的亮度（0-255 尺度，方块与背景按每格 40 变暗）/ brightness lost per cell
         MaxSources = 512,        -- 全图最多参与传播的光源格数（性能上限）/ max light source cells
         -- 手持火把动态光源：玩家手持 torch 时所在格成为光源
         HeldTorch = {

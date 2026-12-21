@@ -760,7 +760,8 @@ local function MaskModeNow()
     return "full"
 end
 -- plain = true：忽略镂空与逐格矿洞透明度，并把方块夜色着色复位为原色
-ApplyTints = function(alphaByte, holes, plain)
+-- flat = true：粗黑幕模式用——保留光镂空与方块提亮，但不叠矿洞逐格深度透明度
+ApplyTints = function(alphaByte, holes, plain, flat)
     if type(R) == "table" and type(R.UpdateNightTint) == "function" then
         local alphaFn = CellAlpha
         local lightList = NM.state.lights
@@ -773,6 +774,10 @@ ApplyTints = function(alphaByte, holes, plain)
             holeList = EMPTY_RECTS
             caveAlpha = 0
             key = key .. "|lod0"
+        elseif flat == true then
+            alphaFn = nil
+            caveAlpha = 0
+            key = key .. "|lodflat"
         end
         R.UpdateNightTint(alphaByte, lightList, holeList, LevelAt, BL.maxLevel, key, alphaFn, caveAlpha)
     end
@@ -787,11 +792,11 @@ function NM.Prepare()
         ApplyTints(0, nil, true)
         return
     end
+    UpdateVisibleHoles()
     if mode == "coarse" then
-        ApplyTints(S.alpha, EMPTY_RECTS, true)
+        ApplyTints(S.alpha, BL.holeRects, nil, true)
         return
     end
-    UpdateVisibleHoles()
     ApplyTints(S.alpha, BL.holeRects)
 end
 -- 收集裁剪到视野框内的光照矩形（调试光 + 方块光照区域）
@@ -1199,17 +1204,14 @@ function NM.Frame()
         ApplyTints(0, nil, true)
         return 0
     end
-    if mode == "full" then UpdateVisibleHoles() end
+-- 粗黑幕同样保留光镂空：缩小视野时手持火把 / 火把的光仍然亮（不再整屏盖黑）
+    UpdateVisibleHoles()
     local lodCoarse = (mode == "coarse")
-    local holesTable = lodCoarse and EMPTY_RECTS or BL.holeRects
+    local holesTable = BL.holeRects
     local caveOn = (not lodCoarse) and CaveOn()
     if alpha <= 0 and not caveOn then
         NM.HideAll(lodCoarse == true)
-        if lodCoarse then
-            ApplyTints(0, nil, true)
-        else
-            ApplyTints(0, BL.holeRects)
-        end
+        ApplyTints(0, BL.holeRects, nil, lodCoarse == true)
         return 0
     end
     if not Grid.IsReady() or type(AddSpriteControl) ~= "function" then
@@ -1237,7 +1239,7 @@ function NM.Frame()
         and geo.lights == S.lights and geo.holes == holesTable and geo.caveOn == caveOn and geo.caveCells == caveCells
         and geo.mode == mode)
     if not same then
-        local holes = lodCoarse and EMPTY_RECTS or CollectHoles(vx1, vy1, vx2, vy2)
+        local holes = CollectHoles(vx1, vy1, vx2, vy2)
         local maxRects = Clamp(math.floor(tonumber(S.maxRects) or 192), 1, NM.HARD_MAX_RECTS)
         local rects = {} -- 切块后的最终黑幕矩形（cls = nil 地表档，数字 = 矿洞深度档）
         local caveRects = 0 -- 矿洞深度档矩形数
@@ -1256,8 +1258,19 @@ function NM.Frame()
                 return a.x < b.x
             end)
             local i -- 大矩形索引
+            local truncated = false -- 矩形数顶到上限（还有大矩形没切完）
             for i = 1, #raw do
-                if SplitBlock(raw[i], maxEdge, rects, maxRects) then break end
+                if SplitBlock(raw[i], maxEdge, rects, maxRects) then truncated = true; break end
+            end
+-- 光洞太多顶到上限：退回整屏粗黑幕（忽略光洞），宁可光暗一点也不能让黑幕缺一块
+            if truncated and #holes > 0 then
+                local full = {} -- 整屏补集
+                BuildComplement(vx1, vy1, vx2, vy2, EMPTY_RECTS, full)
+                rects = {}
+                local j
+                for j = 1, #full do
+                    if SplitBlock(full[j], maxEdge, rects, maxRects) then break end
+                end
             end
         end
         local parts = {} -- 几何签名片段
@@ -1293,11 +1306,7 @@ function NM.Frame()
         used = 0
     end
     NM.lastAlpha = alpha
-    if lodCoarse then
-        ApplyTints(alpha, nil, true)
-    else
-        ApplyTints(alpha, BL.holeRects)
-    end
+    ApplyTints(alpha, BL.holeRects, nil, lodCoarse == true)
     local caveAlpha = (S.cave ~= nil) and S.cave.alpha or 0 -- 岩层深处目标透明度
 -- 诊断日志：只在矩形数 / 挖洞数 / 透明度档位变化时写一行（透明度按 8 一档，黄昏渐变不逐帧刷屏）
     local key = tostring(used) .. "|" .. tostring(geo.caveRects) .. "|" .. tostring(geo.holesInView) .. "|"

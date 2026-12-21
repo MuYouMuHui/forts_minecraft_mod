@@ -19,7 +19,7 @@ ZL.Config = {
     MaxBlockStride = 1,            -- 保留字段：不再使用粗块方块层
     BlockLodMinLevel = 99,         -- 保留字段：不再禁用逐格方块层
     CaveBgOffLevel = 99,           -- 保留字段：矿洞背景改由平铺合批保留细节
-    CaveBatchMinLevel = 1,         -- 从第几级缩放开始启用矿洞背景平铺合批
+    CaveBatchMinLevel = 99,        -- 保留字段：背景不再随缩放走 LOD / 平铺合批，始终逐格
     SolidBatchMinLevel = 1,        -- 从第几级缩放开始启用实心方块 2x2 合批（0 级近景逐格原贴图）
     MaskMode = { [0] = "full", [1] = "coarse", [2] = "coarse", [3] = "off" }, -- 各级黑幕模式
     ChunkBuildsPerFrame = 64,      -- 粗块方块单帧最多新扫描的块数（分帧铺开防卡顿）

@@ -2,6 +2,8 @@
 -- 主世界岩层范围内的非实心格（空气 / 火把 / 玻璃等）以及液体格（水 / 岩浆，本身半透明）后面铺一层压暗的岩石贴图，矿洞里不再透出天空。
 -- 世界层控件永远盖在人物 / 生物特效之上，背景只能用引擎特效精灵（z 在天空 / 日月之前、人物之后）。
 -- 每格 1 个精灵；镜头移动时离开视野的精灵用 SetEffectPosition 挪给新进视野的格子，不删建；
+-- 背景不参与缩放 LOD / 平铺合批：任何缩放档位都按逐格形式渲染（合批拉伸会让背景方块错位穿帮）；
+-- 受光格按 Render.NightCellKeep 的保留亮度换用对应压暗档位的贴图（0 档 = 原贴图，1..15 档逐级压暗），离开光照回到 0 档；
 -- 受光格按 Render.NightCellKeep 的保留亮度换用对应压暗档位的贴图（0 档 = 原贴图，1..15 档逐级压暗），离开光照回到 0 档；
 -- 首次铺满按时间预算分帧完成，稳态（视野 / 方块数据没变且亮度档位没变）整帧零调用。
 MCFBlocks = MCFBlocks or {}
@@ -386,20 +388,10 @@ local function SyncLightBins(c1, c2, r1, r2)
 end
 -- 显示帧：由 MCFBlocks.OnUpdate 在 NightMask.Frame 之后调用。返回本帧处理的格子数
 function CG.Frame(colFrom, colTo, rowFrom, rowTo)
-    local batching = MCFBlocks.Batching
     local ZL = MCFBlocks.ZoomLod
-    local minLevel = 1
-    if type(ZL) == "table" and type(ZL.Config) == "table" then
-        minLevel = tonumber(ZL.Config.CaveBatchMinLevel) or 1
-    end
-    local useBatch = (batching ~= nil and type(batching.FrameCave) == "function"
-        and type(batching.CaveEnabled) == "function" and batching.CaveEnabled() == true
-        and ((type(ZL) ~= "table") or (tonumber(ZL.level) or 0) >= minLevel))
-    if useBatch then
-        CG.batchActive = true
-        return batching.FrameCave(colFrom, colTo, rowFrom, rowTo)
-    end
+-- 背景不走缩放 LOD：始终逐格；旧的平铺合批状态只清一次
     if CG.batchActive == true then
+        local batching = MCFBlocks.Batching
         if batching ~= nil and type(batching.ClearCave) == "function" then batching.ClearCave() end
     end
     CG.batchActive = false

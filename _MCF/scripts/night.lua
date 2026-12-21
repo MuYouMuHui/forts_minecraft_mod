@@ -652,7 +652,7 @@ end
 -- 方块光源配置（dynamic 非空时附带当帧动态光源与变化签名）
 local function BlockLightState(dynamic)
     if blockLightCache == nil then
-        local out = { enabled = true, maxLevel = 255, falloff = 50, maxSources = 512,
+        local out = { enabled = true, maxLevel = 255, falloff = 40, maxSources = 512,
             sources = {}, transparent = {}, key = "default" }
         local raw = (type(C) == "table" and type(C.BlockLight) == "table") and C.BlockLight or nil
         if raw ~= nil then
