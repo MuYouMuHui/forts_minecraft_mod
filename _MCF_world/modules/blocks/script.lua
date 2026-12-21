@@ -6,8 +6,10 @@ SID.Load("modules/blocks/scripts/store.lua")
 SID.Load("modules/blocks/scripts/lightgrid.lua")
 SID.Load("modules/blocks/scripts/zoomlod.lua")
 SID.Load("modules/blocks/scripts/rock.lua")
+SID.Load("modules/blocks/scripts/tileplan.lua")
+SID.Load("modules/blocks/scripts/batchconfig.lua")
 SID.Load("modules/blocks/scripts/render.lua")
-SID.Load("modules/blocks/scripts/blocklod.lua")
+SID.Load("modules/blocks/scripts/batching.lua")
 SID.Load("modules/blocks/scripts/nightmask.lua")
 SID.Load("modules/blocks/scripts/cavebg.lua")
 MCFBlocks = MCFBlocks or {}
@@ -19,7 +21,6 @@ local NightMask = MCFBlocks.NightMask
 local Rock = MCFBlocks.Rock
 local CaveBg = MCFBlocks.CaveBg
 local ZoomLod = MCFBlocks.ZoomLod
-local BlockLod = MCFBlocks.BlockLod
 local REFRESH_EVERY = 60  -- frames between two data refresh batches
 local RETRY_FRAMES = 15  -- frames between two failed framework calls
 local MAX_FAILURES = 200
@@ -445,7 +446,25 @@ local function MCFScriptDisabled()
     end
     return MCF_MODE_DISABLED == true
 end
+-- 批量图集在引擎资源域预加载；只启用 db 注册器确认已加载的名称
+local function RegisterBatchAssets()
+    if type(MCFBatchSpriteNames) ~= "table" or #MCFBatchSpriteNames < 1 then return false end
+    local i
+    for i = 1, #MCFBatchSpriteNames do
+        local e = MCFBatchSpriteNames[i]
+        if type(e) == "table" and type(e[1]) == "string" and type(e[2]) == "string" then
+            if type(Render.RegisterBatch) == "function" then
+                Render.RegisterBatch(e[1], e[2], e[3], e[4])
+            end
+        end
+    end
+    if type(MCFBlocks.Batching) == "table" and type(MCFBlocks.Batching.Activate) == "function" then
+        MCFBlocks.Batching.Activate()
+    end
+    return true
+end
 function MCFBlocks.Load(data)
+    RegisterBatchAssets()
     MCF_MODE_DISABLED = nil
     if MCFScriptDisabled() then return end
     Util.Log("module loaded v" .. tostring(State.version))
@@ -975,10 +994,8 @@ function MCFBlocks.OnUpdate(timeDelta)
     local mcol, mrow = Grid.MouseCell()
     Render.SetMouseCell(mcol, mrow)
     local colFrom, colTo, rowFrom, rowTo = Grid.ViewExtents(1)
--- 缩放 LOD：按视野跨度判定档位，逐格方块层 / 粗块方块层按档位切换
+-- 缩放分级：按视野跨度判定黑幕粗化 / 关闭档位与背景合批档位
     if type(ZoomLod) == "table" and type(ZoomLod.Update) == "function" then ZoomLod.Update() end
-    local lodOn = (type(ZoomLod) == "table" and ZoomLod.blockLodOn == true)
-    if type(Render) == "table" and type(Render.SetLodActive) == "function" then Render.SetLodActive(lodOn) end
     local sampling = (type(NightMask) == "table" and type(NightMask.state) == "table"
         and (tonumber(NightMask.state.alpha) or 0) > 0) -- 入夜后才采样
     local t0, t1, t2, t3 -- 各段时间戳（秒）
@@ -988,12 +1005,6 @@ function MCFBlocks.OnUpdate(timeDelta)
         NightMask.Prepare()
     end
     Render.Frame(colFrom, colTo, rowFrom, rowTo)
--- 缩放 LOD 粗块方块层：取代被抑制的逐格方块层
-    if lodOn and type(BlockLod) == "table" and type(BlockLod.Frame) == "function" then
-        BlockLod.Frame(colFrom, colTo, rowFrom, rowTo, tonumber(ZoomLod.stride) or 1)
-    elseif type(BlockLod) == "table" and type(BlockLod.Frame) == "function" then
-        BlockLod.Frame(colFrom, colTo, rowFrom, rowTo, 1)
-    end
     if sampling then t1 = Now() end
 -- 黑夜遮罩与方块同帧渲染：紧跟在 Render.Frame 之后覆盖同一视口，镜头移动不穿帮
     if type(NightMask) == "table" and type(NightMask.Frame) == "function" then

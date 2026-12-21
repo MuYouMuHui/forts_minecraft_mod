@@ -860,6 +860,31 @@ local function AnimSprite(col, row, blockType, base)
     local idx = math.floor(R.frame / anim.step) % anim.frames
     return string.format("%s_%02d", base, idx)
 end
+-- 读取一格用于合批的最终外观，不改写数据：返回 最终贴图名, 是否遮罩封面, 方块类型
+R.DescribeCell = function(col, row)
+    if R.enabled ~= true or not Grid.IsReady() then return nil end
+    local bt = Store.At(col, row)
+    if bt == nil or bt == 0 then return nil end
+    local sprite, cover = SpriteFor(col, row, bt)
+    if sprite == nil then return nil end
+    if cover ~= true then
+        if R.liquid[bt] ~= nil or IsAnimated(bt) then return nil end
+        sprite = AnimSprite(col, row, bt, sprite)
+    end
+    return sprite, cover == true, bt
+end
+-- 登记一张批量平铺贴图：原始贴图名 -> 形状(cols x rows) -> 批量贴图名
+R.RegisterBatch = function(original, name, cols, rows)
+    local c = MCFBlocks.BatchConfig
+    if type(c) ~= "table" or type(original) ~= "string" or type(name) ~= "string"
+        or type(cols) ~= "number" or type(rows) ~= "number" then return false end
+    R.atlasByOriginal = R.atlasByOriginal or {}
+    R.atlasByOriginal[original] = R.atlasByOriginal[original] or {}
+    R.atlasByOriginal[original][tostring(cols) .. "x" .. tostring(rows)] = name
+    R.spriteToOriginal = R.spriteToOriginal or {}
+    R.spriteToOriginal[name] = original
+    return true
+end
 -- 删除一个世界层方块控件。
 local function DeleteName(name)
     if type(name) ~= "string" then return false end
@@ -918,7 +943,24 @@ function R.Clear()
 -- ★ 以 R.set（真正存活的控件名）为准，再并上 R.list 的残影：
 --   R.list 是扫描数组，可能有空洞 / 与 set 失步；只按 list 清理会漏掉
 --   控件，而 set 被清空后空气格分支也不会再删它们 —— 屏幕上就永远残留。
+-- 合批层（实心方块 / 矿洞背景）先交出仍存活控件名与特效，由 Render.Clear 统一清理
+    local batched = MCFBlocks.Batching
+    local batchNames = nil
+    if type(batched) == "table" then
+        if type(batched.CollectSolidNames) == "function" then batchNames = batched.CollectSolidNames() end
+        if type(batched.ClearCave) == "function" then batched.ClearCave() end
+    end
     local names, seen = {}, {}
+    if type(batchNames) == "table" then
+        local i
+        for i = 1, #batchNames do
+            local bn = batchNames[i]
+            if type(bn) == "string" and seen[bn] ~= true then
+                seen[bn] = true
+                names[#names + 1] = bn
+            end
+        end
+    end
     for name in pairs(R.set) do
         if type(name) == "string" and seen[name] ~= true then
             seen[name] = true
@@ -967,6 +1009,7 @@ function R.Clear()
     R.scanFail = false
     R.cullLeft = 0
     R.lodActive = false
+    R.batchActive = nil
     return removed
 end
 -- 显示帧兜底：复核并补删"删除指令被吞掉"的控件。
@@ -1621,6 +1664,14 @@ local function Cull(rect)
 end
 -- 处理视野内的一格：实心格按当前规则定贴图并建 / 换 / 删控件，空气格清掉残留的方块控件。返回是否新建了控件
 local function BuildCell(col, row)
+    local batching = MCFBlocks.Batching
+    if type(batching) == "table" and type(batching.CellCovered) == "function" and batching.CellCovered(col, row) then
+        local bname = ControlName(col, row)
+        if R.set[bname] ~= nil then DeleteName(bname) end
+        local mname = MaskName(col, row)
+        if R.set[mname] ~= nil then DeleteName(mname) end
+        return 0
+    end
     local blockType = Store.At(col, row)
     if blockType ~= 0 then
 -- 每格都算一次"最终贴图"：矿被石头盖住时贴图会随透视模式、
@@ -1763,10 +1814,11 @@ function R.Frame(colFrom, colTo, rowFrom, rowTo)
     if R.enabled ~= true then return 0 end
     if not Grid.IsReady() then return 0 end
     if type(AddSpriteControl) ~= "function" then return 0 end
--- 缩放 LOD 激活：逐格方块层暂停，分帧清掉旧逐格控件，由粗块方块层接管
-    if R.lodActive == true then
-        R.LodSuppressStep()
-        return 0
+-- 重复纹理合批：相同最终贴图的相邻实心格合并成幂次图集控件，其余方块走逐格路径
+    local batching = MCFBlocks.Batching
+    if type(batching) == "table" and type(batching.FrameSolid) == "function" then
+        local batched = batching.FrameSolid(colFrom, colTo, rowFrom, rowTo)
+        R.batchActive = (batched ~= nil) or nil
     end
 -- 先消化遮罩区域种子（预算内），再按新账本画
     ProcessSeeds()

@@ -6,17 +6,18 @@ local ZL = {}
 MCFBlocks.ZoomLod = ZL
 ZL.Config = {
     Enabled = true,                -- 总开关：false = 保持原有全细节绘制
-    Level1Cells = 2600,            -- 进入 1 级缩放的视野格数阈值（约 60×40 格）
-    Level2Cells = 10000,           -- 进入 2 级缩放的视野格数阈值（约 100×100 格）
+    Level1Cells = 700,             -- 进入 1 级缩放的视野格数阈值（约 26×26 格；黑幕转粗模式）
+    Level2Cells = 6000,            -- 进入 2 级缩放的视野格数阈值（约 77×77 格）
     Level3Cells = 36000,           -- 进入 3 级全览缩放的视野格数阈值（约 220×160 格）
-    Level1Coverage = 0.35,         -- 视野覆盖地图比例阈值 1 级
-    Level2Coverage = 0.60,         -- 视野覆盖地图比例阈值 2 级
+    Level1Coverage = 0.25,         -- 视野覆盖地图比例阈值 1 级
+    Level2Coverage = 0.55,         -- 视野覆盖地图比例阈值 2 级
     Level3Coverage = 0.85,         -- 视野覆盖地图比例阈值 3 级（整图基本全览）
     Hysteresis = 0.08,             -- 阈值滞回比例：防止缩放边界反复跳级
-    BlockChunkBudget = { [1] = 9000, [2] = 3500, [3] = 1800 }, -- 各级粗块方块控件上限（决定 stride）
-    MaxBlockStride = 128,          -- 粗块边长上限（格，2 的幂）
-    BlockLodMinLevel = 1,          -- 从第几级开始用粗块方块层替换逐格方块
-    CaveBgOffLevel = 2,            -- 从第几级开始关闭矿洞背景特效
+    BlockChunkBudget = { [1] = 0, [2] = 0, [3] = 0 }, -- 保留字段：方块细节改由 batching 重复纹理合并，不再使用粗块代表方块
+    MaxBlockStride = 1,            -- 保留字段：不再使用粗块方块层
+    BlockLodMinLevel = 99,         -- 保留字段：不再禁用逐格方块层
+    CaveBgOffLevel = 99,           -- 保留字段：矿洞背景改由平铺合批保留细节
+    CaveBatchMinLevel = 1,         -- 从第几级缩放开始启用矿洞背景平铺合批
     MaskMode = { [0] = "full", [1] = "coarse", [2] = "coarse", [3] = "off" }, -- 各级黑幕模式
     ChunkBuildsPerFrame = 64,      -- 粗块方块单帧最多新扫描的块数（分帧铺开防卡顿）
     ControlDeletePerFrame = 1200,  -- LOD 切换时单帧最多删除的旧控件数

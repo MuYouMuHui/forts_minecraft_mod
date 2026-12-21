@@ -386,7 +386,23 @@ local function SyncLightBins(c1, c2, r1, r2)
 end
 -- 显示帧：由 MCFBlocks.OnUpdate 在 NightMask.Frame 之后调用。返回本帧处理的格子数
 function CG.Frame(colFrom, colTo, rowFrom, rowTo)
+    local batching = MCFBlocks.Batching
     local ZL = MCFBlocks.ZoomLod
+    local minLevel = 1
+    if type(ZL) == "table" and type(ZL.Config) == "table" then
+        minLevel = tonumber(ZL.Config.CaveBatchMinLevel) or 1
+    end
+    local useBatch = (batching ~= nil and type(batching.FrameCave) == "function"
+        and type(batching.CaveEnabled) == "function" and batching.CaveEnabled() == true
+        and ((type(ZL) ~= "table") or (tonumber(ZL.level) or 0) >= minLevel))
+    if useBatch then
+        CG.batchActive = true
+        return batching.FrameCave(colFrom, colTo, rowFrom, rowTo)
+    end
+    if CG.batchActive == true then
+        if batching ~= nil and type(batching.ClearCave) == "function" then batching.ClearCave() end
+    end
+    CG.batchActive = false
     if type(ZL) == "table" and ZL.caveBgOff == true then
         if CG.lodOff ~= true then
             CG.lodOff = true

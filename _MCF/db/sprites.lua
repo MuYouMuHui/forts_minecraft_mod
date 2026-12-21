@@ -725,3 +725,4 @@ do
     end
 end
 MCF_SID.Load("db/actors_sprites.lua")
+MCF_SID.Load("db/batch_sprites.lua")
