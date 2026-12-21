@@ -944,9 +944,6 @@ function MCFBlocks.Update(frame)
 -- 那些走上面的增量删除。整批重拉一次要深拷贝几十列的数据，
 -- 每 60 帧来一次会稳定掉帧，没必要。
 end
--- 夜幕管线耗时采样（纯本机诊断）：入夜后累计各段每显示帧耗时，每 PERF_EVERY 帧写一行均值 / 峰值
-local PERF_EVERY = 1200  -- 采样多少显示帧写一行日志
-local perf = { n = 0, sum = { 0, 0, 0, 0 }, max = { 0, 0, 0, 0 } } -- 采样累计：1 方块 2 黑幕 3 背景与动画 4 合计
 -- 读当前时间（秒）；引擎接口不可用时返回 nil
 local function Now()
     if type(GetRealTime) == "function" then
@@ -954,29 +951,6 @@ local function Now()
         if ok and type(t) == "number" then return t end
     end
     return nil
-end
--- 记一段耗时（毫秒）
-local function PerfAdd(i, t0, t1)
-    if t0 == nil or t1 == nil then return end
-    local d = (t1 - t0) * 1000
-    if d < 0 then d = 0 end
-    perf.sum[i] = perf.sum[i] + d
-    if d > perf.max[i] then perf.max[i] = d end
-end
--- 写出一轮采样日志并清零
-local function PerfFlush()
-    local n = perf.n
-    if n < 1 then return end
-    Util.Log(string.format(
-        "night perf frames=%d render=%.2f/%.2f mask=%.2f/%.2f cave=%.2f/%.2f total=%.2f/%.2f ms (avg/max) blocks=%d rects=%d",
-        n, perf.sum[1] / n, perf.max[1], perf.sum[2] / n, perf.max[2], perf.sum[3] / n, perf.max[3],
-        perf.sum[4] / n, perf.max[4], Render.count or 0, (type(NightMask) == "table" and NightMask.activeCount) or 0))
-    perf.n = 0
-    local i -- 段索引
-    for i = 1, 4 do
-        perf.sum[i] = 0
-        perf.max[i] = 0
-    end
 end
 -- 模块侧调试统计：回调耗时、方块渲染段与全部缓存明细（只读，不写共享数据）
 local dbgWindowCap = 500
@@ -987,40 +961,38 @@ end
 local function DbgResetWin(w)
     w.count, w.head, w.sum, w.cur, w.minv, w.maxv, w.values = 0, 0, 0, nil, nil, nil, {}
 end
+-- 极值队列只保存环形数组下标。旧样本出窗时最多移除一个队首。
+local function AdvanceExtreme(q, values, pos, cap, minimum)
+    local head, size = q.first, q.size -- 环形队首和有效长度
+    if size > 0 and q[head] == pos then
+        head, size = head % cap + 1, size - 1
+    end
+    local value = values[pos] -- 新样本
+    while size > 0 do
+        local last = values[q[(head + size - 2) % cap + 1]] -- 当前队尾样本
+        if (minimum and last < value) or (not minimum and last > value) then break end
+        size = size - 1
+    end
+    q[(head + size - 1) % cap + 1] = pos
+    q.first, q.size = head, size + 1
+    return values[q[head]]
+end
+-- 写入有效计时值，均摊常数时间更新极值与总和。
 local function DbgPush(w, v)
     v = tonumber(v)
-    if v == nil or v ~= v or v == math.huge or v == -math.huge then return end
+    if not v or v ~= v or v == math.huge or v == -math.huge then return end
     if v < 0 then v = 0 end
-    w.cur = v
-    if w.count < w.cap then
-        w.count = w.count + 1
-        w.head = w.head % w.cap + 1
-        w.values[w.head] = v
-        w.sum = w.sum + v
-        if w.minv == nil or v < w.minv then w.minv = v end
-        if w.maxv == nil or v > w.maxv then w.maxv = v end
-        return
+    if w.count == 0 then
+        w.low = { first = 1, size = 0 }
+        w.high = { first = 1, size = 0 }
     end
-    local pos = w.head % w.cap + 1
-    local old = w.values[pos]
-    w.values[pos] = v
-    w.head = pos
-    w.sum = w.sum + v - (tonumber(old) or 0)
-    if old == w.minv or old == w.maxv then
-        local lo, hi
-        local i
-        for i = 1, w.count do
-            local x = w.values[i]
-            if x ~= nil then
-                if lo == nil or x < lo then lo = x end
-                if hi == nil or x > hi then hi = x end
-            end
-        end
-        w.minv, w.maxv = lo, hi
-    else
-        if w.minv == nil or v < w.minv then w.minv = v end
-        if w.maxv == nil or v > w.maxv then w.maxv = v end
-    end
+    local pos = w.head % w.cap + 1 -- 下一次写入位置
+    local old = w.values[pos] or 0 -- 即将移出窗口的值
+    if w.count < w.cap then w.count = w.count + 1 end
+    w.values[pos], w.cur, w.head = v, v, pos
+    w.sum = w.sum + v - old
+    w.minv = AdvanceExtreme(w.low, w.values, pos, w.cap, true)
+    w.maxv = AdvanceExtreme(w.high, w.values, pos, w.cap, false)
 end
 local function DbgWinStats(w)
     local avg
@@ -1039,6 +1011,14 @@ local dbg = { active = false, loops = {}, render = {} }
 -- 模块侧采样开关镜像：与框架 Grid.DebugMetrics.active 保持同一值
 MCFBlocks.DebugActive = false
 local dbgNames = { "update", "onupdate", "ondraw" }
+local stages = { "light", "mask", "animation", "background", "total" } -- 世界模块显示帧分段
+dbg.stages = {}
+-- 仅在面板开启时记录同一显示帧各段毫秒耗时。
+local function RecordStage(key, startTime, finishTime)
+    if not startTime or not finishTime then return end
+    local ms = (finishTime - startTime) * 1000 -- 本段毫秒数
+    if ms >= 0 and ms <= dbgMaxGapMs then DbgPush(dbg.stages[key], ms) end
+end
 local iDbg
 for iDbg = 1, #dbgNames do
     dbg.loops[dbgNames[iDbg]] = { interval = DbgNewWin(dbgWindowCap), cost = DbgNewWin(dbgWindowCap), last = nil, start = nil }
@@ -1084,6 +1064,7 @@ function MCFBlocks.DebugRenderBegin()
     dbg.created0 = tonumber(Render.created) or 0
     dbg.deleted0 = tonumber(Render.deleted) or 0
     dbg.updated0 = tonumber(Render.updated) or 0
+    return dbg.renderStart
 end
 -- 方块渲染段结束：写入 OnUpdate 耗时窗口与单方块延迟窗口
 function MCFBlocks.DebugRenderEnd()
@@ -1110,6 +1091,7 @@ function MCFBlocks.DebugRenderEnd()
     DbgPush(wr.dur, ms / 1000)
     if work > 0 then DbgPush(wr.lat, ms / work) end
     if ms > 0 then wr.rate = work / (ms / 1000) else wr.rate = 0 end
+    return t1
 end
 -- 清空采样窗口（换局 / 换维度时调用，不影响累计对象池统计）
 function MCFBlocks.DebugReset()
@@ -1124,8 +1106,10 @@ function MCFBlocks.DebugReset()
         DbgResetWin(winRec.lat)
         winRec.work, winRec.rate = 0, nil
     end
+    for n = 1, #stages do dbg.stages[stages[n]] = DbgNewWin(dbgWindowCap) end
     dbg.renderStart = nil
 end
+MCFBlocks.DebugReset()
 -- 设置模块侧采样总开关：仅当值为 true 时才允许回调计时与渲染段采样
 function MCFBlocks.DebugSetActive(on)
     on = (on == true or on == 1 or on == "1")
@@ -1145,6 +1129,20 @@ end
 -- 导出扁平遥测表给核心调试面板（跨脚本只传数字 / 字符串 / 布尔）
 function MCFBlocks.DebugStats()
     local out = { alive = true }
+    local stageIndex -- 耗时分段序号
+    for stageIndex = 1, #stages do
+        local key = stages[stageIndex] -- 分段名称
+        local samples = dbg.stages[key] -- 毫秒采样窗口
+        if samples.count > 0 then
+            out[key .. "_ms"] = samples.sum / samples.count
+            out[key .. "_peak"] = samples.maxv
+        end
+    end
+    out.bg_pending = math.max(0, #CaveBg.queue - CaveBg.head + 1)
+    out.bg_retry = CaveBg.retryIn
+    out.bg_replans = CaveBg.stat.replan
+    out.mask_rebuilds = NightMask.genTotal
+    out.light_resets = MCFBlocks.LightGrid.resetCount
     out.phase = tostring(State.phase or "idle")
     out.dim = tonumber(State.dim) or 0
     out.store_total = tonumber(Store.count) or 0
@@ -1211,7 +1209,7 @@ function MCFBlocks.DebugStats()
     if type(NightMask) == "table" and type(NightMask.state) == "table" then
         local st = NightMask.state
         out.light_on = (st.blockLight ~= nil) or (type(st.lights) == "table" and #st.lights > 0)
-    else
+        out.light_on = NightMask.maskEnabled and (NightMask.BlockLight.enabled or #st.lights > 0)
         out.light_on = false
     end
     local cs = {}
@@ -1285,37 +1283,25 @@ function MCFBlocks.OnUpdate(timeDelta)
     local colFrom, colTo, rowFrom, rowTo = Grid.ViewExtents(1)
 -- 缩放分级：按视野跨度判定黑幕粗化 / 关闭档位与背景合批档位
     if type(ZoomLod) == "table" and type(ZoomLod.Update) == "function" then ZoomLod.Update() end
-    local sampling = (type(NightMask) == "table" and type(NightMask.state) == "table"
-        and (tonumber(NightMask.state.alpha) or 0) > 0) -- 入夜后才采样
-    local t0, t1, t2, t3 -- 各段时间戳（秒）
+    local sampling = dbg.active -- 分段统计仅随面板启用
+    local t0, t1, t2, t3, t4, t5 -- 光照、方块、黑幕、动画、背景的计时边界
     if sampling then t0 = Now() end
--- 方块光照图与夜景色调预处理：Render.Frame 新建方块时就能套上正确的光照亮度
-    if type(NightMask) == "table" and type(NightMask.Prepare) == "function" then
-        NightMask.Prepare()
-    end
-    MCFBlocks.DebugRenderBegin()
+    local mode, x1, y1, x2, y2, span = NightMask.Prepare() -- 本次回调共用的视野与遮罩模式
+    if sampling then t1 = MCFBlocks.DebugRenderBegin() end
     Render.Frame(colFrom, colTo, rowFrom, rowTo)
-    MCFBlocks.DebugRenderEnd()
-    if sampling then t1 = Now() end
--- 黑夜遮罩与方块同帧渲染：紧跟在 Render.Frame 之后覆盖同一视口，镜头移动不穿帮
-    if type(NightMask) == "table" and type(NightMask.Frame) == "function" then
-        NightMask.Frame()
-    end
-    if sampling then t2 = Now() end
--- 下界传送门等动画方块的换帧：等不到下轮重建，这里直接推
+    if sampling then t2 = MCFBlocks.DebugRenderEnd() end
+    NightMask.Frame(mode, x1, y1, x2, y2, span)
+    if sampling then t3 = Now() end
     Render.TickAnimation()
--- 矿洞岩石背景：岩层范围内的非实心格铺压暗岩石精灵
-    if type(CaveBg) == "table" and type(CaveBg.Frame) == "function" then
-        CaveBg.Frame(colFrom, colTo, rowFrom, rowTo)
-    end
+    if sampling then t4 = Now() end
+    CaveBg.Frame(colFrom, colTo, rowFrom, rowTo)
     if sampling then
-        t3 = Now()
-        PerfAdd(1, t0, t1)
-        PerfAdd(2, t1, t2)
-        PerfAdd(3, t2, t3)
-        PerfAdd(4, t0, t3)
-        perf.n = perf.n + 1
-        if perf.n >= PERF_EVERY then PerfFlush() end
+        t5 = Now()
+        RecordStage("light", t0, t1)
+        RecordStage("mask", t2, t3)
+        RecordStage("animation", t3, t4)
+        RecordStage("background", t4, t5)
+        RecordStage("total", t0, t5)
     end
 end
 function MCFBlocks.OnDraw()

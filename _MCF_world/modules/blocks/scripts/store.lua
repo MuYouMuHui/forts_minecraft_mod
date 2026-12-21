@@ -19,6 +19,7 @@ S.rev = 0
 S.epoch = 0
 S.colRev = {} -- 每列方块数据修订号（岩层顶格按列增量重扫）
 S.watchers = {} -- 变更事件订阅者列表
+S.emptyEvents = {} -- 无变更时供内部订阅者只读遍历
 -- 登记一个增量变更订阅者，返回独立游标
 function S.Watch()
     local w = { epoch = S.epoch, events = {} } -- 订阅游标
@@ -52,6 +53,7 @@ function S.Drain(w)
         return nil
     end
     local events = w.events
+    if #events == 0 then return S.emptyEvents end
     w.events = {}
     return events
 end

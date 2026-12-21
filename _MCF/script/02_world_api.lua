@@ -218,6 +218,10 @@ function Load(gameStart, entryFrame)
 --   而"允不允许抽池"又只能看 data 里的本局标记 —— 两件事都只能在 Update 里成立。
 --   Load 只登记待办，一个字都不碰 data。
     MCF.randPoolPending = true
+    if Grid.DebugPanelConfig and Grid.DebugPanelConfig.OpenOnLoad and Grid.config then
+        Grid.config.HudShow = true
+    end
+    if Grid.Graphics and Grid.Graphics.Reset then Grid.Graphics.Reset("load") end
     Grid.Api.OnLoad(gameStart, entryFrame)
 -- 音效系统：每局清空脚步节拍 / 冷却，并（重新）注册到 _MCF_actors 的事件广播
     if Grid.Sound ~= nil then
@@ -345,6 +349,7 @@ function OnUpdate(timeDelta)
         if Grid.DebugMetrics ~= nil and Grid.DebugMetrics.active == true then Grid.DebugMetrics.EndLoop("onupdate") end
         return
     end
+    if Grid.Graphics and Grid.Graphics.auto then MCF_Invoke(Grid.Graphics.SampleDisplay) end
 -- 方块加载界面：由显示帧驱动，每个显示帧重画一次方块生成进度。
 -- 传最后物理帧号，超时 / 自动隐藏仍按物理帧计时；
 -- lastFrame 为 nil 表示物理循环还没跑过（菜单 / 开局首帧前），不驱动。

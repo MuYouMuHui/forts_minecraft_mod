@@ -106,6 +106,8 @@ R.maskEnabled = false
 R.name = {}  -- block type id -> 方块名（遮罩邻居分类用）
 R.anim = {}  -- block type id -> { frames, step }（帧动画；step = 每帧物理帧数）
 R.animated = {}  -- control name -> block type id（当前在屏的动画方块）
+R.cellCol, R.cellRow = {}, {} -- 在屏控件对应的列和行
+R.animationFrame = nil -- 上次完成换帧的物理帧
 R.frame = 0  -- 最近一次从 script.lua Update 同步的共享物理帧号
 R.downSign = 1       -- 行号增大的方向是不是"下"（由布局的 skyStep 推）
 R.liquid = {}        -- block type id -> "water" / "lava"
@@ -157,6 +159,9 @@ function R.SetDefs(defs)
     if R.defsSig == sig and R.defs ~= nil then return true end
     R.defsSig = sig
     R.defs = {}
+    R.animationFrame = nil
+    R.rockStone, R.rockDeep = nil, nil
+    R.sideCache, R.sideCount = {}, 0
     R.ore = {}
     R.oreCount = 0
     R.name = {}
@@ -184,8 +189,9 @@ function R.SetDefs(defs)
             if type(def.anim) == "table" and type(def.anim.frames) == "number"
                 and def.anim.frames > 0 then
                 R.anim[def.id] = {
-                    frames = math.floor(def.anim.frames),
+                    frames = math.max(1, math.floor(def.anim.frames)),
                     step = math.max(1, (tonumber(def.anim.frametime) or 2) * 25 / 20),
+                    sprites = {}, -- 当前贴图定义下各动画帧的名称
                 }
             end
 -- 液体：源头格（水/岩浆本体）记下静态贴图
@@ -797,8 +803,10 @@ local function FlowInfo(col, row, blockType)
     if liquid == nil then return "down", 0 end
 -- 沿上游回溯到水源，步数即累计格数；上限 FLOW_SCAN 防止长水面反复扫
     local run, curCol, curRow = 0, col, row
+    local firstCol, firstRow -- 首次找到的上游格
     for _ = 1, FLOW_SCAN do
         local uc, ur = UpstreamOf(curCol, curRow, liquid)
+        if run == 0 then firstCol, firstRow = uc, ur end
         if uc == nil then break end
         if R.isSource[Store.At(uc, ur)] == true then
             run = run + 1
@@ -808,7 +816,7 @@ local function FlowInfo(col, row, blockType)
         curCol, curRow = uc, ur
     end
 -- 方向：上游在正上方 = 下落；在上游同侧 = 朝那一侧的反方向淌
-    local uc, ur = UpstreamOf(col, row, liquid)
+    local uc, ur = firstCol, firstRow
     if uc == nil then return "down", run end
     if ur ~= row then return "down", run end
     if uc < col then return "right", run end
@@ -830,7 +838,7 @@ R.sideBuckets = 15
 local function FlowInfoFor(name, col, row, blockType)
     local bucket = math.floor(R.frame / R.sideBuckets)
     local rec = R.sideCache[name]
-    if rec ~= nil and rec.bucket == bucket then return rec.side, rec.run end
+    if rec ~= nil and rec.bucket == bucket and rec.rev == Store.rev and rec.bt == blockType then return rec.side, rec.run end
     local side, run = FlowInfo(col, row, blockType)
 -- 缓存按格名存：超过上限整份丢掉重建，避免长时间游玩后无限增长
     if R.sideCount == nil then R.sideCount = 0 end
@@ -839,16 +847,16 @@ local function FlowInfoFor(name, col, row, blockType)
         R.sideCache = {}
         R.sideCount = 1
     end
-    R.sideCache[name] = { side = side, run = run, bucket = bucket }
+    R.sideCache[name] = { side = side, run = run, bucket = bucket, rev = Store.rev, bt = blockType }
     return side, run
 end
 -- 方块当前该用的贴图名。
 -- 液体一律静态：横向铺开按厚度档取变薄贴图（垂直下落恒为满格）。
 -- 带 anim 的方块（下界传送门）按共享帧号换帧。
-local function AnimSprite(col, row, blockType, base)
+local function AnimSprite(col, row, blockType, base, cellName)
     local liquid = R.liquid[blockType]
     if liquid ~= nil then
-        local side, run = FlowInfoFor(ControlName(col, row), col, row, blockType)
+        local side, run = FlowInfoFor(cellName or ControlName(col, row), col, row, blockType)
 -- 下落格不参与厚度分档：竖直方向没有"铺开距离"这回事
         local level = 0
         if side ~= "down" then level = ThickLevel(run) end
@@ -859,7 +867,12 @@ local function AnimSprite(col, row, blockType, base)
     local anim = R.anim[blockType]
     if anim == nil then return base end
     local idx = math.floor(R.frame / anim.step) % anim.frames
-    return string.format("%s_%02d", base, idx)
+    local sprite = anim.sprites[idx] -- 同类型同一帧共享贴图名
+    if sprite == nil then
+        sprite = string.format("%s_%02d", base, idx)
+        anim.sprites[idx] = sprite
+    end
+    return sprite
 end
 -- 读取一格用于合批的最终外观，不改写数据：返回 最终贴图名, 是否遮罩封面, 方块类型
 R.DescribeCell = function(col, row)
@@ -896,6 +909,7 @@ local function DeleteName(name)
     end)
     local existed = R.set[name] ~= nil
     R.set[name] = nil
+    R.cellCol[name], R.cellRow[name] = nil, nil
     R.sprite[name] = nil
     R.animated[name] = nil
     if type(R.night) == "table" and type(R.night.applied) == "table" then
@@ -991,6 +1005,8 @@ function R.Clear()
     R.set = {}
     R.sprite = {}
     R.animated = {}
+    R.cellCol, R.cellRow = {}, {}
+    R.animationFrame = nil
     if type(R.ResetNightTint) == "function" then R.ResetNightTint() end
     if type(R.ResetNightActors) == "function" then R.ResetNightActors() end
 -- 流向缓存与格子坐标绑定：换图 / 换维度后整份作废
@@ -1212,9 +1228,7 @@ R.NightCellKeep = NightCellKeep
 local function ApplyNightColour(name, insideFrame)
     if type(SetControlColour) ~= "function" then return false end
     if type(name) ~= "string" or R.set[name] == nil then return false end
-    local colStr, rowStr = name:match("^mcfbm?_(%-?%d+)_(%-?%d+)$")
-    if colStr == nil then return false end
-    local col, row = tonumber(colStr), tonumber(rowStr)
+    local col, row = R.cellCol[name], R.cellRow[name] -- 已登记的格坐标
     if col == nil or row == nil then return false end
     local k = NightCellKeep(col, row)
     local applied = R.night.applied
@@ -1337,10 +1351,10 @@ local function BuildLitList()
     local name, k -- 控件名与其已着色亮度
     for name, k in pairs(n.applied) do
         if k ~= 255 and seen[name] == nil then
-            local cs, rs = name:match("^mcfbm?_(%-?%d+)_(%-?%d+)$")
+            local cs, rs = R.cellCol[name], R.cellRow[name] -- 在屏控件的格坐标
             if cs ~= nil then
                 seen[name] = true
-                list[#list + 1] = { name, tonumber(cs), tonumber(rs) }
+                list[#list + 1] = { name, cs, rs }
             end
         end
     end
@@ -1564,6 +1578,7 @@ local function CreateOne(col, row, blockType, sprite, cover)
         return false
     end
     R.set[name] = true
+    R.cellCol[name], R.cellRow[name] = col, row
     R.sprite[name] = sprite
     ApplyNightColour(name, false)
     RegisterLit(name, col, row)
@@ -1571,10 +1586,11 @@ local function CreateOne(col, row, blockType, sprite, cover)
     if type(R.stale) == "table" then R.stale[name] = nil end
 -- 被遮罩盖住的贴图不是方块本体：登记进动画表的话，TickAnimation 下一帧
 -- 就会把盖层换回本体帧，"未挖开不显示"当场失效。
-    if cover == true then
-        R.animated[name] = nil
-    elseif IsAnimated(blockType) then
+    if not cover and IsAnimated(blockType) then
         R.animated[name] = blockType
+        R.animationFrame = nil
+    else
+        R.animated[name] = nil
     end
     R.list[#R.list + 1] = name
     R.count = R.count + 1
@@ -1597,6 +1613,7 @@ local function CreateMask(col, row, sprite)
         return false
     end
     R.set[name] = true
+    R.cellCol[name], R.cellRow[name] = col, row
     R.sprite[name] = sprite
     ApplyNightColour(name, false)
     RegisterLit(name, col, row)
@@ -1631,7 +1648,7 @@ local function Cull(rect)
     if #R.list == 0 then return 0 end
     local deleted = 0
     local steps = 0
-    local maxSteps = R.deletePerFrame * 2
+    local maxSteps = math.min(#R.list, R.deletePerFrame * 2)
     local pos = R.cursor + 1
     while steps < maxSteps do
         if pos > #R.list then
@@ -1643,14 +1660,11 @@ local function Cull(rect)
         if name == nil or name == false then
             pos = pos + 1
         else
--- control name -> cell: "mcfb_<col>_<row>" / "mcfbm_<col>_<row>"（地下遮罩）
--- 会被当成"坏名字"每帧 DeleteAt 反复删建 —— 这里放宽到可选负号。
-            local col, row = name:match("^mcfbm?_(%-?%d+)_(%-?%d+)$")
+            local col, row = R.cellCol[name], R.cellRow[name] -- 账本内的控件坐标
             if col == nil then
                 DeleteAt(pos)
                 deleted = deleted + 1
             else
-                col, row = tonumber(col), tonumber(row)
                 local outside = col < rect[1] or col > rect[2] or row < rect[3] or row > rect[4]
 -- set 里没有它 = 这一格已经被 R.RemoveCell 删过了，列表里只是残影
                 if outside or R.set[name] == nil then
@@ -1685,8 +1699,8 @@ local function BuildCell(col, row)
         local sprite, cover = SpriteFor(col, row, blockType)
         if sprite ~= nil then
 -- 遮罩贴图不是方块本体：套帧动画只会拼出不存在的贴图名（本体被盖成岩石时）
-            if cover ~= true then sprite = AnimSprite(col, row, blockType, sprite) end
             local name = ControlName(col, row)
+            if cover ~= true then sprite = AnimSprite(col, row, blockType, sprite, name) end
 -- 这一格若有残留的地下遮罩，先清掉：现在这里是实心方块
             local mname = MaskName(col, row)
             if R.set[mname] ~= nil then DeleteName(mname) end
@@ -1704,10 +1718,11 @@ local function BuildCell(col, row)
 -- 贴图没变也要同步"这格现在是不是遮罩封面"：
 -- 本体从被盖住变成暴露（旁边挖开）要让动画重新接管，反过来要退出动画表，
 -- 否则 TickAnimation 会把盖好的岩石又换回本体帧。
-                if cover == true then
+                if cover == true or not IsAnimated(blockType) then
                     R.animated[name] = nil
-                elseif IsAnimated(blockType) then
+                elseif R.animated[name] ~= blockType then
                     R.animated[name] = blockType
+                    R.animationFrame = nil
                 end
             end
         end
@@ -1744,15 +1759,7 @@ local function ScanPass(rect)
     local built = 0
     local scanned = 0
     while scanned < limit and built < budget do
-        local offset = R.scanRow * width + R.scanCol
-        if offset >= total then
-            R.scanCol = 0
-            R.scanRow = 0
-            offset = 0
-        end
-        local dc = offset % width
-        local dr = math.floor(offset / width)
-        built = built + BuildCell(colFrom + dc, rowFrom + dr)
+        built = built + BuildCell(colFrom + R.scanCol, rowFrom + R.scanRow)
         R.scanCol = R.scanCol + 1
         if R.scanCol >= width then
             R.scanCol = 0
@@ -1837,6 +1844,24 @@ function R.Frame(colFrom, colTo, rowFrom, rowTo)
     local built = 0
     if moved then
         local grown = ShiftView(rect[1], rect[2], rect[3], rect[4], colFrom, colTo, rowFrom, rowTo)
+        if grown ~= nil and R.scanLeft > 0 and not R.scanDirty then
+            local oldWidth = rect[2] - rect[1] + 1 -- 上次扫描的行宽
+            local width = colTo - colFrom + 1 -- 新视口行宽
+            local height = rowTo - rowFrom + 1 -- 新视口行数
+            if R.scanLeft == (rect[4] - rect[3] + 1 - R.scanRow) * oldWidth - R.scanCol then
+                -- 新条带已绘制，把尚未复核的第一个世界坐标换算到新视口。
+                local row = rect[3] + R.scanRow - rowFrom -- 遗留行的相对位置
+                local col = rect[1] + R.scanCol - colFrom -- 遗留列的相对位置
+                R.scanRow = math.max(0, row)
+                R.scanCol = row < 0 and 0 or math.max(0, math.min(width - 1, col))
+                R.scanLeft = math.max(0, (height - R.scanRow) * width - R.scanCol)
+                if R.scanLeft == 0 then R.scanCol, R.scanRow = 0, 0 end
+            else
+                R.scanCol, R.scanRow, R.scanDirty = 0, 0, true
+            end
+        elseif grown == nil then
+            R.scanCol, R.scanRow = 0, 0
+        end
         rect[1], rect[2], rect[3], rect[4] = colFrom, colTo, rowFrom, rowTo
         if grown == nil then
             R.scanDirty = true
@@ -1853,6 +1878,9 @@ function R.Frame(colFrom, colTo, rowFrom, rowTo)
     if R.scanDirty then
         R.scanDirty = false
         R.scanLeft = (colTo - colFrom + 1) * (rowTo - rowFrom + 1)
+        if R.scanCol > colTo - colFrom or R.scanRow > rowTo - rowFrom then
+            R.scanCol, R.scanRow = 0, 0
+        end
         R.scanFail = false
     end
     if R.cullLeft > 0 then
@@ -1882,19 +1910,22 @@ end
 -- OnUpdate 每显示帧调用；只遍历在屏动画格，没动画时零开销。
 function R.TickAnimation()
     if R.enabled ~= true or next(R.animated) == nil then return 0 end
+    if R.animationFrame == R.frame and R.animationRev == Store.rev then return 0 end
+    R.animationFrame, R.animationRev = R.frame, Store.rev
     local swapped = 0
     for name, blockType in pairs(R.animated) do
         local base = R.defs[blockType]
         if base == nil or R.set[name] == nil then
             R.animated[name] = nil
         else
-            local col, row = name:match("^mcfb_(%-?%d+)_(%-?%d+)$")
-            local sprite = base
-            if col ~= nil then
-                sprite = AnimSprite(tonumber(col), tonumber(row), blockType, base)
-            end
-            if R.sprite[name] ~= sprite and SetSpriteOnControl(name, sprite) then
-                swapped = swapped + 1
+            local col, row = R.cellCol[name], R.cellRow[name] -- 动画格坐标
+            local sprite = AnimSprite(col, row, blockType, base, name) -- 当前应显示的贴图
+            if R.sprite[name] ~= sprite then
+                if SetSpriteOnControl(name, sprite) then
+                    swapped = swapped + 1
+                else
+                    R.animationFrame = nil
+                end
             end
         end
     end

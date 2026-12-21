@@ -1,6 +1,7 @@
 -- msf/bridge.lua —— 把设置项接进 _MSF 设置框架
 -- 分组零（画质，等级滑条 + 手动开关）：
 --   qualityPreset  画质档位：低 / 中 / 高 / 最高（默认高；作为四个手动开关的一键预设）
+--   autoQuality    持续低帧降档、稳定高帧恢复。手动调节任一画质项即退出。
 --   caveBg         方块背景：关 / 开（默认开）
 --   nightMask      夜晚黑幕：关 / 开（默认开）
 --   lod             LOD 技术：关 / 开（默认关）
@@ -20,11 +21,12 @@
 -- _MSF 未安装 / 未加载时静默跳过，原有快捷键不受影响。
 MCF_MSF = MCF_MSF or {}
 local Bridge = MCF_MSF
-
 -- sourceId 是 _MSF 里的稳定标识；框架会把它转成回调路径 "mods/<小写 sourceId>/script.lua"。
 -- 未发布工坊用文件夹名；上架后改成 PublishedFileId。
 local MOD_ID = "_MCF"
 local KEY_QUALITY = "qualityPreset"
+local KEY_AUTO = "autoQuality" -- MSF 自动画质设置键
+local autoOptions = (Grid and Grid.QualityConfig and Grid.QualityConfig.Auto) or {} -- 开关初值配置
 local KEY_CAVE_BG = "caveBg"
 local KEY_NIGHT_MASK = "nightMask"
 local KEY_LOD = "lod"
@@ -45,7 +47,7 @@ local KEY_OPEN_KB = "openKeybinds"
 -- 开关键名表（Sync 落地 / 反向同步 / 偏好恢复共用同一份顺序）
 local TOGGLE_KEYS = { KEY_RUN, KEY_LINES, KEY_HUD, KEY_CHEAT, KEY_RULES, KEY_LOCK }
 local BUTTON_KEYS = { KEY_DUMP, KEY_OPEN_KB }
-local KNOWN_KEYS = { [KEY_QUALITY] = true, [KEY_CAVE_BG] = true, [KEY_NIGHT_MASK] = true,
+local KNOWN_KEYS = { [KEY_AUTO] = true, [KEY_QUALITY] = true, [KEY_CAVE_BG] = true, [KEY_NIGHT_MASK] = true,
     [KEY_LOD] = true, [KEY_BAR_INTERVAL] = true, [KEY_XRAY] = true, [KEY_LAVA] = true }
 -- 进个人偏好桶的键（胜利检查是共享状态，走 data.mcfRules，不进桶）
 local PREF_KEYS = { [KEY_RUN] = true, [KEY_LINES] = true, [KEY_HUD] = true,
@@ -57,10 +59,9 @@ for i = 1, #BUTTON_KEYS do KNOWN_KEYS[BUTTON_KEYS[i]] = true end
 local DEFAULT_XRAY = 1
 local DEFAULT_LAVA = 1
 -- 画质默认档位：3 = 高（1 低 / 2 中 / 3 高 / 4 最高）
-local DEFAULT_QUALITY = 3
+local DEFAULT_QUALITY = (Grid and Grid.QualityConfig and Grid.QualityConfig.DefaultPreset) or 3
 -- 框架还没就绪时的重探间隔（物理帧；25 帧 = 1 秒）
 local RETRY_FRAMES = 25
-
 local state = {
     registered = false,  -- 模组 + 设置项 + 监听器都已注册
     synced = false,      -- 本局是否已把面板现值落到 Ore.Xray
@@ -80,7 +81,6 @@ local state = {
     rulesAllowed = nil,  -- 胜利检查设置是否可用
     dumpAllowed = nil,   -- 快照导出按钮是否可用
 }
-
 -- 诊断日志：优先 log.txt（与其它模块一致的 [MCF.*] 前缀）
 local function Diag(text)
     if type(LogToFile) == "function" then
@@ -89,12 +89,10 @@ local function Diag(text)
     end
     if type(Log) == "function" then MCF_Invoke(Log, text) end
 end
-
 -- 调用端 SDK 在引导阶段已 dofile 进来（引擎禁止运行期 dofile，这里只做存在性检查）
 local function EnsureClient()
     return type(MSFClient) == "table"
 end
-
 -- 引擎各版本对脚本名的匹配形态不完全一致：优先用带 mods/ 的小写注册名，
 -- 探不通再退回裸目录名。探通一次后 Target 固定下来，后续都走这一条。
 local TARGETS = { "mods/_msf/script.lua", "_MSF/script.lua", "mods/_MSF/script.lua" }
@@ -113,7 +111,6 @@ local function ReadyClient()
     end
     return false
 end
-
 -- ===== 画质设置文案（三语）=====
 local LABEL_QUALITY = {
     Chinese = "画质",
@@ -464,6 +461,7 @@ local function RunAction(key)
 end
 -- 各开关的本机实时状态（档位值；nil = 该功能模块当前不可用）
 local function LiveLevel(key)
+    if key == KEY_AUTO then return Grid and Grid.Graphics and Grid.Graphics.auto and 2 or 1 end
     if key == KEY_QUALITY then
         if type(Grid) == "table" and type(Grid.Graphics) == "table" then
             return tonumber(Grid.Graphics.selected)
@@ -536,10 +534,10 @@ local function LiveLevel(key)
     end
     return nil
 end
-
 -- 各开关的注册默认档（reset 事件 / 值缺失时的回落口径）
 local TOGGLE_DEFAULTS = {
     [KEY_QUALITY] = DEFAULT_QUALITY,
+    [KEY_AUTO] = autoOptions.DefaultOn and 2 or 1,
     [KEY_CAVE_BG] = 2, [KEY_NIGHT_MASK] = 2, [KEY_LOD] = 1, [KEY_BAR_INTERVAL] = 10,
     [KEY_RUN] = 1, [KEY_LINES] = 1, [KEY_HUD] = 1,
     [KEY_CHEAT] = 1, [KEY_RULES] = 2, [KEY_LOCK] = 2,
@@ -549,7 +547,11 @@ local function ApplyValue(key, value)
     local number = tonumber(value)
     if number == nil then number = TOGGLE_DEFAULTS[key] or 1 end
     state.applying = true
-    if key == KEY_QUALITY then
+    if key == KEY_AUTO then
+        if Grid and Grid.Graphics and Grid.Graphics.SetAuto then
+            MCF_Invoke(Grid.Graphics.SetAuto, number >= 2)
+        end
+    elseif key == KEY_QUALITY then
 -- 画质档位：交给 Grid.Graphics 用档位默认值重写四个手动开关并同步世界 / 血条
         local preset = math.floor(number)
         if preset < 1 or preset > 4 then preset = DEFAULT_QUALITY end
@@ -663,7 +665,6 @@ local function ApplyValue(key, value)
     return true
 end
 Bridge.ApplyValue = ApplyValue
-
 -- 从框架读回当前值并落地（进局 / 重注册后各一次）
 function Bridge.Sync()
     if not state.registered then return false end
@@ -673,12 +674,18 @@ function Bridge.Sync()
         return false
     end
     local values = result.value
+    local graphics = Grid and Grid.Graphics -- 临时合并画质预设与手动覆盖的下发
+    if graphics then graphics.restoring = true end
     if values[KEY_QUALITY] ~= nil then ApplyValue(KEY_QUALITY, values[KEY_QUALITY]) end
 -- 手动开关在档位之后落地，保留玩家单独调过的方块背景 / 夜晚黑幕 / LOD / 血条间隔
     if values[KEY_CAVE_BG] ~= nil then ApplyValue(KEY_CAVE_BG, values[KEY_CAVE_BG]) end
     if values[KEY_NIGHT_MASK] ~= nil then ApplyValue(KEY_NIGHT_MASK, values[KEY_NIGHT_MASK]) end
     if values[KEY_LOD] ~= nil then ApplyValue(KEY_LOD, values[KEY_LOD]) end
     if values[KEY_BAR_INTERVAL] ~= nil then ApplyValue(KEY_BAR_INTERVAL, values[KEY_BAR_INTERVAL]) end
+    if graphics then
+        graphics.restoring = false
+        ApplyValue(KEY_AUTO, values[KEY_AUTO])
+    end
     if values[KEY_LAVA] ~= nil then ApplyValue(KEY_LAVA, values[KEY_LAVA]) end
     if values[KEY_XRAY] ~= nil then ApplyValue(KEY_XRAY, values[KEY_XRAY]) end
     local i
@@ -686,12 +693,15 @@ function Bridge.Sync()
         local key = TOGGLE_KEYS[i]
 -- 胜利检查是共享状态：面板值只是本机显示，不能当权威往全端广播，
 -- 落地一律走反向同步（面板跟共享状态），只有玩家点击才发 set_enabled
-        if key ~= KEY_RULES and values[key] ~= nil then ApplyValue(key, values[key]) end
+        if key == KEY_HUD and Grid.DebugPanelConfig and Grid.DebugPanelConfig.OpenOnLoad then
+            ForcePanel(KEY_HUD, Grid.config.HudShow and 2 or 1)
+        elseif key ~= KEY_RULES and values[key] ~= nil then
+            ApplyValue(key, values[key])
+        end
     end
     state.synced = true
     return true
 end
-
 -- 按当前模式 / 维度拓展刷新岩浆剔除设置的禁用状态（只在下发值变化时调 SDK）
 local function ApplySettingAvailability()
     if type(MSFClient) ~= "table" or type(MSFClient.Disable) ~= "function" then return end
@@ -751,7 +761,6 @@ local function ApplySettingAvailability()
         end
     end
 end
-
 -- 跨游戏重启的偏好恢复：把桶里的本机选择写回面板，再交 Sync 统一落地。
 -- 同一游戏进程内 MSF 面板值本来就在，这一步是幂等空操作；重启后由桶恢复。
 -- 胜利检查不进桶：真实状态在共享 data.mcfRules，面板由反向同步跟上。
@@ -796,7 +805,6 @@ local function RegisterAll()
         end
         return false
     end
-
     MSFClient.RegisterMod({
         sourceId = MOD_ID,
         name = "Forts Minecraft (MCF)",
@@ -830,6 +838,16 @@ local function RegisterAll()
         default = DEFAULT_QUALITY,
     }
     local quality = MSFClient.AddSetting(qualityDef)
+    local autoSetting = MSFClient.AddSetting({ -- 本机自动调节项
+        modId = MOD_ID, key = KEY_AUTO, type = "level", order = 6,
+        label = { Chinese = "自动画质", English = "Auto quality", Russian = "Автокачество" },
+        hint = {
+            Chinese = "持续低帧时降档，帧率稳定后恢复至所选档。手动调整即退出，LOD 保持不变。Ctrl+F 查看实际档位。",
+            English = "Adapts up to your preset. Manual edits exit auto. LOD stays fixed. Ctrl+F shows the active level.",
+            Russian = "Предел — выбранный уровень. Ручное изменение отключает авторежим. LOD не меняется. Уровень виден по Ctrl+F.",
+        },
+        levels = LEVELS_OFFON, texts = TEXTS_OFFON, default = autoOptions.DefaultOn and 2 or 1,
+    })
     local qCave = MSFClient.AddSetting({
         modId = MOD_ID,
         key = KEY_CAVE_BG,
@@ -877,6 +895,7 @@ local function RegisterAll()
         unit = UNIT_FRAMES,
     })
     local manualOk = true
+    if type(autoSetting) ~= "table" or autoSetting.ok ~= true then manualOk = false end
     if type(qCave) ~= "table" or qCave.ok ~= true then manualOk = false end
     if type(qNight) ~= "table" or qNight.ok ~= true then manualOk = false end
     if type(qLod) ~= "table" or qLod.ok ~= true then manualOk = false end
@@ -998,7 +1017,6 @@ local function RegisterAll()
         end
         return false
     end
-
     MSFClient.RegisterListener({
         modId = MOD_ID,
         key = "*",
@@ -1018,12 +1036,11 @@ local function RegisterAll()
         event = "action",
         callback = "MCF_MSFOnSetting",
     })
-
     state.registered = true
     state.triedFrame = nil
     if not state.failureLogged and type(Log) == "function" then
         state.failureLogged = true
-        MCF_Invoke(Log, "[MCF.MSF] settings registered: qualityPreset/caveBg/nightMask/lod/barInterval/xrayMode/lavaCull/gameplay")
+        MCF_Invoke(Log, "[MCF.MSF] settings registered: qualityPreset/autoQuality/caveBg/nightMask/lod/barInterval/xrayMode/lavaCull/gameplay")
     end
     -- 注册时 disabled 字段已随定义生效；这里再跑一次保证 reason 与
     -- 运行时判定完全一致（并在需要时把面板存量值拉回默认档）
@@ -1031,7 +1048,6 @@ local function RegisterAll()
     Bridge.Sync()
     return true
 end
-
 -- 进局调用：重置后先把面板现值重新落地；框架没就绪则等待重试
 function Bridge.Init()
     if type(Ore) ~= "table" or type(Ore.Xray) ~= "table" then return end
@@ -1043,7 +1059,6 @@ function Bridge.Init()
     end
     RegisterAll()
 end
-
 -- 物理帧：驱动 SDK 重试队列；未注册时每 25 帧探一次框架
 function Bridge.Pump(frame)
     if not state.bootLogged then
@@ -1104,7 +1119,6 @@ end
 function Bridge.PanelOpen()
     return state.panelOpen == true
 end
-
 -- 框架回调入口（由根 script.lua 的 MCF_MSFOnSetting 转发）
 -- 事件语义：level 开关吃 commit / reset；按钮只吃 action（reset 对按钮无意义）
 function Bridge.OnSetting(payload)
@@ -1126,15 +1140,16 @@ function Bridge.OnSetting(payload)
     if event ~= "commit" and event ~= "reset" and event ~= "change" then
         return { ok = true }
     end
+    local wasAuto = Grid and Grid.Graphics and Grid.Graphics.auto -- 手动操作前的开关值
     ApplyValue(key, payload.value)
 -- 玩家切换画质档位后，把四个手动开关的生效值回写到面板（保持界面与引擎一致）
     if key == KEY_QUALITY then PushQualityOverrides() end
+    if wasAuto and key ~= KEY_AUTO and not Grid.Graphics.auto then ForcePanel(KEY_AUTO, 1) end
 -- 应用后按实时状态写偏好桶（权限钳制 / 部分生效都能拿到真实落点）
     local live = LiveLevel(key)
     if live ~= nil then SavePref(key, live) end
     return { ok = true }
 end
-
 -- N 键改模式时把新值写回面板（面板下发时 state.applying 为真，不会回环）
 function Bridge.PushXrayMode(mode)
     if not state.registered or state.applying then return end

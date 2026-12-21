@@ -1,4 +1,4 @@
--- 画质档位与手动开关应用：默认高；由 _MSF 模组设置调整档位 / 方块背景 / 夜晚黑幕 / LOD / 血条名称间隔
+-- 本地画质预设、手动选项与自适应帧率控制
 Grid = Grid or {}
 Grid.Graphics = Grid.Graphics or {}
 local G = Grid.Graphics
@@ -82,7 +82,21 @@ G.applied = nil         -- 当前实际应用的档位 1..4
 G.worldSynced = false   -- 世界模块画质开关是否已同步
 G.barSynced = false     -- 血条物理帧跟踪间隔是否已同步
 G.lastSyncFrame = nil   -- 上次尝试同步世界模块的物理帧
--- 取当前生效开关副本（供桥接回写面板 / 诊断）
+local autoCfg = Cfg.Auto or {} -- 自动画质参数
+G.auto = autoCfg.DefaultOn == true -- 自动调节开关
+G.level = G.selected -- 本机目标档位
+G.effective = nil -- 已下发的独立选项
+-- 清除不连续样本和待应用档位。
+local function ResetSample()
+    G.lastTime, G.meanDelta, G.fps, G.pending = nil, nil, nil, nil
+    G.slow, G.fast = 0, 0
+end
+-- 手动操作恢复所选上限，不将临时降档写入选项。
+local function ManualMode()
+    G.auto, G.level = false, G.selected
+    ResetSample()
+end
+-- 读取玩家选择的独立选项。
 function G.GetOverrides()
     return {
         caveBg = G.manual.caveBg == true,
@@ -91,15 +105,27 @@ function G.GetOverrides()
         barInterval = G.manual.barInterval,
     }
 end
--- 按下发生效开关应用：写血条间隔 + 同步世界开关（方块背景 / 夜晚黑幕 / LOD）
+-- 仅向发生变化的目标发送设置。自动档不得开启手动关闭的功能。
 local function ApplyFlags(source, frame)
-    local flags = G.manual
-    G.applied = G.selected
-    G.barSynced = SetBarInterval(flags.barInterval)
-    G.worldSynced = SendWorld(flags)
-    G.lastSyncFrame = tonumber(frame)
+    if G.restoring then return true end
+    local flags = G.GetOverrides() -- 以用户选项为上限的有效值
+    if G.auto and G.level < G.selected then
+        local preset = PresetOf(G.level) -- 当前降档限制
+        flags.caveBg = flags.caveBg and preset.caveBg == true
+        flags.nightMask = flags.nightMask and preset.nightMask == true
+        flags.barInterval = math.max(flags.barInterval, ClampBar(preset.barInterval))
+    end
+    local prev = G.effective -- 上次发出的画质值
+    G.applied, G.effective = G.level, flags
+    if not prev or prev.barInterval ~= flags.barInterval then G.barSynced = SetBarInterval(flags.barInterval) end
+    if not prev or prev.caveBg ~= flags.caveBg or prev.nightMask ~= flags.nightMask or prev.lod ~= flags.lod then
+        G.worldSynced = SendWorld(flags)
+        G.lastSyncFrame = tonumber(frame)
+    elseif prev.barInterval == flags.barInterval then
+        return true
+    end
     QLog(string.format("apply preset=%s caveBg=%d nightMask=%d lod=%d barInterval=%d world=%s source=%s frame=%s",
-        PRESET_NAMES[G.selected] or tostring(G.selected),
+        PRESET_NAMES[G.level] or tostring(G.level),
         flags.caveBg == true and 1 or 0,
         flags.nightMask == true and 1 or 0,
         flags.lod == true and 1 or 0,
@@ -113,12 +139,12 @@ end
 local function SyncPending(frame)
     local f = tonumber(frame) or 0
     if G.applied == nil then return end
-    local flags = G.manual
+    local flags = G.effective
     if G.barSynced ~= true then
         G.barSynced = SetBarInterval(flags.barInterval)
     end
     if G.worldSynced ~= true then
-        if G.lastSyncFrame == nil or (f - G.lastSyncFrame) >= 10 then
+        if G.lastSyncFrame == nil or f < G.lastSyncFrame or (f - G.lastSyncFrame) >= 10 then
             G.worldSynced = SendWorld(flags)
             G.lastSyncFrame = f
         end
@@ -128,6 +154,7 @@ end
 function G.SetPreset(index, source)
     local preset = ClampPreset(index)
     G.selected = preset
+    ManualMode()
     local p = PresetOf(preset)
     G.manual.caveBg = p.caveBg == true
     G.manual.nightMask = p.nightMask == true
@@ -149,15 +176,58 @@ function G.SetOption(key, value, source)
     else
         return G.GetOverrides()
     end
+    ManualMode()
     if Cfg.Enabled == false then return G.GetOverrides() end
     ApplyFlags(source or "msf", MCF ~= nil and MCF.lastFrame or nil)
     return G.GetOverrides()
 end
--- 物理帧入口：首次应用默认档位（高），之后只在世界 / 血条未同步时重试
+-- 切换自动策略时回到手动值，面板保留玩家设置的恢复上限。
+function G.SetAuto(on)
+    G.auto, G.level = on == true and Cfg.Enabled ~= false, G.selected
+    ResetSample()
+    if Cfg.Enabled ~= false then ApplyFlags("auto-toggle", MCF and MCF.lastFrame) end
+    return G.auto
+end
+-- 显示帧仅测本机真实帧间隔，物理时间和面板采样均不参与判定。
+function G.SampleDisplay()
+    if not G.auto or Cfg.Enabled == false then return end
+    if not G.applied or type(GetRealTime) ~= "function" or (type(IsPaused) == "function" and IsPaused())
+        or (Grid.Load and Grid.Load.shown and not Grid.Load.userHidden and not Grid.Load.timeoutHidden)
+        or (Grid.Grid and Grid.Grid.IsReady and not Grid.Grid.IsReady()) then
+        ResetSample()
+        return
+    end
+    local now = GetRealTime() -- 会话秒数
+    if type(now) ~= "number" or now ~= now or now < 0 or now == math.huge then ResetSample(); return end
+    local dt = G.lastTime and now - G.lastTime -- 相邻显示回调间隔
+    if not dt or dt <= 0 or dt > (autoCfg.MaxGap or 0.5) then
+        ResetSample()
+        G.lastTime = now
+        return
+    end
+    G.lastTime = now
+    if G.pending then return end
+    local weight = 1 - math.exp(-dt / math.max(0.01, autoCfg.SmoothSeconds or 1)) -- 按实时时长平滑
+    G.meanDelta = G.meanDelta and (G.meanDelta + weight * (dt - G.meanDelta)) or dt
+    G.fps = 1 / G.meanDelta
+    G.slow = (G.level > 1 and G.fps < (autoCfg.LowFPS or 40)) and (G.slow + dt) or 0
+    G.fast = (G.level < G.selected and G.fps > (autoCfg.HighFPS or 55)) and (G.fast + dt) or 0
+    if G.slow >= (autoCfg.DownSeconds or 3) then
+        G.pending = G.level - 1
+    elseif G.fast >= (autoCfg.UpSeconds or 10) then
+        G.pending = G.level + 1
+    end
+end
+-- 沿用物理帧的本机设置入口，逐档提交，不推进任何战斗状态。
 function G.Update(frame)
     if Cfg.Enabled == false then return end
     if MCF == nil or MCF.lastFrame == nil then return end
     local f = tonumber(frame) or 0
+    if G.auto and G.pending then
+        G.level = math.max(1, math.min(G.selected, G.pending))
+        G.pending, G.slow, G.fast = nil, 0, 0
+        ApplyFlags("auto", f)
+    end
     if G.applied == nil then
         ApplyFlags("init", f)
         return
@@ -166,9 +236,10 @@ function G.Update(frame)
 end
 -- 换局 / 离开战局：清掉本局实际应用标记，下一帧按当前档位与手动开关重新应用
 function G.Reset(reason)
+    ResetSample()
+    G.level, G.effective = G.selected, nil
     G.applied = nil
     G.worldSynced = false
     G.barSynced = false
     G.lastSyncFrame = nil
 end
-QLog("graphics quality module loaded (MSF setting mode, default=High, manual overrides supported)")

@@ -337,6 +337,7 @@ end
 local function EnsureReady()
     if BL == nil then return false end
     if BL.enabled ~= true then
+        if BL.watcher ~= nil then Store.Drain(BL.watcher) end
         if BL.ready == true then
             BL.ready = false
             BL.tiles = {}
@@ -350,14 +351,14 @@ local function EnsureReady()
             LG.resetCount = LG.resetCount + 1
             BL.version = (BL.version or 0) + 1
         end
-        BL.dynNorm = {}
+        if #BL.dynNorm > 0 then BL.dynNorm = {} end
         return false
     end
     local cols = tonumber(Grid ~= nil and Grid.columns or 0) or 0
     local rows = tonumber(Grid ~= nil and Grid.rows or 0) or 0
     if cols < 1 or rows < 1 then return false end
     local Render = RenderNow()
-    local names = {}
+    local names = BL.names -- 方块名索引
     local hidden = nil
     local hiddenRev = nil
     if type(Render) == "table" then
@@ -396,7 +397,7 @@ local function EnsureReady()
         if BL.lastRev == nil or BL.lastRev ~= rev then events = nil else events = {} end
         BL.lastRev = rev
     end
-    local dyn = NormalizeDynamic(cols, rows)
+    local dyn = BL.dynamic == BL.dynNorm and not configChanged and BL.dynNorm or NormalizeDynamic(cols, rows) -- 仅规范化新输入
     local dynChanged = not SameDyn(BL.dynPrev, dyn)
     if configChanged or events == nil or BL.ready ~= true then
         BL.forceReset = false
@@ -487,7 +488,7 @@ local function EnsureReady()
 end
 -- 消化全部脏瓦片；返回光照版本是否发生变化
 function LG.Refresh()
-    LG.changedTiles = {}
+    if #LG.changedTiles > 0 then LG.changedTiles = {} end
     if not EnsureReady() then return false end
     local dirty = BL.dirty
     if dirty == nil or next(dirty) == nil then return false end

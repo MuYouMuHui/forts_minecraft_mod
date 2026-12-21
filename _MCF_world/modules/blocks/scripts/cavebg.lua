@@ -24,13 +24,12 @@ CG.SPAWN_MS = 2.0          -- 单显示帧最多花在铺背景上的毫秒数
 CG.MIN_SPAWNS = 24         -- 每帧至少处理的格子数（时间接口分辨率粗时也能推进）
 CG.MAX_EFFECTS = 6000      -- 背景精灵实例上限
 CG.MARGIN = 2              -- 视野外扩格数：镜头小幅平移不触发挪动
-CG.ROW_SCALE = 4096        -- 格子编码 = 列号 × ROW_SCALE + 行号
+CG.ROW_SCALE = 4096        -- 行编码基数，按实际地图高度扩展
 CG.enabled = true          -- 总开关
 CG.CELLS = {}              -- 格子键 -> 当前亮度档位（0..MAX_BIN）
 CG.have = {}               -- 格子键 -> 特效 id
 CG.family = {}             -- 格子键 -> 贴图族
 CG.want = {}               -- 当前视野内需要背景的格子键 -> 贴图族
-CG.code = {}               -- 格子键 -> 格子编码（排序 / 定位用）
 CG.lightBin = {}           -- 本帧受光格的亮度档位（含队列里还没铺的格子）
 CG.freeCount = 0           -- 空闲池中的特效总数
 local function NewPools()
@@ -49,24 +48,11 @@ CG.queue = {}              -- 待铺的格子键
 CG.head = 1                -- 队列头
 CG.RETRY_FRAMES = 30       -- 有格子没铺上（引擎拒绝生成 / 到达上限）时，隔多少显示帧再试
 CG.retryIn = 0             -- 重试倒计时（显示帧）
-CG.viewKey = nil           -- 上次对账时的视野 / 数据签名
+CG.viewKey = nil           -- 当前视口与地形版本
 CG.count = 0               -- 存活特效数（在用 + 空闲）
 CG.warned = false          -- 超上限日志只写一次
 CG.paths = nil             -- 贴图族 -> 档位 -> 特效文件完整路径（首次使用时解析）
-CG.DIAG = true              -- 诊断日志开关
-CG.diagFrames = 0           -- 已过的显示帧数
-CG.diagFirst = false        -- 引擎接口自检是否已写日志
-CG.diagOff = false          -- 关闭原因是否已写日志
-CG.diagReplan = false       -- 首次对账是否已写日志
-CG.diagSpawn = false        -- 首次生成是否已写日志
 CG.stat = { replan = 0, spawned = 0, moved = 0, failed = 0, cleared = 0 } -- 诊断计数
--- 表里的键数量（诊断用）
-local function Count(t)
-    local n = 0 -- 键数量
-    if type(t) ~= "table" then return 0 end
-    for _ in pairs(t) do n = n + 1 end
-    return n
-end
 -- 读当前时间（秒）；引擎接口不可用时返回 nil
 local function Now()
     if type(GetRealTime) == "function" then
@@ -117,11 +103,6 @@ local function Spawn(x, y, family, bin)
     end
     CG.count = CG.count + 1
     CG.stat.spawned = CG.stat.spawned + 1
-    if CG.DIAG and not CG.diagSpawn then
-        CG.diagSpawn = true
-        Util.Log("cave bg first spawn family=" .. tostring(family) .. " bin=" .. tostring(b) .. " id=" .. tostring(id)
-            .. " x=" .. tostring(x) .. " y=" .. tostring(y) .. " file=" .. tostring(FilePath(family, b)))
-    end
     return id
 end
 -- 把特效 id 放回对应贴图族 / 档位的空闲池；池总量超限则直接取消
@@ -153,8 +134,9 @@ local function AcquireAt(x, y, family, bin)
             else
                 CG.count = CG.count - 1 -- 这个精灵已经不在了，丢掉该 id
             end
-        else
-            id = candidate
+        elseif type(CancelEffect) == "function" then
+            MCF_Invoke(CancelEffect, candidate)
+            CG.count = CG.count - 1
         end
     end
     if id == nil and CG.count < CG.MAX_EFFECTS then
@@ -216,7 +198,6 @@ function CG.Clear()
     CG.family = {}
     CG.CELLS = {}
     CG.want = {}
-    CG.code = {}
     CG.lightBin = {}
     CG.free = NewPools()
     CG.freeCount = 0
@@ -224,6 +205,7 @@ function CG.Clear()
     CG.head = 1
     CG.retryIn = 0
     CG.viewKey = nil
+    CG.binState = nil
     CG.count = 0
     CG.stat.cleared = CG.stat.cleared + #ids
     return #ids
@@ -233,19 +215,29 @@ function CG.Replan(c1, c2, r1, r2)
     local RK = MCFBlocks.Rock
     local opaque = R.opaque
     local liquid = R.liquid -- 液体方块表：水 / 岩浆（含流动变体）本身半透明，也要铺背景
-    local want, code = {}, {}
+    local want, queue = {}, {} -- 目标贴图与按列行排列的待铺队列
+    local scale = math.max(CG.ROW_SCALE, Grid.rows) -- 每列的编码跨度
+    if CG.scale and CG.scale ~= scale then CG.Clear() end
+    CG.scale = scale
+    local oldView = CG.viewKey -- 上次视口边界
+    local reuse = oldView and oldView.rev == Store.rev and oldView.rock == RK.version
+        and oldView.defs == opaque and oldView.rows == Grid.rows -- 同一地形下只查新露出的格子
     local col, row, t, family, key -- 当前列 / 行 / 方块类型 / 贴图族 / 格子键
     for col = c1, c2 do
         for row = r1, r2 do
-            t = Store.At(col, row)
-            if t == 0 or (opaque ~= nil and opaque[t] == false)
-                or (liquid ~= nil and liquid[t] ~= nil) then
-                family = RK.Family(col, row)
-                if family ~= nil then
-                    key = col .. ":" .. row
-                    want[key] = family
-                    code[key] = col * CG.ROW_SCALE + row
+            key = col * scale + row
+            family = nil
+            if reuse and col >= oldView[1] and col <= oldView[2] and row >= oldView[3] and row <= oldView[4] then
+                family = CG.want[key]
+            else
+                t = Store.At(col, row)
+                if t == 0 or (opaque and opaque[t] == false) or (liquid and liquid[t] ~= nil) then
+                    family = RK.Family(col, row)
                 end
+            end
+            if family ~= nil then
+                want[key] = family
+                if CG.have[key] == nil or CG.family[key] ~= family then queue[#queue + 1] = key end
             end
         end
     end
@@ -253,19 +245,8 @@ function CG.Replan(c1, c2, r1, r2)
         if want[key] ~= CG.family[key] then CG.Release(key) end
     end
     CG.want = want
-    CG.code = code
+    CG.binState = nil
     CG.stat.replan = CG.stat.replan + 1
-    if CG.DIAG and not CG.diagReplan then
-        CG.diagReplan = true
-        Util.Log("cave bg diag replan view=" .. tostring(c1) .. ".." .. tostring(c2)
-            .. "," .. tostring(r1) .. ".." .. tostring(r2) .. " want=" .. tostring(Count(want))
-            .. " rockCols=" .. tostring(Count(RK.top)) .. " dirtCols=" .. tostring(Count(RK.dirt)))
-    end
-    local queue = {} -- 待铺的格子键
-    for key in pairs(want) do
-        if CG.have[key] == nil then queue[#queue + 1] = key end
-    end
-    table.sort(queue, function(a, b) return code[a] < code[b] end)
     CG.queue = queue
     CG.head = 1
     CG.retryIn = 0
@@ -284,15 +265,14 @@ function CG.Pump()
     local t0 = Now() -- 本帧开始时间（秒）
     local done = 0 -- 本帧处理的格子数
     local failed = false -- 本帧是否有格子没铺上
-    local key, family, bin, id, code, col, row -- 格子键 / 贴图族 / 亮度档位 / 特效 id / 格子编码 / 列 / 行
+    local key, family, bin, id, col, row -- 格子键 / 贴图族 / 亮度档位 / 特效 id / 列 / 行
     while CG.head <= #queue and not failed do
         key = queue[CG.head]
         CG.head = CG.head + 1
         family = CG.want[key]
         if family ~= nil and CG.have[key] == nil and cell > 0 then
-            code = CG.code[key]
-            col = math.floor(code / CG.ROW_SCALE)
-            row = code - col * CG.ROW_SCALE
+            col = math.floor(key / CG.scale)
+            row = key - col * CG.scale
             local x = ox + (col + 0.5) * cell -- 格中心世界 x
             local y = oy + (row + 0.5) * cell -- 格中心世界 y
             bin = CG.lightBin[key] or 0
@@ -314,11 +294,7 @@ function CG.Pump()
     end
     if failed then
 -- 没铺上的格子和队列里剩下的格子一起留到之后重试，本帧不再继续（避免对同一格反复生成）
-        local rest = { key } -- 待重试的格子键
-        local i -- 剩余队列索引
-        for i = CG.head, #queue do rest[#rest + 1] = queue[i] end
-        CG.queue = rest
-        CG.head = 1
+        CG.head = CG.head - 1
         CG.retryIn = CG.RETRY_FRAMES
     elseif CG.head > #queue then
         CG.queue = {}
@@ -326,10 +302,15 @@ function CG.Pump()
     end
     return done
 end
--- 逐帧同步受光格的背景亮度档位：统计本帧受光格（方块光镂空 + 调试光）的目标档位，
--- 已铺精灵的格子换档，离开光照的格子回到 0 档；结果留给 Pump 给新铺格子选档
+-- 视口、目标格或光照变化时才对账。沿用上一轮的受光键，确保移走光源后能复原。
 local function SyncLightBins(c1, c2, r1, r2)
-    local bins = {} -- 本帧受光格 -> 档位
+    local n = R.night -- 方块层实际采用的光照
+    local prevState = CG.binState -- 上一轮已成功提交的亮度输入
+    if prevState and prevState.alpha == n.alpha and prevState.cave == n.caveAlpha
+        and prevState.key == n.sourceKey and prevState.holes == n.holes and prevState.lights == n.lights
+        and prevState.alphaAt == n.alphaAt and prevState.max == n.maxLevel then return end
+    local previous = CG.lightBin -- 上轮受光格
+    local bins = {} -- 本轮受光格
     local NM = MCFBlocks.NightMask
     local keepFn = R.NightCellKeep
     if type(NM) == "table" and type(keepFn) == "function" then
@@ -357,7 +338,7 @@ local function SyncLightBins(c1, c2, r1, r2)
                     local col, row, key, bin, prev -- 列 / 行 / 格子键 / 档位 / 已有档位
                     for col = cc1, cc2 do
                         for row = rr1, rr2 do
-                            key = col .. ":" .. row
+                            key = col * CG.scale + row
                             if CG.have[key] ~= nil or CG.want[key] ~= nil then
                                 bin = CG.BinFor(keepFn(col, row))
                                 prev = bins[key]
@@ -368,23 +349,23 @@ local function SyncLightBins(c1, c2, r1, r2)
                 end
             end
         end
-        local BL = NM.BlockLight
-        if type(BL) == "table" then visitList(BL.holeRects) end
-        local S = NM.state
-        if type(S) == "table" then visitList(S.lights) end
+        visitList(n.holes)
+        visitList(n.lights)
     end
-    local key -- 格子键
-    for key in pairs(CG.have) do
-        local cur = CG.CELLS[key] or 0
-        local want = bins[key] or 0
-        if want ~= cur then
-            local cs, rs = string.match(key, "^(%-?%d+):(%-?%d+)$")
-            if cs ~= nil then
-                SetVariant(key, tonumber(cs), tonumber(rs), CG.family[key], want)
-            end
+    local complete = true -- 换档失败时保留旧键并在下一帧重试
+    local key, bin -- 格子编码和目标亮度
+    for key in pairs(previous) do
+        if bins[key] == nil and CG.have[key] and CG.CELLS[key] ~= 0 then bins[key] = 0 end
+    end
+    for key, bin in pairs(bins) do
+        if CG.have[key] and CG.CELLS[key] ~= bin then
+            local col = math.floor(key / CG.scale) -- 列号
+            if not SetVariant(key, col, key - col * CG.scale, CG.family[key], bin) then complete = false end
         end
     end
     CG.lightBin = bins
+    CG.binState = complete and { alpha = n.alpha, cave = n.caveAlpha, key = n.sourceKey,
+        holes = n.holes, lights = n.lights, alphaAt = n.alphaAt, max = n.maxLevel } or nil
 end
 -- 显示帧：由 MCFBlocks.OnUpdate 在 NightMask.Frame 之后调用。返回本帧处理的格子数
 function CG.Frame(colFrom, colTo, rowFrom, rowTo)
@@ -400,7 +381,6 @@ function CG.Frame(colFrom, colTo, rowFrom, rowTo)
             CG.lodOff = true
             if CG.count > 0 then CG.Clear() end
             CG.want = {}
-            CG.code = {}
             CG.lightBin = {}
             CG.queue = {}
             CG.head = 1
@@ -411,36 +391,10 @@ function CG.Frame(colFrom, colTo, rowFrom, rowTo)
     CG.lodOff = false
     local RK = MCFBlocks.Rock
     if CG.enabled ~= true or RK == nil or RK.on ~= true or R.enabled ~= true or not Grid.IsReady() then
-        if CG.DIAG and not CG.diagOff then
-            CG.diagOff = true
-            Util.Log("cave bg diag off enabled=" .. tostring(CG.enabled) .. " rockOn=" .. tostring(RK ~= nil and RK.on)
-                .. " renderOn=" .. tostring(R.enabled) .. " grid=" .. tostring(Grid.IsReady()))
-        end
-        if CG.count > 0 then CG.Clear() end
+        if CG.count > 0 or CG.viewKey ~= nil then CG.Clear() end
         return 0
     end
     RK.Sync()
-    CG.diagOff = false
-    if CG.DIAG then
-        CG.diagFrames = CG.diagFrames + 1
-        if not CG.diagFirst then
-            CG.diagFirst = true
-            Util.Log("cave bg diag api spawn=" .. tostring(type(SpawnEffectEx) == "function")
-                .. " move=" .. tostring(type(SetEffectPosition) == "function")
-                .. " cancel=" .. tostring(type(CancelEffect) == "function")
-                .. " sid=" .. tostring(type(MCF_SID) == "table")
-                .. " cell=" .. tostring(Grid.cellSize) .. " cols=" .. tostring(Grid.columns)
-                .. " rows=" .. tostring(Grid.rows))
-        end
-        if CG.diagFrames % 300 == 1 then
-            Util.Log("cave bg diag f=" .. tostring(CG.diagFrames) .. " want=" .. tostring(Count(CG.want))
-                .. " have=" .. tostring(Count(CG.have)) .. " queue=" .. tostring(#CG.queue)
-                .. " head=" .. tostring(CG.head) .. " count=" .. tostring(CG.count)
-                .. " spawned=" .. tostring(CG.stat.spawned) .. " moved=" .. tostring(CG.stat.moved)
-                .. " failed=" .. tostring(CG.stat.failed) .. " cleared=" .. tostring(CG.stat.cleared)
-                .. " retry=" .. tostring(CG.retryIn))
-        end
-    end
     local margin = CG.MARGIN -- 视野外扩格数
     local c1, c2 = colFrom - margin, colTo + margin -- 外扩后的列范围
     local r1, r2 = rowFrom - margin, rowTo + margin -- 外扩后的行范围
@@ -449,10 +403,11 @@ function CG.Frame(colFrom, colTo, rowFrom, rowTo)
     if r1 < 0 then r1 = 0 end
     if c2 > cols - 1 then c2 = cols - 1 end
     if r2 > rows - 1 then r2 = rows - 1 end
-    local key = c1 .. ":" .. c2 .. ":" .. r1 .. ":" .. r2 .. ":" .. tostring(Store.rev) .. ":" .. tostring(RK.version)
-    if key ~= CG.viewKey then
-        CG.viewKey = key
+    local view = CG.viewKey -- 上一轮对账边界及输入
+    if not view or view[1] ~= c1 or view[2] ~= c2 or view[3] ~= r1 or view[4] ~= r2
+        or view.rev ~= Store.rev or view.rock ~= RK.version or view.defs ~= R.opaque or view.rows ~= rows then
         CG.Replan(c1, c2, r1, r2)
+        CG.viewKey = { c1, c2, r1, r2, rev = Store.rev, rock = RK.version, defs = R.opaque, rows = rows }
     end
     SyncLightBins(c1, c2, r1, r2)
     return CG.Pump()

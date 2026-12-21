@@ -25,6 +25,7 @@ D.lastRect = { 0, 0, 0, 0 }
 D.snap = nil        -- 上次处理时的快照（换了才重算在屏格子）
 D.snapExempt = nil  -- 上次处理时的豁免空间编号
 D.dirty = true      -- true = 这帧必须扫一遍（首帧 / 预算没用完 / 被强制清空）
+D.nextCol, D.nextRow = nil, nil -- 稳定视口下次继续补建的位置
 D.reveal = false    -- 上次处理时的"矿透揭示"状态（只做边沿处理）
 -- 待复核删除的遮罩控件名：删除指令可能被引擎吞掉，显示帧用 ControlExists 补删
 D.stale = {}
@@ -60,7 +61,7 @@ local function AddCell(col, row, sprite)
 -- 同名控件刚重建：从待复核删除里摘掉
         if type(D.stale) == "table" then D.stale[name] = nil end
     end
-    return created
+    return created, name
 end
 local function DropCell(idx)
     local rec = D.cells[idx]
@@ -88,6 +89,7 @@ function Blocks.MaskDraw.Clear()
     D.layoutKey = nil
     D.snap, D.snapExempt = nil, nil
     D.dirty = true
+    D.nextCol, D.nextRow = nil, nil
     return n
 end
 -- 显示帧兜底：复核并补删"清掉时删除指令被吞掉"的遮罩控件。
@@ -123,12 +125,7 @@ function Blocks.MaskDraw.SweepStale()
     end
     return retried
 end
--- 每渲染帧一次（OnDrawFrame 线程）。
--- 性能要点（用户反馈"剔除也挺消耗性能"）：
--- · 快照没换、视口没动、也没有上帧没做完的补建 → 整帧直接跳过（常驻 0 开销）；
--- · 逐格查询不再走 pcall（MCF_Invoke）：一帧几百格 × 每格一次 pcall 本身就是
--- 明显的开销，这里直接调 Blocks.Mask.Resolve；
--- · 已经在屏的遮罩格，只有"快照换了 / 豁免变了"才重新算该不该留。
+-- 仅在视口、遮罩快照或豁免变化以及上帧未完成时复核。
 function Blocks.MaskDraw.Frame()
     if Blocks.Mask == nil or type(Blocks.Mask.Update) ~= "function" then return 0 end
 -- 先补删上一轮可能没删掉的遮罩控件（慢路径只在有残留时运行）
@@ -199,6 +196,7 @@ function Blocks.MaskDraw.Frame()
         return 0
     end
     D.snap, D.snapExempt = snap, snap.exempt
+    if snapChanged or rectMoved then D.nextCol, D.nextRow = nil, nil end
     local delBudget = Config.MaskDrawDelete or 300
     local made, killed = 0, 0
     D.dirty = false
@@ -216,6 +214,7 @@ function Blocks.MaskDraw.Frame()
             if killed >= delBudget then
 -- 这帧预算用完：剩下的下帧接着删（置脏，别让"没变化就跳过"把尾巴留下）
                 D.dirty = true
+                if snapChanged then D.snap = nil end
                 break
             end
         end
@@ -223,22 +222,27 @@ function Blocks.MaskDraw.Frame()
 -- 2) 该出现的：视口内、该遮、还没建过
     if canResolve then
         local budget = Config.MaskDrawBudget or 300
-        for col = colFrom, colTo do
+        local startCol, startRow = D.nextCol or colFrom, D.nextRow or rowFrom -- 待补的首格
+        D.nextCol, D.nextRow = nil, nil
+        for col = startCol, colTo do
             local stop = false
-            for row = rowFrom, rowTo do
+            for row = (col == startCol and startRow or rowFrom), rowTo do
                 local idx = Blocks.IndexSafe(col, row)
                 if idx ~= nil and D.cells[idx] == nil then
                     local _, sprite = resolve(col, row)
                     if sprite ~= nil then
-                        if AddCell(col, row, sprite) then
-                            D.cells[idx] = { col = col, row = row, name = NameOf(col, row), sprite = sprite }
+                        local created, name = AddCell(col, row, sprite) -- 创建结果及控件名
+                        if created then
+                            D.cells[idx] = { col = col, row = row, name = name, sprite = sprite }
                             D.count = D.count + 1
                             D.created = D.created + 1
                             made = made + 1
                         end
                         if made >= budget then
                             stop = true
-                            D.dirty = true  -- 预算用完：下帧接着补
+                            D.nextCol, D.nextRow = col, row + 1
+                            if D.nextRow > rowTo then D.nextCol, D.nextRow = col + 1, rowFrom end
+                            D.dirty = true
                             break
                         end
                     end

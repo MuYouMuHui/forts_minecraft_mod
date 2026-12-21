@@ -2,13 +2,15 @@
 Grid = Grid or {}
 local C = {
     Enabled = true,
+    OpenOnLoad = false, -- 每次进局开启读数，局内仍能用 Ctrl+F 关闭
+    ShowStageCosts = true, -- 分段耗时、排队及画质信息
     RefreshHz = 4,
     WindowUpdate = 100,
     WindowOnUpdate = 500,
     WindowOnDraw = 500,
     MaxSampleGap = 2.0,
     TelemetryTimeout = 1.5,
-    MaxLines = 42,
+    MaxLines = 46,
     LineHeight = 13,
     X = 8,
     Y = 8,

@@ -313,6 +313,7 @@ local function BuildAll()
     local core = CoreRenderState()
     if Metrics ~= nil and type(Metrics.PollModule) == "function" then Metrics.PollModule() end
     local mod, telAge = Metrics.ModuleTelemetry()
+    if telAge and telAge > (Cfg.TelemetryTimeout or 1.5) then mod = nil end
     local moduleActive = core.handed and mod ~= nil
     local viewBlocks, allBlocks, viewDim, dims = CountWorldBlocks()
     local gridCols = tonumber(GridGrid.columns) or 0
@@ -417,6 +418,23 @@ local function BuildAll()
     end
     PushRenderRow("render_update", upStats)
     PushRenderRow("render_ondraw", drawStats)
+    if Cfg.ShowStageCosts ~= false then
+        if moduleActive then
+            local blockMs = mod.upd_dur_avg and mod.upd_dur_avg * 1000 -- 方块计时原单位为秒
+            push("  " .. string.format(T.stages, Fixed(mod.light_ms, 2), Fixed(blockMs, 2), Fixed(mod.mask_ms, 2),
+                Fixed(mod.animation_ms, 2), Fixed(mod.background_ms, 2), Fixed(mod.total_ms, 2)),
+                LevelColour(mod.total_ms, th.RenderWarnMs, th.RenderBadMs))
+            push("  " .. string.format(T.queue, Fixed(mod.total_peak, 2), IntStr(mod.bg_pending),
+                IntStr(mod.bg_retry), IntStr(mod.bg_replans), IntStr(mod.mask_rebuilds), IntStr(mod.light_resets)), "dim")
+        end
+        local graphics = Grid.Graphics -- 本机画质状态
+        if graphics and graphics.manual then
+            local flags = graphics.effective or graphics.manual -- 当前应用的画质项
+            push("  " .. string.format(T.quality, BoolText(T, graphics.auto), IntStr(graphics.applied),
+                IntStr(graphics.selected), Fixed(graphics.fps, 1), BoolText(T, flags.caveBg),
+                BoolText(T, flags.nightMask), IntStr(flags.barInterval)), "accent")
+        end
+    end
     if Cfg.ShowCacheDetail ~= false then
         section("sec_cache")
         local solidCap = Num(MF(mod, "pool_solid_cap", nil))
@@ -472,7 +490,7 @@ local function BuildAll()
             dirty = BoolText(T, MF(mod, "scan_dirty", false))
         elseif type(Blocks.Render) == "table" then
             local R = Blocks.Render
-            scanLeft = MF(R.halfA, "scanCursor", nil)
+            scanLeft = nil -- 框架兜底路径没有剩余扫描格计数
             cullLeft = MF(R.halfA, "scanCursor", nil)
             retry = R.settle
             dirty = BoolText(T, R.scanDirty)
@@ -653,7 +671,7 @@ function H.Update(force)
     local prevLines = H.LastLines
     local prevCols = H.LastColours
     local count = #lines
-    local prevCount = H.LastLineCount or 0
+    local prevCount = H.LastLineCount or 0 -- 上次显示的行数
     if prevCount > count then count = prevCount end
     local changedText, changedColour = {}, {}
     local i
@@ -686,6 +704,7 @@ function H.Update(force)
             end
         end
     end
+    if #changedText == 0 and #changedColour == 0 then return end
     local Util = Grid.Utils
     if Util ~= nil and type(Util.WithControlFrame) == "function" then
         Util.WithControlFrame(H.FRAME_SCREEN, apply)

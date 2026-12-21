@@ -36,41 +36,38 @@ local function ResetWindow(w)
     w.skipped = 0
     w.values = {}
 end
--- 写入一个样本并增量维护最小 / 最大 / 平均
+-- 极值队列只保存环形数组下标。旧样本出窗时最多移除一个队首。
+local function AdvanceExtreme(q, values, pos, cap, minimum)
+    local head, size = q.first, q.size -- 环形队首和有效长度
+    if size > 0 and q[head] == pos then
+        head, size = head % cap + 1, size - 1
+    end
+    local value = values[pos] -- 新样本
+    while size > 0 do
+        local last = values[q[(head + size - 2) % cap + 1]] -- 当前队尾样本
+        if (minimum and last < value) or (not minimum and last > value) then break end
+        size = size - 1
+    end
+    q[(head + size - 1) % cap + 1] = pos
+    q.first, q.size = head, size + 1
+    return values[q[head]]
+end
+-- 写入有效计时值，均摊常数时间更新极值与总和。
 local function PushWindow(w, v)
     v = tonumber(v)
-    if v == nil or v ~= v or v == math.huge or v == -math.huge then return end
+    if not v or v ~= v or v == math.huge or v == -math.huge then return end
     if v < 0 then v = 0 end
-    w.cur = v
-    if w.count < w.cap then
-        w.count = w.count + 1
-        w.head = w.head % w.cap + 1
-        w.values[w.head] = v
-        w.sum = w.sum + v
-        if w.minv == nil or v < w.minv then w.minv = v end
-        if w.maxv == nil or v > w.maxv then w.maxv = v end
-        return
+    if w.count == 0 then
+        w.low = { first = 1, size = 0 }
+        w.high = { first = 1, size = 0 }
     end
-    local pos = w.head % w.cap + 1
-    local old = w.values[pos]
-    w.values[pos] = v
-    w.head = pos
-    w.sum = w.sum + v - (tonumber(old) or 0)
-    if old == w.minv or old == w.maxv then
-        local lo, hi = nil, nil
-        local i
-        for i = 1, w.count do
-            local x = w.values[i]
-            if x ~= nil then
-                if lo == nil or x < lo then lo = x end
-                if hi == nil or x > hi then hi = x end
-            end
-        end
-        w.minv, w.maxv = lo, hi
-    else
-        if w.minv == nil or v < w.minv then w.minv = v end
-        if w.maxv == nil or v > w.maxv then w.maxv = v end
-    end
+    local pos = w.head % w.cap + 1 -- 下一次写入位置
+    local old = w.values[pos] or 0 -- 即将移出窗口的值
+    if w.count < w.cap then w.count = w.count + 1 end
+    w.values[pos], w.cur, w.head = v, v, pos
+    w.sum = w.sum + v - old
+    w.minv = AdvanceExtreme(w.low, w.values, pos, w.cap, true)
+    w.maxv = AdvanceExtreme(w.high, w.values, pos, w.cap, false)
 end
 -- 导出窗口统计快照
 local function WinStats(w)
