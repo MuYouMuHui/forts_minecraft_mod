@@ -8,10 +8,11 @@ ZL.Config = {
     Enabled = true,                -- 总开关：false = 保持原有全细节绘制
     Level1Cells = 700,             -- 进入 1 级缩放的视野格数阈值（约 26×26 格；黑幕转粗模式）
     Level2Cells = 6000,            -- 进入 2 级缩放的视野格数阈值（约 77×77 格）
-    Level3Cells = 36000,           -- 进入 3 级全览缩放的视野格数阈值（约 220×160 格）
+    Level3Cells = 0,               -- 保留字段：3 级不再按绝对格数触发，改由覆盖率 / 最远缩放判定
     Level1Coverage = 0.25,         -- 视野覆盖地图比例阈值 1 级
     Level2Coverage = 0.55,         -- 视野覆盖地图比例阈值 2 级
-    Level3Coverage = 0.85,         -- 视野覆盖地图比例阈值 3 级（整图基本全览）
+    Level3Coverage = 0.90,         -- 视野覆盖地图比例阈值 3 级（含滞回约 97% 才禁用黑幕）
+    Level3ZoomRatio = 0.95,        -- 相机缩放到最远档的比例阈值 3 级（GetCameraZoom/GetMaxZoom 可用时生效）
     Hysteresis = 0.08,             -- 阈值滞回比例：防止缩放边界反复跳级
     BlockChunkBudget = { [1] = 0, [2] = 0, [3] = 0 }, -- 保留字段：方块细节改由 batching 重复纹理合并，不再使用粗块代表方块
     MaxBlockStride = 1,            -- 保留字段：不再使用粗块方块层
@@ -64,6 +65,25 @@ local function CameraSpanCells()
     return vcols, vrows
 end
 -- 命中某一级阈值（inLevel = 当前已在该级或更高，使用放宽后的下限）
+-- 3 级全览：按地图覆盖率或相机最远缩放判定，避免大图仅凭绝对格数提前禁用黑幕
+local function HitLevel3(coverage, zoomRatio, inLevel)
+    local C = ZL.Config
+    local h = tonumber(C.Hysteresis) or 0
+    local f = inLevel and (1 - h) or (1 + h)
+    local cov = tonumber(C.Level3Coverage) or 0
+    if cov > 0 then
+        local thr = cov * f
+        if thr > 1 then thr = 1 end
+        if coverage >= thr then return true end
+    end
+    local zr = tonumber(C.Level3ZoomRatio) or 0
+    if zr > 0 and zoomRatio ~= nil then
+        local thr = zr * f
+        if thr > 0.999 then thr = 0.999 end
+        if zoomRatio >= thr then return true end
+    end
+    return false
+end
 local function HitLevel(k, cells, coverage, inLevel)
     local C = ZL.Config
     local h = tonumber(C.Hysteresis) or 0
@@ -100,9 +120,17 @@ function ZL.Update()
     local coverage = 0
     if mapCells > 0 then coverage = cells / mapCells end
     if coverage > 1 then coverage = 1 end
+    local zoomRatio = nil
+    if type(GetCameraZoom) == "function" and type(GetMaxZoom) == "function" then
+        local okZ, z = MCF_Invoke(GetCameraZoom)
+        local okM, mz = MCF_Invoke(GetMaxZoom)
+        z = okZ and tonumber(z) or nil
+        mz = okM and tonumber(mz) or nil
+        if z ~= nil and mz ~= nil and z > 0 and mz > 0 then zoomRatio = z / mz end
+    end
     local prev = tonumber(ZL.level) or 0
     local level = 0
-    if HitLevel(3, cells, coverage, prev >= 3) then
+    if HitLevel3(coverage, zoomRatio, prev >= 3) then
         level = 3
     elseif HitLevel(2, cells, coverage, prev >= 2) then
         level = 2
