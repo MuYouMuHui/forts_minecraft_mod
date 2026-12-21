@@ -372,7 +372,7 @@ function Grid.Input.OnKey(key, down)
     if debugKeys and DebugDump ~= nil and DebugDump.OnKey ~= nil then
         if DebugDump.OnKey(key, down) then return true end
     end
--- Alt+C：快速跳到黑夜 21:00 调试 / 在黑夜时跳到白天 12:00（纯本机表现，之后时间继续流逝）。
+-- Alt+C：广播调试跳时事件，全端同帧跳到黑夜 21:00 / 白天 12:00（之后时间继续流逝）。
 -- 需要调试权限（debugKeys）；按住去抖同 F8 / Alt+V，抬起清标记。
     if Hit("night_debug") then
         if Grid.Input.nightDebugHeld ~= true then

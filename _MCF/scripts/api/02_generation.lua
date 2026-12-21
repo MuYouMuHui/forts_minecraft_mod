@@ -528,6 +528,7 @@ function Grid.Api.ApplyBattleInit(frame)
 -- 黑夜机制：新局清掉上一局的昼夜锚点与调试光开关（从完整白天开始计时）
         data.mcfNightAnchor = nil
         data.mcfNightLights = nil
+        data.mcfNightDebugOffset = nil
 -- 开局投票：必须从「没投过」开始，否则上一局的结算结果会被直接复用
         if Vote ~= nil and type(Vote.Reset) == "function" then MCF_Invoke(Vote.Reset) end
         if Grid.DetailVote ~= nil and type(Grid.DetailVote.Reset) == "function" then

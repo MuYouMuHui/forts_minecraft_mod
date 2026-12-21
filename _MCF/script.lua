@@ -46,6 +46,13 @@ function MCF_NightLight(params)
     local ok, applied = MCF_Invoke(MCFNight.OnLightEvent, params)
     return ok and applied == true
 end
+-- 黑夜调试跳时广播：所有端（含发起者）在同一共同帧写 data.mcfNightDebugOffset，
+-- params = "offsetMilli|targetHour|serial"
+function MCF_NightDebug(params)
+    if type(MCFNight) ~= "table" or type(MCFNight.OnDebugEvent) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(MCFNight.OnDebugEvent, params)
+    return ok and applied == true
+end
 -- 跳过投票预设：所有端在同一共同帧写 data，params 是预设 id
 function MCF_PresetSkip(params)
     if type(Grid) ~= "table" or type(Grid.Preset) ~= "table" then return false end

@@ -1,6 +1,6 @@
 -- config/night.lua —— 黑夜机制参数（纯数据）
--- 24 小时昼夜循环：每秒推进 5 分钟游戏时间（25 帧/秒 = 5 帧/分钟）；
--- 60 分钟 = 1 小时 = 300 帧 = 12 秒，一整天 24×12 秒 = 288 秒（4.8 分钟）。
+-- 24 小时昼夜循环：每秒推进 3 分钟游戏时间（25 帧/秒，60 分钟 = 1 小时 = 500 帧 = 20 秒）；
+-- 一整天 24×20 秒 = 480 秒（8 分钟）。
 -- 黑幕由 _MCF_world 方块模块随视野分块同帧渲染；HUD 在屏幕层不受影响。
 Grid = Grid or {}
 Grid.config = Grid.config or {}
@@ -11,7 +11,7 @@ Grid.config.Night = {
         nether = true,
     },
     HoursPerDay = 24,        -- 一天的小时数 / hours per day
-    HourFrames = 300,         -- 1 小时时长（帧）：25 帧=1 秒=5 游戏分钟，300 帧=12 秒 / frames per hour
+    HourFrames = 500,         -- 1 小时时长（帧）：25 帧=1 秒=3 游戏分钟，500 帧=20 秒 / frames per hour
     StartHour = 8,           -- 锚点时刻显示的小时（0-23）：开局从 08:00 开始 / hour at anchor frame
     Alpha = 205,             -- 新月深夜黑幕透明度上限（0-255）/ max darkness alpha
     LayerZ = -215,           -- 黑幕世界层深度：世界层控件 z 数值越小越靠前，需小于方块(-210)与密闭遮罩(-206) / world layer z
@@ -114,7 +114,7 @@ Grid.config.Night = {
         Enabled = true,          -- 天空盒开关 / sky layer switch
         LayerZ = -900,           -- 天空底色特效 z：特效层数值越小越靠前，比人物/生物（-1000.x）靠后 / sky effect z
         SkySize = 49152,         -- 天空底色特效边长（世界单位，铺满整张地图）/ sky effect world size
-        ClockSteps = 288,        -- 全天渐变采样档数（288 档，每档 5 游戏分钟 = 1 秒）；24 小时循环动画共 24 个起点文件，整局复用
+        ClockSteps = 288,        -- 全天渐变采样档数（288 档，每档 5 游戏分钟 ≈ 1.667 秒）；24 小时循环动画共 24 个起点文件，整局复用
         DimSteps = 16,           -- 下界 / 末地黑幕补偿烘焙档数 / dimension palette steps
         Stars = true,            -- 夜晚星星开关 / night stars switch
         StarLayerZ = -950,       -- 星星特效 z：在天空底色（-900）前面、人物/生物（-1000.x）后面 / star effect z

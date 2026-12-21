@@ -421,9 +421,10 @@ function Grid.Api.OnRestart()
     if type(data) == "table" then
         data.mcfBattle = nil
         data.mcfBattleNew = true
--- 黑夜机制：上一局的昼夜锚点与调试光开关作废（新局从完整白天重新计时）
+-- 黑夜机制：上一局的昼夜锚点、调试光开关与调试时间偏移作废（新局从完整白天重新计时）
         data.mcfNightAnchor = nil
         data.mcfNightLights = nil
+        data.mcfNightDebugOffset = nil
     end
     Grid.Api.battleFresh = nil
     Grid.Api.battleReady = false

@@ -1,8 +1,9 @@
 -- scripts/night.lua —— 黑夜机制（24 小时昼夜循环 + 物理光 + 月相 + 日月 + 天空盒）
 -- 设计要点：
---   · 24 小时制：每秒推进 5 游戏分钟（25 帧，每 5 帧 = 1 游戏分钟）；1 小时 = 60 分钟 = HourFrames 帧
---     （默认 300 帧 = 12 秒），一整天 24×12 = 288 秒（4.8 分钟）；
---     相位只由共同帧号 data.mcfFrame 与共同锚点 data.mcfNightAnchor 决定，没有逐帧共享写入。
+--   · 24 小时制：每秒推进 3 游戏分钟（25 帧/秒 ≈ 8.33 帧 = 1 游戏分钟）；1 小时 = 60 分钟 = HourFrames 帧
+--     （默认 500 帧 = 20 秒），一整天 24×20 = 480 秒（8 分钟）；
+--     相位只由共同帧号 data.mcfFrame、共同锚点 data.mcfNightAnchor 与调试偏移 data.mcfNightDebugOffset 决定。
+--   · 起床战争模式：昼夜冻结在 12:00 正午（不随时间流逝、不受调试偏移影响），天空固定白昼色，且不显示右上角时钟 HUD；
 --   · 黑幕本体在 _MCF_world 方块模块（随视野分块与方块同帧渲染），本脚本只负责算透明度、
 --     调试光亮区并输出 mcf_night_mask_state 给方块模块读取。
 --   · 透明度随昼夜关键帧渐变，并按当天随机月相圆缺调整（满月更亮 / 新月最黑）。
@@ -26,7 +27,7 @@ local LEGACY_STAR_NAME = "MCF_NIGHT_STARS"
 -- 默认兜底参数（配置缺项时使用）
 local DEFAULTS = {
     HoursPerDay = 24,
-    HourFrames = 300,
+    HourFrames = 500,
     StartHour = 8,
     Alpha = 205,
     LayerZ = -215,
@@ -51,7 +52,7 @@ local TOAST_NAME = "mcf_night_light"
 local CLOCK_NAME = "mcf_night_clock"
 -- 本局昼夜锚点（共同 data.mcfNightAnchor 的本机缓存）
 N.anchor = nil
--- 本机调试时间偏移（小时）：Alt+C 跳到 21:00 黑夜 / 12:00 白天，之后仍按自然时钟继续走
+-- 调试时间偏移（小时）：共同 data.mcfNightDebugOffset 的本机缓存，Alt+C 广播后各端共用
 N.debugHourOffset = 0
 -- 每帧复用缓冲：调试光亮区世界矩形
 local litBuf = {}
@@ -63,6 +64,22 @@ local function Num(key, fallback)
     local v = tonumber(C[key])
     if v == nil then v = fallback end
     return v
+end
+-- 把小时偏移归一到 [0, HoursPerDay)，返回 偏移, 每天小时数
+local function NormalizeShift(v)
+    local hours = tonumber(Num("HoursPerDay", DEFAULTS.HoursPerDay)) or 24
+    if hours <= 0 then hours = 24 end
+    local x = tonumber(v) or 0
+    x = x % hours
+    if x < 0 then x = x + hours end
+    return x, hours
+end
+-- 起床战争局冻结的正午时刻（小时）
+local BEDWARS_FROZEN_HOUR = 12
+-- 本局是不是起床战争模式（读共同 data.mcfMode，全端一致）
+local function BedwarsFrozen()
+    if type(data) == "table" and tostring(data.mcfMode) == "bedwars" then return true end
+    return false
 end
 -- 生成纯黑 RGBA 颜色对象（引擎 Colour 缺失时退回普通表）
 local function MakeBlack(alphaByte)
@@ -113,6 +130,11 @@ local function HideClock()
     clockMinuteCache = nil
 end
 local function UpdateClock(frame)
+-- 起床战争局不显示时间：隐藏右上角时钟 HUD
+    if BedwarsFrozen() then
+        HideClock()
+        return
+    end
     if type(MCF_DynamicUI_Show) ~= "function" then return end
     local minute = N.ClockMinuteOfDay(frame)
     if minute == nil then
@@ -198,10 +220,12 @@ local function ClockHourFloat(frame)
     local hours = tonumber(Num("HoursPerDay", DEFAULTS.HoursPerDay))
     if hours == nil or hours <= 0 then hours = 24 end
     local hourFrames = tonumber(Num("HourFrames", DEFAULTS.HourFrames))
-    if hourFrames == nil or hourFrames <= 0 then hourFrames = 300 end
+    if hourFrames == nil or hourFrames <= 0 then hourFrames = 500 end
     local anchor = tonumber(N.anchor)
     local f = tonumber(frame)
     if anchor == nil or f == nil then return nil end
+-- 起床战争：时间冻结在 12:00 正午（不随帧推进，也不受调试偏移影响）
+    if BedwarsFrozen() then return BEDWARS_FROZEN_HOUR end
     local period = hours * hourFrames
     local t = (f - anchor) % period
     if t < 0 then t = t + period end
@@ -211,12 +235,12 @@ local function ClockHourFloat(frame)
     if h < 0 then h = h + hours end
     return h
 end
--- 当前游戏日序号（以 06:00 换日：整夜月相不变；ignoreDebug=true 时不计本机调试时间偏移）
+-- 当前游戏日序号（以 06:00 换日：整夜月相不变；ignoreDebug=true 时不计调试时间偏移）
 local function ClockDayIndex(frame, ignoreDebug)
     local hours = tonumber(Num("HoursPerDay", DEFAULTS.HoursPerDay))
     if hours == nil or hours <= 0 then hours = 24 end
     local hourFrames = tonumber(Num("HourFrames", DEFAULTS.HourFrames))
-    if hourFrames == nil or hourFrames <= 0 then hourFrames = 300 end
+    if hourFrames == nil or hourFrames <= 0 then hourFrames = 500 end
     local anchor = tonumber(N.anchor)
     local f = tonumber(frame)
     if anchor == nil or f == nil then return nil end
@@ -491,13 +515,15 @@ function N.ToggleLocalLight()
     end
     return true, on
 end
--- Alt+C：本机快速跳到 21:00 黑夜调试 / 再按一次跳到 12:00 白天；之后时间继续自然流逝
--- allowed = false 表示没有调试权限 -> 只弹提示不改状态
+-- Alt+C：广播调试跳时事件，全端在同一共同帧写入 data.mcfNightDebugOffset，
+-- 跳到 21:00 黑夜 / 12:00 白天；allowed = false 只弹提示不发事件
 function N.ToggleForceNight(allowed)
     if allowed == false then
         Toast("night_debug_denied", "Night debug: debug keys required")
         return false
     end
+-- 起床战争局时间已冻结在 12:00，Alt+C 不生效也不广播
+    if BedwarsFrozen() then return false end
     local frame = nil
     if type(MCF) == "table" and tonumber(MCF.lastFrame) ~= nil then
         frame = tonumber(MCF.lastFrame)
@@ -505,32 +531,71 @@ function N.ToggleForceNight(allowed)
         frame = tonumber(data.mcfFrame)
     end
     if frame == nil then return false end
-    local hours = tonumber(Num("HoursPerDay", DEFAULTS.HoursPerDay)) or 24
-    if hours <= 0 then hours = 24 end
     local cur = ClockHourFloat(frame)
     if cur == nil then return false end
     local target = 21
-    local msgKey = "night_debug_on"
-    local msgFallback = "Night debug: jump to 21:00 night"
-    if cur >= 19 or cur < 6 then
-        target = 12
-        msgKey = "night_debug_off"
-        msgFallback = "Night debug: jump to 12:00 day"
+    if cur >= 19 or cur < 6 then target = 12 end
+    local shift, hours = NormalizeShift((tonumber(N.debugHourOffset) or 0) + (target - cur))
+-- 偏移量按千分之一小时整数编码，避免浮点文本在各端解析出不同结果
+    local milli = math.floor(shift * 1000 + 0.5) % math.floor(hours * 1000 + 0.5)
+    local payload = string.format("%d|%d|%d", milli, target, CurrentSerial())
+    local sent = false
+    if type(Grid) == "table" and type(Grid.Api) == "table"
+        and type(Grid.Api.SendEventLater) == "function" then
+        local okE, res = MCF_Invoke(Grid.Api.SendEventLater, "MCF_NightDebug", payload, MCF_Target("_mcf"))
+        sent = (okE and res == true)
     end
-    local shift = (tonumber(N.debugHourOffset) or 0) + (target - cur)
-    shift = shift % hours
-    if shift < 0 then shift = shift + hours end
-    N.debugHourOffset = shift
-    Toast(msgKey, msgFallback)
+    if not sent and type(SendScriptEvent) == "function" then
+        local okD, res = MCF_Invoke(SendScriptEvent, "MCF_NightDebug", string.format("%q", payload), MCF_Target("_mcf"), true)
+        sent = (okD and res == true)
+    end
+    if not sent then
+        if type(Util) == "table" and type(Util.LogBoth) == "function" then
+            Util.LogBoth("night debug event send failed")
+        end
+        return false
+    end
     if type(Util) == "table" and type(Util.LogBoth) == "function" then
         Util.LogBoth(string.format("night debug jump target=%02d:00", target))
     end
     return true
 end
+-- 共同事件入口：params = "offsetMilli|targetHour|serial"（根 script.lua 的 MCF_NightDebug 转发进来）
+-- 所有端（含发起者）在同一共同帧写入同一个偏移值，并刷新本机缓存与提示
+function N.OnDebugEvent(params)
+    local sMilli, sTarget, sSerial = tostring(params or ""):match("^(%d+)|(%d+)|(%d+)$")
+    local milli, target = tonumber(sMilli), tonumber(sTarget)
+    if milli == nil or target == nil then return false end
+    local serial = tonumber(sSerial)
+    local nowSerial = CurrentSerial()
+    if serial ~= nil and nowSerial > 0 and serial ~= nowSerial then
+        if type(Util) == "table" and type(Util.LogBoth) == "function" then
+            Util.LogBoth("night debug event stale serial=" .. tostring(serial) .. " now=" .. tostring(nowSerial))
+        end
+        return false
+    end
+    local shift = NormalizeShift(milli / 1000)
+    if type(data) == "table" then data.mcfNightDebugOffset = shift end
+    N.debugHourOffset = shift
+    local msgKey = "night_debug_on"
+    local msgFallback = "Night debug: jump to 21:00 night"
+    if target == 12 then
+        msgKey = "night_debug_off"
+        msgFallback = "Night debug: jump to 12:00 day"
+    end
+    Toast(msgKey, msgFallback)
+    if type(Util) == "table" and type(Util.LogBoth) == "function" then
+        Util.LogBoth(string.format("night debug applied target=%02d:00 offset=%.3f", target, shift))
+    end
+    return true
+end
 -- 物理帧：确立 / 缓存本局的昼夜锚点（共同 data，只写一次；后加入 / 重进读同一份）
+-- 同时把共同调试时间偏移同步到本机缓存（事件写入 / 中途加入恢复都会跟上）
 function N.Update(frame)
     if C.Enabled == false then return end
     if type(data) ~= "table" or type(frame) ~= "number" then return end
+    local sharedShift = NormalizeShift(data.mcfNightDebugOffset)
+    if N.debugHourOffset ~= sharedShift then N.debugHourOffset = sharedShift end
     if N.anchor ~= nil then return end
     local anchor = tonumber(data.mcfNightAnchor)
     if anchor == nil then
@@ -593,7 +658,7 @@ function N.ResetLocal()
 -- 顺带清掉旧版本残留控件（旧版天空 / 星星 / 黑幕），避免旧控件跨局继续显示
     N.CleanupLegacyControls()
     N.anchor = nil
--- 换局一并清掉本机调试时间偏移
+-- 换局一并清掉本机调试时间偏移缓存（共同 data 的字段由新局清理）
     N.debugHourOffset = 0
     if type(Grid) == "table" and type(Grid.Input) == "table" then
         Grid.Input.nightHeld = false
@@ -1219,6 +1284,11 @@ function N.UpdateSky(frame, timeDelta)
         ClearStarFx()
         return
     end
+-- 起床战争：时间冻结在 12:00 正午，天空固定为白昼色（不播整日循环动画）
+    if BedwarsFrozen() then
+        SpawnFlat("day", "bedwars_noon")
+        return
+    end
     local steps = ClockStepsCount()
     local step = ClockStepIndex(frame)
     if step == nil then
@@ -1237,7 +1307,7 @@ function N.UpdateSky(frame, timeDelta)
         elseif prevFrame ~= nil and prevStep ~= nil then
             local df = frame - prevFrame
             local hours = tonumber(Num("HoursPerDay", DEFAULTS.HoursPerDay)) or 24
-            local hourFrames = tonumber(Num("HourFrames", DEFAULTS.HourFrames)) or 300
+            local hourFrames = tonumber(Num("HourFrames", DEFAULTS.HourFrames)) or 500
             local dayFrames = hours * hourFrames
             if dayFrames < steps then dayFrames = steps end
             local maxNormal = math.floor((df * steps) / dayFrames) + 2

@@ -131,7 +131,7 @@ Spec("dump", "hotkeys_row_dump", { default = "ctrl+" .. DumpKey() })
 Spec("rules", "hotkeys_row_rules", { default = "ctrl+" .. GridCfg("RulesToggleKey", "w") })
 -- 黑夜调试光：alt+v（默认，可在快捷键配置里改）
 Spec("night_light", "hotkeys_row_night_light", { default = "alt+v" })
--- 黑夜调试：alt+c 快速跳到 21:00 黑夜 / 12:00 白天（纯本机表现，时间继续流逝）
+-- 黑夜调试：alt+c 广播共同事件，全端跳到 21:00 黑夜 / 12:00 白天（时间继续流逝）
 Spec("night_debug", "hotkeys_row_night_debug", { default = "alt+c" })
 Spec("hotkeys_open", "hotkeys_row_hotkeys_open", { default = GridCfg("HotkeysToggleKey", "f8") })
 -- 角色页
