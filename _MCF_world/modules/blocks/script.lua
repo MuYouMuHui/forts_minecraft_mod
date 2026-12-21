@@ -958,6 +958,285 @@ local function PerfFlush()
         perf.max[i] = 0
     end
 end
+-- 模块侧调试统计：回调耗时、方块渲染段与全部缓存明细（只读，不写共享数据）
+local dbgWindowCap = 500
+local dbgMaxGapMs = 2000
+local function DbgNewWin(cap)
+    return { cap = cap, count = 0, head = 0, sum = 0, cur = nil, minv = nil, maxv = nil, values = {} }
+end
+local function DbgResetWin(w)
+    w.count, w.head, w.sum, w.cur, w.minv, w.maxv, w.values = 0, 0, 0, nil, nil, nil, {}
+end
+local function DbgPush(w, v)
+    v = tonumber(v)
+    if v == nil or v ~= v or v == math.huge or v == -math.huge then return end
+    if v < 0 then v = 0 end
+    w.cur = v
+    if w.count < w.cap then
+        w.count = w.count + 1
+        w.head = w.head % w.cap + 1
+        w.values[w.head] = v
+        w.sum = w.sum + v
+        if w.minv == nil or v < w.minv then w.minv = v end
+        if w.maxv == nil or v > w.maxv then w.maxv = v end
+        return
+    end
+    local pos = w.head % w.cap + 1
+    local old = w.values[pos]
+    w.values[pos] = v
+    w.head = pos
+    w.sum = w.sum + v - (tonumber(old) or 0)
+    if old == w.minv or old == w.maxv then
+        local lo, hi
+        local i
+        for i = 1, w.count do
+            local x = w.values[i]
+            if x ~= nil then
+                if lo == nil or x < lo then lo = x end
+                if hi == nil or x > hi then hi = x end
+            end
+        end
+        w.minv, w.maxv = lo, hi
+    else
+        if w.minv == nil or v < w.minv then w.minv = v end
+        if w.maxv == nil or v > w.maxv then w.maxv = v end
+    end
+end
+local function DbgWinStats(w)
+    local avg
+    if w.count > 0 then avg = w.sum / w.count end
+    return { cur = w.cur, min = w.minv, max = w.maxv, avg = avg, n = w.count, cap = w.cap }
+end
+local function DbgExportWindow(out, prefix, stats)
+    out[prefix .. "_cur"] = stats.cur
+    out[prefix .. "_min"] = stats.min
+    out[prefix .. "_max"] = stats.max
+    out[prefix .. "_avg"] = stats.avg
+    out[prefix .. "_n"] = stats.n
+    out[prefix .. "_cap"] = stats.cap
+end
+local dbg = { active = false, loops = {}, render = {} }
+-- 模块侧采样开关镜像：与框架 Grid.DebugMetrics.active 保持同一值
+MCFBlocks.DebugActive = false
+local dbgNames = { "update", "onupdate", "ondraw" }
+local iDbg
+for iDbg = 1, #dbgNames do
+    dbg.loops[dbgNames[iDbg]] = { interval = DbgNewWin(dbgWindowCap), cost = DbgNewWin(dbgWindowCap), last = nil, start = nil }
+    dbg.render[dbgNames[iDbg]] = { dur = DbgNewWin(dbgWindowCap), lat = DbgNewWin(dbgWindowCap), work = 0, rate = nil }
+end
+-- 回调计时入口：面板关闭时第一行直接返回，不取时间、不写窗口
+function dbg.LoopBegin(name)
+    if dbg.active ~= true then return end
+    local loopRec = dbg.loops[name]
+    if loopRec == nil then return end
+    local t = Now()
+    if t == nil then return end
+    loopRec.last = t
+    loopRec.start = t
+    if loopRec.prev == nil then loopRec.prev = t; return end
+    local ms = (t - loopRec.prev) * 1000
+    loopRec.prev = t
+    if ms >= 0 and ms <= dbgMaxGapMs then DbgPush(loopRec.interval, ms) end
+end
+function dbg.LoopEnd(name)
+    if dbg.active ~= true then return end
+    local loopRec = dbg.loops[name]
+    if loopRec == nil or loopRec.start == nil then return end
+    local t = Now()
+    local t0 = loopRec.start
+    loopRec.start = nil
+    if t == nil then return end
+    local ms = (t - t0) * 1000
+    if ms >= 0 and ms <= dbgMaxGapMs then DbgPush(loopRec.cost, ms) end
+end
+function MCFBlocks.DebugBegin(name)
+    if dbg.active ~= true then return end
+    dbg.LoopBegin(name)
+end
+function MCFBlocks.DebugEnd(name)
+    if dbg.active ~= true then return end
+    dbg.LoopEnd(name)
+end
+-- 方块渲染段开始：记录累计删除 / 新建 / 原地换图计数
+function MCFBlocks.DebugRenderBegin()
+    if dbg.active ~= true then return end
+    dbg.renderStart = Now()
+    dbg.created0 = tonumber(Render.created) or 0
+    dbg.deleted0 = tonumber(Render.deleted) or 0
+    dbg.updated0 = tonumber(Render.updated) or 0
+end
+-- 方块渲染段结束：写入 OnUpdate 耗时窗口与单方块延迟窗口
+function MCFBlocks.DebugRenderEnd()
+    if dbg.active ~= true then
+        dbg.renderStart = nil
+        return
+    end
+    local t1 = Now()
+    local t0 = dbg.renderStart
+    dbg.renderStart = nil
+    if t0 == nil or t1 == nil then return end
+    local ms = (t1 - t0) * 1000
+    if ms < 0 then ms = 0 end
+    local created = (tonumber(Render.created) or 0) - (dbg.created0 or 0)
+    local deleted = (tonumber(Render.deleted) or 0) - (dbg.deleted0 or 0)
+    local updated = (tonumber(Render.updated) or 0) - (dbg.updated0 or 0)
+    local B = MCFBlocks.Batching
+    local solidWork = 0
+    if type(B) == "table" and type(B.solid) == "table" then solidWork = tonumber(B.solid.frameWork) or 0 end
+    local work = created + deleted + updated + solidWork
+    if work < 0 then work = 0 end
+    local wr = dbg.render.onupdate
+    wr.work = math.floor(work + 0.5)
+    DbgPush(wr.dur, ms / 1000)
+    if work > 0 then DbgPush(wr.lat, ms / work) end
+    if ms > 0 then wr.rate = work / (ms / 1000) else wr.rate = 0 end
+end
+-- 清空采样窗口（换局 / 换维度时调用，不影响累计对象池统计）
+function MCFBlocks.DebugReset()
+    local n
+    for n = 1, #dbgNames do
+        local loopRec = dbg.loops[dbgNames[n]]
+        DbgResetWin(loopRec.interval)
+        DbgResetWin(loopRec.cost)
+        loopRec.last, loopRec.prev, loopRec.start = nil, nil, nil
+        local winRec = dbg.render[dbgNames[n]]
+        DbgResetWin(winRec.dur)
+        DbgResetWin(winRec.lat)
+        winRec.work, winRec.rate = 0, nil
+    end
+    dbg.renderStart = nil
+end
+-- 设置模块侧采样总开关：仅当值为 true 时才允许回调计时与渲染段采样
+function MCFBlocks.DebugSetActive(on)
+    on = (on == true or on == 1 or on == "1")
+    if dbg.active == on then return dbg.active end
+    dbg.active = on
+    MCFBlocks.DebugActive = on
+    MCFBlocks.DebugReset()
+    return dbg.active
+end
+local function DbgCount(t)
+    local n = 0
+    if type(t) ~= "table" then return 0 end
+    local k
+    for k in pairs(t) do if k ~= nil then n = n + 1 end end
+    return n
+end
+-- 导出扁平遥测表给核心调试面板（跨脚本只传数字 / 字符串 / 布尔）
+function MCFBlocks.DebugStats()
+    local out = { alive = true }
+    out.phase = tostring(State.phase or "idle")
+    out.dim = tonumber(State.dim) or 0
+    out.store_total = tonumber(Store.count) or 0
+    out.store_segments = tonumber(Store.segments or State.segments) or 0
+    out.store_rev = tonumber(Store.rev) or 0
+    out.batch = tonumber(State.batch) or 0
+    out.batches = tonumber(State.batches) or 0
+    if State.phase == "live" then
+        out.progress_pct = 100
+    elseif (tonumber(State.batches) or 0) > 0 then
+        out.progress_pct = math.floor((tonumber(State.batch) or 0) * 100 / State.batches + 0.5)
+    else
+        out.progress_pct = 0
+    end
+    local B = MCFBlocks.Batching
+    local solid = (type(B) == "table" and type(B.solid) == "table") and B.solid or {}
+    out.render_controls = tonumber(Render.count) or 0
+    out.solid_controls = tonumber(solid.count) or 0
+    out.solid_cells = tonumber(solid.cells) or 0
+    out.cell_controls = math.max(0, out.render_controls - out.solid_controls)
+    out.rendered_cells = out.cell_controls + out.solid_cells
+    out.pool_solid = type(solid.pool) == "table" and #solid.pool or 0
+    out.pool_solid_cap = (type(B) == "table" and type(B.SolidPoolCap) == "function") and B.SolidPoolCap() or 0
+    out.cache_reuse_solid = tonumber(solid.hits) or 0
+    out.cache_created_solid = tonumber(solid.created) or 0
+    out.cache_return_solid = tonumber(solid.returns) or 0
+    out.cache_drop_solid = tonumber(solid.drops) or 0
+    local caveLiveBatch = 0
+    if type(B) == "table" and type(B.CavePoolStats) == "function" then
+        local cp, cb, cc, cs, cm = B.CavePoolStats()
+        out.pool_cave = cp or 0
+        out.cave_buckets = cb or 0
+        out.cave_controls = cc or 0
+        out.cave_spawned = cs or 0
+        out.cave_moved = cm or 0
+        caveLiveBatch = cc or 0
+    else
+        out.pool_cave, out.cave_buckets, out.cave_controls, out.cave_spawned, out.cave_moved = 0, 0, 0, 0, 0
+    end
+    if type(CaveBg) == "table" then
+        out.cave_bg_pool = tonumber(CaveBg.freeCount) or 0
+        out.cave_bg_live = math.max(0, (tonumber(CaveBg.count) or 0) - out.cave_bg_pool)
+        out.cave_bg_max = tonumber(CaveBg.MAX_EFFECTS) or 0
+        local st = type(CaveBg.stat) == "table" and CaveBg.stat or {}
+        out.cave_bg_spawned = tonumber(st.spawned) or 0
+        out.cave_bg_moved = tonumber(st.moved) or 0
+        out.cave_bg_failed = tonumber(st.failed) or 0
+    end
+    local npool = 0
+    if type(NightMask) == "table" and type(NightMask.pool) == "table" then
+        local _, rec
+        for _, rec in ipairs(NightMask.pool) do if rec then npool = npool + 1 end end
+    end
+    out.pool_night = npool
+    out.night_active = (type(NightMask) == "table" and tonumber(NightMask.activeCount)) or 0
+    if type(ZoomLod) == "table" then
+        out.lod_level = tonumber(ZoomLod.level) or 0
+        out.lod_stride = tonumber(ZoomLod.stride) or 1
+        out.mask_mode = tostring(ZoomLod.maskMode or "full")
+        out.block_lod_on = ZoomLod.blockLodOn == true
+    else
+        out.lod_level, out.lod_stride, out.mask_mode, out.block_lod_on = 0, 1, "full", false
+    end
+    if type(NightMask) == "table" and type(NightMask.state) == "table" then
+        local st = NightMask.state
+        out.light_on = (st.blockLight ~= nil) or (type(st.lights) == "table" and #st.lights > 0)
+    else
+        out.light_on = false
+    end
+    local cs = {}
+    if type(Render.CacheStats) == "function" then cs = Render.CacheStats() or {} end
+    out.def_count = cs.defs or 0
+    out.sprite_map = cs.sprites or 0
+    out.atlas_count = cs.atlas or 0
+    out.colour_cache = cs.colours or 0
+    out.side_cache = cs.side or 0
+    out.tie_cache = cs.ties or 0
+    out.failed_sprites = cs.failed or 0
+    out.module_stale = cs.stale or DbgCount(Render.stale)
+    out.scan_left = tonumber(Render.scanLeft) or 0
+    out.cull_left = tonumber(Render.cullLeft) or 0
+    out.retry_in = tonumber(Render.retryIn) or 0
+    out.scan_dirty = Render.scanDirty == true
+    out.batch_active = Render.batchActive == true
+    out.solid_active = solid.active == true
+    out.cave_batch_active = caveLiveBatch > 0
+    local vr = Render.viewRect
+    if type(vr) == "table" then
+        out.view_c1, out.view_c2, out.view_r1, out.view_r2 = vr[1], vr[2], vr[3], vr[4]
+    end
+    local n, loopRec, st
+    for n = 1, #dbgNames do
+        local key = dbgNames[n]
+        loopRec = dbg.loops[key]
+        st = DbgWinStats(loopRec.cost)
+        out["cb_" .. key .. "_cur"] = st.cur
+        out["cb_" .. key .. "_avg"] = st.avg
+        out["cb_" .. key .. "_max"] = st.max
+        local winRec = dbg.render[key]
+        local rp = (key == "onupdate" and "upd") or (key == "ondraw" and "draw") or nil
+        if rp ~= nil then
+            DbgExportWindow(out, rp .. "_dur", DbgWinStats(winRec.dur))
+            DbgExportWindow(out, rp .. "_lat", DbgWinStats(winRec.lat))
+        end
+    end
+    local wr = dbg.render.onupdate
+    out.upd_work_cur = wr.work
+    out.upd_rate_cur = wr.rate
+    out.draw_work_cur = 0
+    out.draw_rate_cur = nil
+    return out
+end
 function MCFBlocks.OnUpdate(timeDelta)
     if MCFScriptDisabled() then
         if type(NightMask) == "table" and type(NightMask.HideAll) == "function" then NightMask.HideAll() end
@@ -994,7 +1273,9 @@ function MCFBlocks.OnUpdate(timeDelta)
     if type(NightMask) == "table" and type(NightMask.Prepare) == "function" then
         NightMask.Prepare()
     end
+    MCFBlocks.DebugRenderBegin()
     Render.Frame(colFrom, colTo, rowFrom, rowTo)
+    MCFBlocks.DebugRenderEnd()
     if sampling then t1 = Now() end
 -- 黑夜遮罩与方块同帧渲染：紧跟在 Render.Frame 之后覆盖同一视口，镜头移动不穿帮
     if type(NightMask) == "table" and type(NightMask.Frame) == "function" then
@@ -1035,6 +1316,7 @@ function MCFBlocks.Cleanup()
     Store.stride = 0
     Store.count = 0
     Store.segments = 0
+    if type(MCFBlocks.DebugReset) == "function" then MCFBlocks.DebugReset() end
     State.phase = "layout"
     State.batch = 1
     State.batches = 0

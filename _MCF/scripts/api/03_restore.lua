@@ -303,13 +303,33 @@ function Grid.Api.OnUpdate(frame)
         end
     end
 end
+-- 调试面板开启时取本机时间，用于方块渲染段计时
+local function DebugNow()
+    local M = Grid.DebugMetrics
+    if M == nil or M.active ~= true then return nil end
+    return M.Now and M.Now() or nil
+end
 -- 渲染帧：网格线、地形轮廓、方块贴图（一半）都在这里处理
 -- 方块分两半：halfA 在这里画，halfB 交给 OnDraw 那个渲染线程画
 function Grid.Api.OnDrawFrame(timeDelta)
     if not __MCF_SCOPE.GridGrid.IsReady() then return end
 -- 先把鼠标格同步一份给透视模块（它在渲染线程里也要读）
     Ore.Xray.UpdateMouse()
+    local tRender = DebugNow()
+    local cRender, dRender = 0, 0
+    if tRender ~= nil then
+        cRender = (Blocks.Render ~= nil and Blocks.Render.createdTotal) or 0
+        dRender = (Blocks.Render ~= nil and Blocks.Render.deletedTotal) or 0
+    end
     local ok, err = MCF_Invoke(Blocks.Render.FrameOnUpdate, timeDelta)
+    if tRender ~= nil then
+        local tEnd = DebugNow()
+        if tEnd ~= nil then
+            local nc = (Blocks.Render ~= nil and Blocks.Render.createdTotal) or 0
+            local nd = (Blocks.Render ~= nil and Blocks.Render.deletedTotal) or 0
+            Grid.DebugMetrics.RecordCoreRender("onupdate", tRender, tEnd, (nc - cRender) + (nd - dRender))
+        end
+    end
     if not ok then __MCF_SCOPE.Util.ErrorRate("blocks", "block render failed: " .. tostring(err)) end
 -- 闭合空间遮罩：渲染交接给模块后框架管线是关的，这一层自己建控件画（见 blocks/mask_draw.lua）
     if Blocks.MaskDraw ~= nil then
@@ -362,7 +382,21 @@ end
 -- 两半各写各的表，共享的只有只读的 Blocks.map 和一份视野矩形快照。
 function Grid.Api.OnDraw(timeDelta)
     if not __MCF_SCOPE.GridGrid.IsReady() then return end
+    local tDraw = DebugNow()
+    local cDraw, dDraw = 0, 0
+    if tDraw ~= nil then
+        cDraw = (Blocks.Render ~= nil and Blocks.Render.createdTotal) or 0
+        dDraw = (Blocks.Render ~= nil and Blocks.Render.deletedTotal) or 0
+    end
     local ok, err = MCF_Invoke(Blocks.Render.FrameOnDraw, timeDelta)
+    if tDraw ~= nil then
+        local tEnd = DebugNow()
+        if tEnd ~= nil then
+            local nc = (Blocks.Render ~= nil and Blocks.Render.createdTotal) or 0
+            local nd = (Blocks.Render ~= nil and Blocks.Render.deletedTotal) or 0
+            Grid.DebugMetrics.RecordCoreRender("ondraw", tDraw, tEnd, (nc - cDraw) + (nd - dDraw))
+        end
+    end
     if not ok then __MCF_SCOPE.Util.ErrorRate("draw2", "onDraw half failed: " .. tostring(err)) end
 end
 -- 离开对局回菜单：先把**当前世界**写成快照，再清本地表。

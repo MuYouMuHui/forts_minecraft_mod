@@ -236,8 +236,12 @@ function Load(gameStart, entryFrame)
 end
 -- 物理帧：唯一能推进共享状态的地方
 function Update(frame)
+    if Grid.DebugMetrics ~= nil and Grid.DebugMetrics.active == true then Grid.DebugMetrics.BeginLoop("update", frame) end
     MCF_TargetRewarm(frame)
-    if McfScriptDisabled() then return end
+    if McfScriptDisabled() then
+        if Grid.DebugMetrics ~= nil and Grid.DebugMetrics.active == true then Grid.DebugMetrics.EndLoop("update") end
+        return
+    end
     if type(frame) == "number" then MCF.lastFrame = frame end
 -- 日志缓存：登记当前物理帧，多人游戏下按周期整批输出
     if type(MCFLog) == "table" and type(MCFLog.Tick) == "function" then
@@ -330,10 +334,15 @@ function Update(frame)
         and type(mcf_api_UpdateLanguageVar) == "function" then
         MCF_Invoke(mcf_api_UpdateLanguageVar)
     end
+    if Grid.DebugMetrics ~= nil and Grid.DebugMetrics.active == true then Grid.DebugMetrics.EndLoop("update") end
 end
 -- 渲染帧：纯本机表现
 function OnUpdate(timeDelta)
-    if McfScriptDisabled() then return end
+    if Grid.DebugMetrics ~= nil and Grid.DebugMetrics.active == true then Grid.DebugMetrics.BeginLoop("onupdate") end
+    if McfScriptDisabled() then
+        if Grid.DebugMetrics ~= nil and Grid.DebugMetrics.active == true then Grid.DebugMetrics.EndLoop("onupdate") end
+        return
+    end
 -- 方块加载界面：由显示帧驱动，每个显示帧重画一次方块生成进度。
 -- 传最后物理帧号，超时 / 自动隐藏仍按物理帧计时；
 -- lastFrame 为 nil 表示物理循环还没跑过（菜单 / 开局首帧前），不驱动。
@@ -357,11 +366,16 @@ function OnUpdate(timeDelta)
             MCF_Invoke(MCF.ShowTitle)
         end
     end
+    if Grid.DebugMetrics ~= nil and Grid.DebugMetrics.active == true then Grid.DebugMetrics.EndLoop("onupdate") end
 end
 -- 渲染线程（引擎未公开回调，与 OnUpdate 同时机但不同线程）
 -- 只用来提前挑出视野外方块，不碰引擎控件接口
 function OnDraw(timeDelta)
-    if McfScriptDisabled() then return end
+    if Grid.DebugMetrics ~= nil and Grid.DebugMetrics.active == true then Grid.DebugMetrics.BeginLoop("ondraw") end
+    if McfScriptDisabled() then
+        if Grid.DebugMetrics ~= nil and Grid.DebugMetrics.active == true then Grid.DebugMetrics.EndLoop("ondraw") end
+        return
+    end
     Grid.Api.OnDraw(timeDelta)
 -- 起床战争：生物（村民 / 守卫）的分段角色全部是本机表现，只读共同 data.mcfMobs。
     if type(MCFMob) == "table" and type(MCFMob.Draw) == "function" then
@@ -389,6 +403,7 @@ function OnDraw(timeDelta)
         and type(Grid.BedWarsExp.OnDraw) == "function" then
         MCF_Invoke(Grid.BedWarsExp.OnDraw)
     end
+    if Grid.DebugMetrics ~= nil and Grid.DebugMetrics.active == true then Grid.DebugMetrics.EndLoop("ondraw") end
 end
 -- 重开战局
 function OnRestart()

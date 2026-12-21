@@ -58,14 +58,20 @@ function Update(frame)
     if type(frame) == "number" then
         MCF_TargetRewarm(frame)
     end
+    if MCFBlocks and MCFBlocks.DebugActive == true and type(MCFBlocks.DebugBegin) == "function" then MCFBlocks.DebugBegin("update") end
     Dispatch("Update", frame)
+    if MCFBlocks and MCFBlocks.DebugActive == true and type(MCFBlocks.DebugEnd) == "function" then MCFBlocks.DebugEnd("update") end
     if MCFLog and MCFLog.FlushCounts then MCFLog.FlushCounts(frame) end
 end
 function OnUpdate(timeDelta)
+    if MCFBlocks and MCFBlocks.DebugActive == true and type(MCFBlocks.DebugBegin) == "function" then MCFBlocks.DebugBegin("onupdate") end
     Dispatch("OnUpdate", timeDelta)
+    if MCFBlocks and MCFBlocks.DebugActive == true and type(MCFBlocks.DebugEnd) == "function" then MCFBlocks.DebugEnd("onupdate") end
 end
 function OnDraw(timeDelta)
+    if MCFBlocks and MCFBlocks.DebugActive == true and type(MCFBlocks.DebugBegin) == "function" then MCFBlocks.DebugBegin("ondraw") end
     Dispatch("OnDraw", timeDelta)
+    if MCFBlocks and MCFBlocks.DebugActive == true and type(MCFBlocks.DebugEnd) == "function" then MCFBlocks.DebugEnd("ondraw") end
 end
 function OnRestart()
     if type(MCFLog) == "table" and type(MCFLog.CacheFlush) == "function" then
@@ -118,4 +124,23 @@ SID.Load("scripts/container_sync.lua")  -- 载入共同容器事务和本地预�
 -- 附魔选择在所有实例的同一事件内校验并提交。
 function MCF_EnchOrder(payload)
     return MCFunctions.Stations.EnchOrder(payload)
+end
+-- 调试面板采样总开关：Ctrl+F 打开/关闭时由框架同步；默认 false 不采样
+function mcf_blocks_debug_set_active(flag)
+    local on = (flag == true or flag == 1 or flag == "1" or flag == "on")
+    if MCFBlocks ~= nil and type(MCFBlocks.DebugSetActive) == "function" then
+        return MCFBlocks.DebugSetActive(on)
+    end
+    return false
+end
+-- 调试面板遥测入口：返回扁平方块渲染与缓存统计（只读，仅面板开启时请求）
+function mcf_blocks_debug_stats(activeFlag)
+    if activeFlag ~= nil and MCFBlocks ~= nil and type(MCFBlocks.DebugSetActive) == "function" then
+        local on = (activeFlag == true or activeFlag == 1 or activeFlag == "1" or activeFlag == "on")
+        MCFBlocks.DebugSetActive(on)
+    end
+    if MCFBlocks ~= nil and type(MCFBlocks.DebugStats) == "function" then
+        return MCFBlocks.DebugStats()
+    end
+    return { alive = false }
 end

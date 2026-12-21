@@ -70,6 +70,7 @@ R.scanCol = 0
 R.scanRow = 0
 R.created = 0
 R.deleted = 0
+R.updated = 0  -- 原地换贴图 / 换遮罩的累计次数（调试面板单块延迟用）
 R.viewRect = { 0, 0, 0, 0 }
 -- 扫描门控：视野 / 方块数据 / 透视 / 定义等真的变了才重扫，静止时整帧零扫描
 R.viewValid = false     -- viewRect 是否已经是真实视野
@@ -1616,8 +1617,12 @@ local function UpdateMask(col, row)
     if R.set[name] == nil then
         return CreateMask(col, row, sprite)
     end
-    if R.sprite[name] ~= sprite and not SetSpriteOnControl(name, sprite) then
-        DeleteName(name)  -- 换贴图失败（引擎接口缺失等）：删掉下轮重建
+    if R.sprite[name] ~= sprite then
+        if SetSpriteOnControl(name, sprite) then
+            if MCFBlocks.DebugActive == true then R.updated = R.updated + 1 end
+        else
+            DeleteName(name)  -- 换贴图失败（引擎接口缺失等）：删掉下轮重建
+        end
     end
     return false
 end
@@ -1688,7 +1693,7 @@ local function BuildCell(col, row)
             if R.set[name] ~= nil and R.sprite[name] ~= sprite then
                 if IsAnimated(blockType) then
 -- 动画方块换帧很频繁，只换贴图不删建；失败（接口缺失等）退回重建
-                    SetSpriteOnControl(name, sprite)
+                    if SetSpriteOnControl(name, sprite) then if MCFBlocks.DebugActive == true then R.updated = R.updated + 1 end end
                 else
                     DeleteName(name)
                 end
@@ -1893,5 +1898,26 @@ function R.TickAnimation()
             end
         end
     end
+    if swapped > 0 and MCFBlocks.DebugActive == true then R.updated = R.updated + swapped end
     return swapped
+end
+-- 统计各类定义 / 贴图 / 着色 / 复核缓存条目数（只读，供调试面板）
+R.CacheStats = function()
+    local function Count(t)
+        local n = 0
+        if type(t) ~= "table" then return 0 end
+        local k
+        for k in pairs(t) do if k ~= nil then n = n + 1 end end
+        return n
+    end
+    return {
+        defs = Count(R.defs),
+        sprites = Count(R.spriteByName),
+        atlas = Count(R.atlasByOriginal),
+        colours = Count(type(R.night) == "table" and R.night.colours or nil),
+        side = Count(R.sideCache),
+        stale = Count(R.stale),
+        ties = Count(tieCache),
+        failed = tonumber(R.failed) or 0,
+    }
 end

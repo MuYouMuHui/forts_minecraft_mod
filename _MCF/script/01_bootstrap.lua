@@ -15,6 +15,7 @@ __MCF_SCOPE.SID.Load("lang/tips.lua")
 __MCF_SCOPE.SID.Load("lang/dui.lua")  -- DUI 中文宽字符词条（UTF-16LE，L"..." 才是真宽串）
 -- 配置层：纯参数，不依赖任何逻辑模块
 __MCF_SCOPE.SID.Load("config/grid.lua")  -- 网格几何与开关
+__MCF_SCOPE.SID.Load("config/debugpanel.lua")  -- 调试面板采样与版式配置
 __MCF_SCOPE.SID.Load("config/dim.lua")  -- 其他维度启用策略（模式禁用 / 手动禁用）
 __MCF_SCOPE.SID.Load("config/vote.lua")  -- 投票公共参数（时长 / 兼容旧字段）
 __MCF_SCOPE.SID.Load("config/mode.lua")  -- 玩法模式 + 详情分组 + 快速发育（纯数据，投票界面真源）
@@ -195,7 +196,9 @@ __MCF_SCOPE.SID.Load("scripts/fishing_rod.lua")
 __MCF_SCOPE.SID.Load("scripts/marks.lua")  -- 玩家格子标记 + 标记绘制
 __MCF_SCOPE.SID.Load("scripts/draw.lua")  -- 全图网格线
 __MCF_SCOPE.SID.Load("scripts/nearby.lua")  -- 鼠标附近渐隐网格线
-__MCF_SCOPE.SID.Load("scripts/hud.lua")  -- 屏幕读数
+__MCF_SCOPE.SID.Load("scripts/debugmetrics.lua")  -- 调试指标采集
+__MCF_SCOPE.SID.Load("scripts/debug_strings.lua")  -- 调试面板三语文案
+__MCF_SCOPE.SID.Load("scripts/hud.lua")  -- 专业调试显示面板
 __MCF_SCOPE.SID.Load("scripts/hotkeys.lua")  -- 快捷键一览（屏幕按钮 + 面板）
 __MCF_SCOPE.SID.Load("scripts/night.lua")  -- 黑夜机制（昼夜黑幕 + 玩家调试光）
 __MCF_SCOPE.SID.Load("scripts/probe.lua")  -- 模块模组探测的接收端（_MCF_blocks 用）

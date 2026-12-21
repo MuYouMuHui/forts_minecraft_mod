@@ -8,7 +8,8 @@ local B = {}
 MCFBlocks.Batching = B
 local SOLID_PREFIX = "mcfbt_" -- 实心方块合批控件名前缀
 local solid = { live = {}, pool = {}, count = 0, reported = 0, gen = 0, seq = 0, covered = {},
-    sig = nil, active = false, complete = false, tintKey = nil }
+    sig = nil, active = false, complete = false, tintKey = nil,
+    hits = 0, created = 0, deleted = 0, returns = 0, drops = 0, frameWork = 0, cells = 0 } -- 合批诊断计数
 local COLOUR_CACHE = {} -- 灰度着色对象缓存（按亮度字节复用）
 B.solid = solid
 local cave = { live = {}, pool = {}, count = 0, spawned = 0, moved = 0, sig = nil, retry = 0 }
@@ -130,6 +131,7 @@ local function AddRec(name, sprite, x, y, w, h)
         end
     end)
     if not created then return nil end
+    if MCFBlocks.DebugActive == true then solid.created = solid.created + 1 end
     return { name = name, exists = true, shown = true, x = x, y = y, z = R.depth, w = w, h = h, sprite = sprite, k = nil }
 end
 -- 显示 / 隐藏一个合批方块控件
@@ -153,6 +155,7 @@ local function DeleteRec(rec)
     end)
     rec.exists = false
     rec.shown = false
+    solid.deleted = solid.deleted + 1
 end
 -- 取一个合批方块控件：优先复用隐藏池，只更新真的变化的属性
 local function Acquire(sprite, x, y, w, h, col, row, depth, k)
@@ -180,6 +183,7 @@ local function Acquire(sprite, x, y, w, h, col, row, depth, k)
         if (tonumber(k) or 255) ~= 255 then Paint(rec, k) end
         return rec
     end
+    if MCFBlocks.DebugActive == true then solid.hits = solid.hits + 1 end
     if rec.x ~= x or rec.y ~= y or rec.z ~= R.depth then
         WithFrame(function()
             if type(SetControlAbsolutePos) == "function" then
@@ -213,8 +217,10 @@ local function Release(key)
     local maxPool = tonumber(type(c) == "table" and c.CacheMax or nil) or 4096
     if #solid.pool < maxPool then
         solid.pool[#solid.pool + 1] = rec
+        if MCFBlocks.DebugActive == true then solid.returns = solid.returns + 1 end
     else
         DeleteRec(rec)
+        if MCFBlocks.DebugActive == true then solid.drops = solid.drops + 1 end
     end
 end
 -- 清空实心方块合批状态（换图 / 关闭合批 / Render.Clear）
@@ -234,6 +240,8 @@ function B.ClearSolid()
     if solid.reported ~= 0 then AdjustCount(-solid.reported) end
     solid.count = 0
     solid.reported = 0
+    solid.cells = 0
+    solid.frameWork = 0
     return true
 end
 -- 是否某格已由合批控件覆盖（逐格方块绘制据此跳过 / 删除旧逐格控件）
@@ -294,8 +302,9 @@ local function SolidSignature(c1, c2, r1, r2)
         .. "|" .. tostring(R.rockStone) .. "|" .. tostring(R.rockDeep) .. "|"
         .. tostring(R.maskRockName) .. "|" .. tostring(R.viewDim)
 end
--- 实心方块合批显示帧：相同最终贴图的相邻格合成幂次对齐矩形，不同方块保持逐格原样
+-- 实心方块合批显示帧：相同最终贴图的相邻格合成 2x2 方框，不同方块保持逐格原样
 function B.FrameSolid(c1, c2, r1, r2)
+    solid.frameWork = 0
     if not B.SolidEnabled() then
         if solid.count > 0 or #solid.pool > 0 or solid.active == true then B.ClearSolid() end
         return nil
@@ -326,6 +335,7 @@ function B.FrameSolid(c1, c2, r1, r2)
                 local want = 255
                 if full then want = BatchK(lrec.col, lrec.row, lrec.depth) end
                 Paint(lrec, want)
+                if MCFBlocks.DebugActive == true then solid.frameWork = solid.frameWork + 1 end
             end
         end
     end
@@ -338,6 +348,7 @@ function B.FrameSolid(c1, c2, r1, r2)
     if rows < 1 or cell <= 0 then return nil end
     local desired = {}
     local covered = {}
+    local cells = 0
     local i
     for i = 1, #plan do
         local q = plan[i]
@@ -349,6 +360,8 @@ function B.FrameSolid(c1, c2, r1, r2)
         if sprite ~= nil then
             local key = original .. "#" .. tostring(depth) .. "|" .. q.x .. "," .. q.y .. "," .. size .. "," .. size
             desired[key] = { sprite = sprite, q = q, depth = depth, col = q.x, row = q.y, size = size }
+            if MCFBlocks.DebugActive == true then solid.frameWork = solid.frameWork + size * size end
+            cells = cells + size * size
             local x, y
             for x = q.x, q.x + size - 1 do
                 for y = q.y, q.y + size - 1 do
@@ -359,6 +372,7 @@ function B.FrameSolid(c1, c2, r1, r2)
     end
     solid.active = true
     solid.covered = covered
+    solid.cells = cells
     local key
 -- 收回不再需要的旧控件
     for key in pairs(solid.live) do
@@ -401,7 +415,9 @@ function B.CollectSolidNames()
     solid.live = {}
     solid.pool = {}
     solid.count, solid.reported, solid.covered = 0, 0, {}
-    solid.sig, solid.active, solid.complete = nil, false, false
+    solid.cells, solid.frameWork = 0, 0
+    solid.sig = nil
+    solid.active, solid.complete = false, false
     return names
 end
 -- 矿洞背景平铺特效路径：3 个贴图族 × 2x2/3x3/4x4 方框，特效文件复用原贴图（拉伸绘制）
@@ -542,5 +558,23 @@ end
 function B.Activate()
     local c = Config()
     if type(c) == "table" then c.Registered = true end
+end
+-- 统计矿洞背景特效池内待复用数量与桶数（只读）
+function B.CavePoolStats()
+    local total, buckets = 0, 0
+    local bucket, list
+    for bucket, list in pairs(cave.pool) do
+        if type(list) == "table" and #list > 0 then
+            total = total + #list
+            buckets = buckets + 1
+        end
+    end
+    return total, buckets, cave.count or 0, cave.spawned or 0, cave.moved or 0
+end
+-- 返回实心合批控件池上限（只读）
+function B.SolidPoolCap()
+    local c = Config()
+    if type(c) ~= "table" then return 0 end
+    return math.max(0, tonumber(c.PoolMax) or 0)
 end
 return B

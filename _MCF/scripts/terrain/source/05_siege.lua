@@ -9,10 +9,23 @@ local GridGrid = Grid.Grid
 
 S.MODE_SIEGE = "siege"
 
+-- Lua 5.1 无位运算：逐位求异或（位运算模拟）
+local function Bxor(a, b)
+    local res, bit = 0, 1
+    while a > 0 or b > 0 do
+        local x = a % 2
+        local y = b % 2
+        if x ~= y then res = res + bit end
+        a = (a - x) / 2
+        b = (b - y) / 2
+        bit = bit * 2
+    end
+    return res
+end
 -- 确定性整数哈希（同种子所有端一致；不用 math.random）
 local function Hash(n)
     n = math.floor(tonumber(n) or 0)
-    n = (n ~ 1103515245 + 12345) % 2147483648
+    n = (Bxor(n, 1103515245 + 12345)) % 2147483648
     n = (n * 1103515245 + 12345) % 2147483648
     n = math.floor(n / 65536)
     return math.abs(math.floor(n))
