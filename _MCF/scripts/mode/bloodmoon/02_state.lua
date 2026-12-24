@@ -1,13 +1,11 @@
 -- scripts/mode/bloodmoon/02_state.lua —— 阶段状态机 / 波次导演 / 复活与结算
 -- 阶段：prep(白天备战) → dusk(黄昏 10s) → night(普通夜 150s) 或 bloodmoon(血月夜 120s)
---       → dawn(日出 12s，全队复活 + 补给站刷新) → 下一夜 … → victory / defeat
+--       → dawn(日出 12s，全队复活和夜间结算) → 下一夜 … → victory / defeat
 -- 计时单位：帧（25 帧/秒），每帧减 1，只在 data.mcfBloodmoon 上写确定性状态。
 Grid = Grid or {}
 Grid.Bloodmoon = Grid.Bloodmoon or {}
 local B = Grid.Bloodmoon
-
 local function Frames(sec) return math.max(1, math.floor(sec * (B.FPS or 25) + 0.5)) end
-
 -- 取当前阶段的显示文本 key
 function B.PhaseKey(st)
     local cfg = B.Config()
@@ -15,7 +13,6 @@ function B.PhaseKey(st)
     local phase = (st ~= nil and st.phase) or "prep"
     return map[phase] or ("bm_phase_" .. tostring(phase))
 end
-
 -- 在指定维度的权威方块表上执行函数：临时切视图维度与预测盲视，结束后恢复；出错也安全回滚
 function B.InBmDim(dim, fn)
     if type(fn) ~= "function" then return nil end
@@ -38,7 +35,6 @@ function B.InBmDim(dim, fn)
     if ok then return a, b, c end
     return nil
 end
-
 -- 初始化 / 重建本局共享状态
 function B.BuildState()
     local st = B.Shared(true)
@@ -61,6 +57,7 @@ function B.BuildState()
     st.kills = 0
     st.gold = tonumber(eco.StartingGold) or 40
     st.levels = {}
+    st.nav,st.cooldowns,st.wallStamp,st.bmBlockIds=nil,{},{},{}
     st.wallHp = {}
     st.bmPlaced = {}
     st.bmPlacedCount = 0
@@ -94,14 +91,12 @@ function B.BuildState()
     end
     return st
 end
-
 -- 模式装配：投出血月筑城时调用（地形生成前）。这里只做本地准备，不写 data。
 function B.Prepare(detail)
     B.localDetail = detail
     B.ready = true
     B.Log("prepare formation=" .. tostring(B.Formation()) .. " waves=" .. tostring(B.TargetWaves()))
 end
-
 -- 地形生成完成后：补刷怪口并初始化状态（各端一致）
 function B.PostGenerate()
     local st = B.BuildState()
@@ -127,7 +122,6 @@ function B.PostGenerate()
     B.Log("state ready vents=" .. tostring(#st.vents) .. " bases=" .. tostring(#(st.bases or {})))
     return true
 end
-
 -- 出生点：合作模式统一在基础基地内；对抗模式按队伍左右分边
 function B.SpawnPointFor(clientIndex, teamId)
     local cols = B.Cols()
@@ -154,7 +148,6 @@ function B.SpawnPointFor(clientIndex, teamId)
     local x, y = B.WorldOf(col, row)
     return x, y
 end
-
 -- 统计当前存活的己方怪物（tag 以 bm_ 开头；直接读共享表，不受 ListAlive 过滤口径影响）
 function B.CountAlive()
     local box = (type(data) == "table") and data.mcfMobs or nil
@@ -169,7 +162,6 @@ function B.CountAlive()
     end
     return n
 end
-
 -- 本夜总怪数
 local function NightCount(st, waveNo)
     local cfg = B.Config()
@@ -178,7 +170,7 @@ local function NightCount(st, waveNo)
     local per = tonumber(dir.PerWaveCount) or 2.2
     local mul = (B.DiffMul().count) or 1
     local total = base + per * waveNo
--- 第一夜缓冲：开局只有一把木剑，别一上来就满编围殴
+    -- 首夜兵力系数。
     if waveNo <= 1 then total = total * (tonumber(dir.FirstNightMul) or 1) end
     if waveNo % st.bloodmoonEvery == 0 then
         total = total * (tonumber(dir.BloodmoonCountMul) or 1.75)
@@ -187,14 +179,13 @@ local function NightCount(st, waveNo)
     if total < 3 then total = 3 end
     return total
 end
-
--- 引擎确定性整数随机（GetRandomInteger 缺失时退回下界），只允许在结算端刷怪时用
+-- 引擎确定性整数随机（GetRandomInteger 缺失时退回下界），只在共同生成事件内调用
 local function RandInt(lo, hi)
     lo = math.floor(tonumber(lo) or 0)
     hi = math.floor(tonumber(hi) or lo)
     if hi < lo then hi = lo end
     if type(GetRandomInteger) == "function" then
-        local ok, v = pcall(GetRandomInteger, lo, hi)
+        local ok, v = pcall(GetRandomInteger, lo, hi, "MCF bloodmoon kit") -- 同步装备抽取结果
         if ok and tonumber(v) ~= nil then return math.floor(tonumber(v)) end
     end
     return lo
@@ -217,30 +208,33 @@ local function RandTool(cfg)
     if r <= pick then return "pickaxe" end
     return "axe"
 end
--- 通知结算端发一批怪（只发事件，不直接生成；各端 OnSpawnEvent 统一落地）
--- 载荷里带上"随身泥土块数 + 随身工具"，由结算端抽一次，各端读同一份数字
-local function RequestSpawn(kind, vent, hpMul, waveNo)
-    if not B.IsAuthority() then return false end
-    local x, y = B.WorldOf(vent.col, vent.row)
-    if type(B.StandPoint) == "function" then
-        local sx, sy = B.StandPoint(vent.col, vent.row, 0.05)
-        if sx ~= nil and sy ~= nil then x, y = sx, sy end
+-- 所有实例在同一生成事件按同样顺序抽取背包和工具。
+function B.RollKit()
+    local cfg=B.Config() -- 当前装备池
+    local inv=cfg.AI.Inventory -- 随身泥土范围
+    local dirt=RandInt(inv.DirtMin,inv.DirtMax) -- 先抽方块
+    return dirt,RandTool(cfg)
+end
+-- 沿地表寻找两格净空，刷怪口不得位于液体中。
+local function RequestSpawn(kind,vent,hpMul,waveNo,debugBoss)
+    if not B.IsAuthority() or not vent then return false end
+    -- 在关闭放置预测的主世界中查询地形。
+    local function Position()
+        local up=B.UpSign() -- 天空方向
+        local limit=B.Config().Director.SpawnScan -- 纵向扫描半径
+        local c=math.max(2,math.min(B.Cols()-3,vent.col)) -- 出生列
+        for i=0,limit*2 do
+            local r=vent.row+up*math.ceil(i/2)*(i%2==0 and -1 or 1) -- 上下交替检查
+            if r>=2 and r<B.Rows()-2 and B.SolidAt(c,r) and not B.Liquid(c,r+up) and not B.Liquid(c,r+2*up)
+                and not B.SolidAt(c,r+up) and not B.SolidAt(c,r+2*up) then return B.StandPoint(c,r,0.04) end
+        end
     end
-    if x == nil then return false end
-    local cfg = B.Config()
-    local dirt, tool = 0, ""
-    if kind == "bm_zombie" then
-        local ai = (type(cfg) == "table") and cfg.AI or nil
-        local inv = (type(ai) == "table" and type(ai.Inventory) == "table") and ai.Inventory or {}
-        dirt = RandInt(tonumber(inv.DirtMin) or 1, tonumber(inv.DirtMax) or 3)
-        tool = RandTool(cfg)
-    end
-    local packet = string.format("%s|%.2f|%.2f|%d|%d|%d|%s", kind, x, y,
-        math.floor((hpMul or 1) * 1000), waveNo or 1, dirt, tool)
-    return B.SendCommon("MCF_BmSpawn", packet)
+    local x,y=B.InBmDim(0,Position) -- 确认后发送绝对位置
+    if not x then return false end
+    local kit=kind=="bm_zombie" and 99 or 0 -- 99 表示到达共同事件时抽取装备
+    return B.SendCommon("MCF_BmSpawn",string.format("%s|%.2f|%.2f|%d|%d|%d|%s",kind,x,y,math.floor((hpMul or 1)*1000),waveNo,kit,debugBoss and "debug" or ""))
 end
 B.RequestSpawn = RequestSpawn
-
 -- 开始一夜：决定是否血月；forceBloodmoon=true 时把当前夜对齐到血月倍数后启动
 local function StartNight(st, cfg, forceBloodmoon)
     if forceBloodmoon == true then
@@ -260,12 +254,15 @@ local function StartNight(st, cfg, forceBloodmoon)
     st.batchesLeft = st.nightTotal
     local dir = cfg.Director or {}
     st.batchTimer = Frames(tonumber(dir.BatchInterval) or 2.4)
+    st.nav,st.bmDigClaim,st.bmDigFrame=nil,{},{}
+    st.boss,st.bossId,st.nextBossTry=nil,nil,nil
+    st.raidAt=math.max(2,math.floor(st.nightTotal*dir.RaidAt))
+    st.raidWarned,st.raidLeft=false,0
     st.bloodmoonSpawned = false
     st.overtime = false
     B.Log("night " .. tostring(st.night) .. " start phase=" .. tostring(st.phase)
         .. " total=" .. tostring(st.nightTotal))
 end
-
 -- 调试：立刻切换到血月夜（先清掉当前怪物，再把夜数对齐到下一个血月倍数后重开本夜）
 function B.DebugStartBloodmoon()
     local st = B.Shared(false)
@@ -274,7 +271,6 @@ function B.DebugStartBloodmoon()
     StartNight(st, B.Config(), true)
     return true
 end
-
 -- 清掉场上全部血月怪物（终局收尾；全端确定性执行，不触发击杀奖励）
 function B.CleanupMobs()
     if type(data) ~= "table" then return 0 end
@@ -304,7 +300,6 @@ function B.CleanupMobs()
     end
     return n
 end
-
 -- 终局落地：停止计时 / 关闭商店 / 清场，并记录胜方（对抗模式）
 function B.FinishMatch(st, phase, winnerTeam)
     if st == nil or st.finished == true then return false end
@@ -321,13 +316,13 @@ function B.FinishMatch(st, phase, winnerTeam)
     st.boss = nil
     st.bossId = nil
     B.CleanupMobs()
+    B.ClearScaffold()
     if type(Grid.BloodmoonShop) == "table" and type(Grid.BloodmoonShop.Close) == "function" then
         pcall(Grid.BloodmoonShop.Close, true)
     end
     B.Log("finish phase=" .. tostring(phase) .. " winner=" .. tostring(winnerTeam))
     return true
 end
-
 local function PlayableTeam(team)
     team = tonumber(team)
     if team == nil or team <= 0 then return false end
@@ -337,7 +332,6 @@ local function PlayableTeam(team)
     local side = team % sides
     return side == 1 or side == 2
 end
-
 -- 汇总当前在线、可参战玩家的存活情况（只读共同 data；各端结果一致）
 function B.PlayerStatus()
     local total, alive = 0, 0
@@ -379,7 +373,6 @@ function B.PlayerStatus()
     end
     return byTeam, total, alive
 end
-
 -- 胜负判定：合作看夜晚全灭；对抗先团灭的一方失败
 function B.EvaluateOutcome()
     local st = B.Shared(false)
@@ -411,7 +404,6 @@ function B.EvaluateOutcome()
         end
     end
 end
-
 -- 每帧推进阶段（由 mode.lua 的 Update 调；所有端确定性一致）
 function B.Update(frame)
     local st = B.Shared(false)
@@ -424,6 +416,11 @@ function B.Update(frame)
     -- 夜晚：导演分批刷怪
     if phase == "night" or phase == "bloodmoon" then
         local left = tonumber(st.batchesLeft) or 0
+        if left>0 and not st.raidWarned and st.spawnedThisNight>=(st.raidAt or math.floor(st.nightTotal/2)) then
+            st.raidWarned,st.raidLeft=true,math.min(dir.RaidSize,left)
+            st.batchTimer=Frames(dir.RaidWarning)
+            B.NotifyText("bm_raid","Sappers and scouts incoming!","bm_raid")
+        end
         if left > 0 then
             st.batchTimer = (tonumber(st.batchTimer) or 0) - 1
             if st.batchTimer <= 0 then
@@ -431,10 +428,13 @@ function B.Update(frame)
                 local batch = (tonumber(dir.BatchBase) or 2)
                     + math.floor((waveNo - 1) / math.max(1, tonumber(dir.BatchStepWave) or 3))
                 local maxB = tonumber(dir.BatchMax) or 6
+                if (st.raidLeft or 0)>0 then batch=st.raidLeft end
+                if not st.raidWarned and st.raidAt then batch=math.min(batch,st.raidAt-st.spawnedThisNight) end
                 if batch > maxB then batch = maxB end
                 if batch > left then batch = left end
                 local alive = B.CountAlive()
                 local maxAlive = tonumber(dir.MaxAlive) or 48
+                if phase=="bloodmoon" and not st.bloodmoonSpawned then maxAlive=math.max(0,maxAlive-1) end
                 if alive + batch > maxAlive then batch = math.max(0, maxAlive - alive) end
                 local vents = st.vents or {}
                 local seq = tonumber(st.lastSpawnSeq) or 0
@@ -445,11 +445,17 @@ function B.Update(frame)
                     if vent == nil then
                         vent = vents[1 + ((seq - 1) % math.max(1, #vents))] or { col = 5, row = B.SurfaceRow(5) }
                     end
-                    local kind = "bm_zombie"
-                    if phase == "bloodmoon" and waveNo >= st.bloodmoonEvery then
-                        local golemEvery = tonumber((cfg.Director or {}).BloodmoonGolemCount) or 1
-                        if golemEvery > 0 and (seq % 7 == 0) then kind = "bm_golem" end
-                    end
+                    local index=st.spawnedThisNight+i -- 本夜兵序
+                    local kind="bm_zombie" -- 普通兵种
+                    if (st.raidLeft or 0)>0 then
+                        kind=st.raidLeft%2==0 and "bm_sapper" or "bm_scout"
+                        st.raidLeft=st.raidLeft-1
+                    elseif index==1 then kind="bm_sapper"
+                    elseif index==2 then kind="bm_scout"
+                    elseif (phase=="bloodmoon" and index<=2+dir.BloodmoonGolemCount)
+                        or (waveNo>=dir.GolemNight and index%dir.GolemEvery==0) then kind="bm_golem"
+                    elseif index%dir.EngineerEvery==0 then kind="bm_sapper"
+                    elseif index%dir.ScoutEvery==0 then kind="bm_scout" end
                     RequestSpawn(kind, vent, 1, waveNo)
                 end
                 st.lastSpawnSeq = seq
@@ -463,21 +469,14 @@ function B.Update(frame)
                 st.batchTimer = Frames(cur)
             end
         end
-        -- 血月夜 Boss：进入血月后第一次批量倒计时到一半时由结算端请求。
--- 标记在所有端同帧写入，只有结算端发一次刷怪事件。
-        if phase == "bloodmoon" and st.bloodmoonSpawned ~= true
-            and (tonumber(st.batchesLeft) or 0) <= math.floor((tonumber(st.nightTotal) or 0) * 0.5) then
-            st.bloodmoonSpawned = true
+        -- 波次过半或仅剩预留位置时派出指挥官，按共同帧重试。
+        if phase=="bloodmoon" and not st.bloodmoonSpawned and (st.nextBossTry or 0)<=frame
+            and ((st.batchesLeft or 0)<=math.floor((st.nightTotal or 0)*0.5)
+                or B.CountAlive()>=dir.MaxAlive-1 or st.phaseLeft<=st.phaseTotal*0.5) then
+            st.nextBossTry=frame+Frames(2)
             if B.IsAuthority() then
-                local vent = nil
-                if type(B.SpawnVentFor) == "function" then
-                    vent = B.SpawnVentFor((tonumber(st.night) or 1) * 131 + 17)
-                end
-                if vent == nil then
-                    vent = (st.vents or {})[1] or { col = B.Cols() - 6, row = B.SurfaceRow(B.Cols() - 6) }
-                end
-                RequestSpawn("bm_boss", vent, 1, tonumber(st.night) or 1)
-                B.Log("bloodmoon boss requested")
+                local vent=B.SpawnVentFor((st.night or 1)*131+17) -- 本夜指挥官入口
+                RequestSpawn("bm_boss",vent,1,st.night)
             end
         end
     end
@@ -503,8 +502,11 @@ function B.Update(frame)
                 return
             end
         end
-        st.overtime = false
-        -- 结算奖励
+        st.overtime=false
+        B.ScanKills(frame)
+        B.CleanupMobs()
+        st.boss,st.bossId,st.nav,st.bmDigClaim,st.bmDigFrame=nil,nil,nil,{},{}
+        B.ClearScaffold()
         local eco = cfg.Economy or {}
         local bonus = (tonumber(eco.WaveClearBonus) or 10)
             + (tonumber(eco.WaveClearBonusPerWave) or 3) * (tonumber(st.night) or 1)
@@ -523,8 +525,8 @@ function B.Update(frame)
         st.lastDawnRevive = tonumber(st.reviveCount) or 0
         st.reviveCount = (tonumber(st.reviveCount) or 0) + 1
         st.overtime = false
-        -- 天亮收尾：怪物垫出来的方块全清掉（只清它们自己垫的那种）
-        if type(B.ClearScaffold) == "function" then B.ClearScaffold() end
+        -- 结算端按编号发送日出复活。
+        B.BroadcastReviveAll()
         B.Log("phase -> dawn (revive wave " .. tostring(st.reviveCount) .. ")")
     elseif phase == "dawn" then
         st.night = (tonumber(st.night) or 1) + 1
@@ -537,12 +539,10 @@ function B.Update(frame)
         st.phaseLeft = 1
     end
 end
-
 -- 兼容旧调用：玩家死亡由每帧 EvaluateOutcome 依据共同花名册统一判定，不再依赖不存在的 AliveCount。
 function B.OnPlayerDeath(pid)
     B.EvaluateOutcome()
 end
-
 -- HUD 文案数据（表现层每帧读取）
 function B.HudInfo()
     local st = B.Shared(false)
@@ -561,7 +561,6 @@ function B.HudInfo()
         winnerTeam = st.winnerTeam,
     }
 end
-
 -- 模式重置：收起本地表现与临时缓存
 function B.Reset()
     B.ready = false
@@ -578,17 +577,17 @@ function B.Reset()
     if type(B.ResetHud) == "function" then B.ResetHud() end
     if type(B.PushBuffs) == "function" then B.PushBuffs(true) end
 end
-
--- 存档恢复：状态都在 data.mcfBloodmoon 共用快照里，无需额外重建
+-- 存档恢复时重绑共同寻路表，补注册行为、强化与复活限制。
 function B.Restore()
     B.ready = true
+    B.BindNav()
+    B.RegisterMobDefs()
     local st = B.Shared(false)
     if type(Mode) == "table" and type(Mode.PushNoRespawn) == "function" then
         Mode.PushNoRespawn(not (st ~= nil and st.finished == true))
     end
     if type(B.PushBuffs) == "function" then B.PushBuffs() end
 end
-
 MCF_LOAD_TRACE = MCF_LOAD_TRACE or {}
 MCF_LOAD_TRACE["bloodmoon_state"] = true
 return B

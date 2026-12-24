@@ -1,9 +1,4 @@
--- scripts/mode/bloodmoon/10_starter_base.lua —— 血月筑城：开局基础房子与石质围墙
--- 布局（数值见 config/bloodmoon.lua 的 StarterBase）：
---   · 木板房：左右墙 + 平屋顶 + 2 格高门洞 + 木板地板
---   · 房子外留 Gap 格空地，再立 WallThickness 格厚、WallHeight 格高的石墙（不封顶、不留门洞）
---   · 对抗模式基地贴地图左右边缘，只封朝中间的一侧；合作模式居中，两侧都封
--- 全部在生成期确定性铺设，各端同一份地形算出同一结果。
+-- 开放营地：平整地基、内嵌工坊、双坡棚顶和路灯。
 Grid = Grid or {}
 Grid.Bloodmoon = Grid.Bloodmoon or {}
 local B = Grid.Bloodmoon
@@ -102,139 +97,61 @@ local function Flatten(fpL, fpR, floorRow, up)
     end
     return cleared, filled
 end
--- 建房子：左右木板墙 + 平屋顶 + 木板地板 + 2 格高门洞
-local function BuildHouse(box, floorRow, up)
-    local wallId = PickId("oak_planks", "cobblestone")
-    local placed = 0
-    local left, right = box.left, box.right
-    local wallH = box.wallH
-    for hh = 1, wallH do
-        local r = floorRow + up * hh
-        if not (box.doorSide == -1 and hh <= 2) then
-            if PutCell(left, r, wallId) then placed = placed + 1 end
+-- 双坡顶和两侧攀梯，地面预留通道。
+local function BuildOne(slot,center)
+    local sb=B.Config().StarterBase -- 营地规格
+    local up=UpSign() -- 天空方向
+    local half=math.floor(CfgInt(sb,"HouseWidth",9,7,15)/2) -- 棚宽的一半
+    local gap=CfgInt(sb,"Gap",2,1,6) -- 两边施工带
+    local extent=half+gap -- 营地半宽
+    local lo,hi=center-extent,center+extent -- 平整边界
+    if lo<1 or hi>=B.Cols()-1 then return nil end
+    local floorRow=MedianFloor(lo,hi) -- 公共地坪
+    local eave=CfgInt(sb,"HouseWallHeight",3,3,6) -- 通行净高
+    local ridge=eave+1+math.floor(half/2) -- 屋脊高度
+    if not floorRow or floorRow+up*(ridge+1)<0 or floorRow+up*(ridge+1)>=B.Rows() then return nil end
+    local cleared,filled=Flatten(lo,hi,floorRow,up) -- 削坡及填方
+    local placed=0 -- 铺设计数
+    local ladder=half+1 -- 屋檐外的登顶梯
+    local side=(slot==2 and -1 or 1) -- 对抗模式镜像
+    -- 按营地相对坐标铺设，所有功能块使用真实注册名。
+    local function Put(x,h,material)
+        local id=IdOf(material) -- 已登记的建材
+        if id>0 and PutCell(center+x*side,floorRow+up*h,id) then placed=placed+1 end
+    end
+    for x=-extent,extent do
+        Put(x,0,math.abs(x)<=half and sb.Floor or sb.Footing)
+        if math.abs(x)<=half then
+            local h=eave+1+math.floor((half-math.abs(x))/2) -- 双坡屋顶
+            Put(x,h,math.abs(x)==half and sb.Trim or sb.Roof)
+            if (half-math.abs(x))%2==0 then Put(x,h-1,sb.Trim) end
         end
-        if not (box.doorSide == 1 and hh <= 2) then
-            if PutCell(right, r, wallId) then placed = placed + 1 end
-        end
     end
-    for c = left - box.overhang, right + box.overhang do
-        if PutCell(c, floorRow + up * (wallH + 1), wallId) then placed = placed + 1 end
+    for i=1,#sb.Stations do Put((i-2)*2,0,sb.Stations[i]) end
+    for h=1,eave+2 do Put(ladder,h,"ladder");Put(-ladder,h,"ladder") end
+    if sb.WallTorch then
+        Put(-extent,1,"torch")
+        Put(extent,1,"torch")
+        Put(0,ridge+1,"torch")
     end
-    for c = left, right do
-        if PutCell(c, floorRow, wallId) then placed = placed + 1 end
-    end
-    return placed
+    return {slot=slot,col=center,floorRow=floorRow,left=center-half,right=center+half,outerLeft=lo,outerRight=hi,
+        width=half*2+1,roofTop=ridge,placed=placed,cleared=cleared,filled=filled,wallThickness=0,wallHeight=0}
 end
--- 建一侧石墙：从 innerCol 起按 dir 方向加厚，共 thick 列、height 格高
--- 墙顶靠外那一列（离房子最远的一列）再插一根火把：火把是非实心照明方块，
--- restsOnSolid 要求脚下是实心，墙顶那块石头正好当底座。
-local function BuildWallSide(innerCol, dir, floorRow, up, thick, height, stoneId, torchId)
-    local placed = 0
-    for k = 0, thick - 1 do
-        local c = innerCol + dir * k
-        for hh = 1, height do
-            if PutCell(c, floorRow + up * hh, stoneId) then placed = placed + 1 end
-        end
-    end
-    if torchId ~= nil and torchId > 0 then
-        local outerCol = innerCol + dir * (thick - 1)
-        if PutCell(outerCol, floorRow + up * (height + 1), torchId) then placed = placed + 1 end
-    end
-    return placed
-end
--- 生成单座基地：slot 1 = 对抗左 / 合作唯一，slot 2 = 对抗右
-local function BuildOne(slot, centerCol)
-    local cols = B.Cols()
-    local rows = B.Rows()
-    local up = UpSign()
-    local cfg = B.Config() or {}
-    local sb = cfg.StarterBase or {}
-    local width = CfgInt(sb, "HouseWidth", 9, 5, 21)
-    local wallH = CfgInt(sb, "HouseWallHeight", 4, 2, 12)
-    local overhang = CfgInt(sb, "RoofOverhang", 1, 0, 3)
-    local gap = CfgInt(sb, "Gap", 5, 1, 16)
-    local thick = CfgInt(sb, "WallThickness", 2, 1, 6)
-    local wallHgt = CfgInt(sb, "WallHeight", 8, 8, 24)
-    local wallTorch = CfgBool(sb, "WallTorch", true)
-    -- 火把没注册就干脆不插（不能用 PickId 的兜底，否则会在墙顶放一块圆石）
-    local torchId = 0
-    if wallTorch then
-        local id = IdOf("torch")
-        if id > 0 then torchId = id end
-    end
-    local half = math.floor((width - 1) / 2)
-    local left = centerCol - half
-    local right = left + width - 1
-    -- 围墙位置：+1 = 只建右侧（朝地图中间），-1 = 只建左侧，0 = 两侧都建
-    local wallSide = 0
-    if B.Formation() == "versus" then
-        wallSide = (slot == 1) and 1 or -1
-    end
-    local innerLeft = left - gap - 1
-    local innerRight = right + gap + 1
-    local outerLeft, outerRight
-    if wallSide == 1 then
-        outerLeft = left
-        outerRight = innerRight + thick - 1
-    elseif wallSide == -1 then
-        outerLeft = innerLeft - thick + 1
-        outerRight = right
-    else
-        outerLeft = innerLeft - thick + 1
-        outerRight = innerRight + thick - 1
-    end
-    if outerLeft < 0 or outerRight > cols - 1 then return nil end
-    local floorRow = MedianFloor(outerLeft, outerRight)
-    if floorRow == nil then return nil end
-    -- 基地要离地图上边界留够最高的构件（房子墙 / 围墙取大者），再留 2 格余量；
-    -- 围墙 8 格高以后，旧判据（按房子 4 格算）会让墙顶捅出地图被截断。
-    local reach = math.max(wallH, wallHgt) + 2
-    if floorRow < reach or floorRow > rows - 3 then return nil end
-    local cleared, filled = Flatten(outerLeft, outerRight, floorRow, up)
-    local stoneId = PickId("stone", "cobblestone")
-    local dirtId = PickId("dirt", "stone")
-    -- 门开在朝院子的一侧：对抗模式朝中间，合作模式朝左
-    local doorSide = (wallSide == 0) and -1 or wallSide
-    local box = { left = left, right = right, wallH = wallH, overhang = overhang, doorSide = doorSide }
-    local placed = BuildHouse(box, floorRow, up)
-    -- 院内地面统一铺泥土（房子地板已由 BuildHouse 铺木板）
-    for c = outerLeft, outerRight do
-        if c < left or c > right then
-            if PutCell(c, floorRow, dirtId) then placed = placed + 1 end
-        end
-    end
-    if wallSide ~= -1 then
-        placed = placed + BuildWallSide(innerRight, 1, floorRow, up, thick, wallHgt, stoneId, torchId)
-    end
-    if wallSide ~= 1 then
-        placed = placed + BuildWallSide(innerLeft, -1, floorRow, up, thick, wallHgt, stoneId, torchId)
-    end
-    return {
-        slot = slot, col = centerCol, floorRow = floorRow,
-        left = left, right = right, outerLeft = outerLeft, outerRight = outerRight,
-        width = width, wallHeight = wallHgt, wallThickness = thick, gap = gap,
-        wallSide = wallSide, wallHeightHouse = wallH, roofTop = wallH + 1,
-        doorSide = doorSide, placed = placed, cleared = cleared, filled = filled,
-    }
-end
--- 自然结构禁建区：基地（房子 + 间隔 + 围墙）左右再各外扩 margin 格
--- ★ 只算几何、不碰方块。群系模组的"自然结构计划"在基地铺好之前就要定列，
---   所以这里必须和 BuildOne 的 outerLeft / outerRight 用完全同一套公式，
---   否则禁建区和真正建出来的墙会错位（墙先被村庄顶掉就是这么来的）。
+-- 天然结构避开营地及外沿。
 function B.KeepOutRanges(margin)
     local cols = B.Cols()
     if cols == nil or cols < 8 then return {} end
     local cfg = B.Config() or {}
     local sb = cfg.StarterBase or {}
-    local width = CfgInt(sb, "HouseWidth", 9, 5, 21)
-    local gap = CfgInt(sb, "Gap", 5, 1, 16)
-    local thick = CfgInt(sb, "WallThickness", 2, 1, 6)
+    local width = CfgInt(sb, "HouseWidth", 9, 7, 15) -- 棚顶宽度
+    local gap = CfgInt(sb, "Gap", 2, 1, 6) -- 两侧预留空间
+    local thick = 0 -- 开放边缘
     local edge = CfgInt(sb, "EdgeMargin", 2, 0, 16)
     local half = math.floor((width - 1) / 2)
     margin = math.max(0, math.floor(tonumber(margin) or 0))
     local centers
     if B.Formation() == "versus" then
-        centers = { edge + half, cols - 1 - edge - half }
+        centers = { edge + half + gap, cols - 1 - edge - half - gap }
     else
         centers = { math.floor(cols / 2) }
     end
@@ -262,11 +179,12 @@ function B.BuildStarterBases(st)
     local cfg = B.Config() or {}
     local sb = cfg.StarterBase or {}
     local margin = CfgInt(sb, "EdgeMargin", 2, 0, 16)
-    local width = CfgInt(sb, "HouseWidth", 9, 5, 21)
+    local width = CfgInt(sb, "HouseWidth", 9, 7, 15) -- 棚顶宽度
     local half = math.floor((width - 1) / 2)
     local centers = {}
     if B.Formation() == "versus" then
-        centers = { margin + half, cols - 1 - margin - half }
+        local span=half+CfgInt(sb,"Gap",2,1,6) -- 含施工带的半宽
+        centers = { margin+span, cols-1-margin-span }
     else
         centers = { math.floor(cols / 2) }
     end
@@ -403,7 +321,7 @@ function B.StarterSpawnPoint(base, col)
         originY = tonumber(GridGrid.originY) or 0
     end
     local topY = (up > 0) and (originY + (floorRow + 1) * unit) or (originY + floorRow * unit)
-    return x, topY + up * unit * 0.7
+    return x, topY + up * unit * 0.04
 end
 MCF_LOAD_TRACE = MCF_LOAD_TRACE or {}
 MCF_LOAD_TRACE["bloodmoon_starter_base"] = true

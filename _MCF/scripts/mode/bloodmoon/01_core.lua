@@ -7,11 +7,9 @@ Grid = Grid or {}
 Grid.Bloodmoon = Grid.Bloodmoon or {}
 local B = Grid.Bloodmoon
 local GridGrid = Grid.Grid
-
 B.TAG_PREFIX = "bm_"
 B.FPS = 25
 B.ready = false
-
 -- 配置表（config/bloodmoon.lua 加载后挂在 Mode.config.Bloodmoon.config）
 function B.Config()
     local mc = (type(Mode) == "table" and type(Mode.config) == "table") and Mode.config.Bloodmoon or nil
@@ -19,13 +17,11 @@ function B.Config()
     if mc ~= nil and type(mc.Config) == "table" then return mc.Config end
     return {}
 end
-
 -- 当前局详情（data.mcfDetail，投票结算写入）
 function B.Detail()
     if type(data) == "table" and type(data.mcfDetail) == "table" then return data.mcfDetail end
     return {}
 end
-
 -- 详情数值：缺省 → Mode.config.Bloodmoon 默认值 → 兜底
 function B.DetailNumber(key, defaultKey, fallback)
     local d = B.Detail()
@@ -49,7 +45,6 @@ function B.DetailString(key, defaultKey, fallback)
     end
     return fallback
 end
-
 -- 共享状态容器（data.mcfBloodmoon）
 function B.Shared(create)
     if type(data) ~= "table" then return nil end
@@ -61,7 +56,6 @@ function B.Shared(create)
     end
     return st
 end
-
 -- 是否结算端（房主 / 单人）
 function B.IsAuthority()
     if type(Grid.Api) == "table" and type(Grid.Api.IsSyncHost) == "function" then
@@ -74,7 +68,6 @@ function B.IsAuthority()
     end
     return true
 end
-
 function B.Log(...)
     if type(Log) == "function" then
         local parts = {}
@@ -82,7 +75,6 @@ function B.Log(...)
         MCF_Invoke(Log, "[MCF.Bloodmoon] " .. table.concat(parts, " "))
     end
 end
-
 -- 本脚本内的共同事件出口：所有端（含发起者）都在回调里执行同一段确定性逻辑。
 -- 不提供"发送失败就本地直接结算"旁路，否则网络包丢/延迟时各端会分叉。
 function B.SendCommon(eventName, payload)
@@ -94,7 +86,6 @@ function B.SendCommon(eventName, payload)
     end
     return true
 end
-
 -- 发给人物脚本（_MCF_actors）的共同事件；载荷仍按 SendScriptEvent 的 Lua 字面量要求 %q。
 function B.SendActorEvent(eventName, payload)
     if type(SendScriptEvent) ~= "function" then return false end
@@ -106,7 +97,6 @@ function B.SendActorEvent(eventName, payload)
     end
     return true
 end
-
 -- 本机客户端槽号 / 本机主人物编号（只读共同花名册）
 function B.LocalClientIndex()
     if type(GetLocalClientIndex) == "function" then
@@ -134,7 +124,6 @@ function B.IsNightPhase(phase)
     local p = phase or (st ~= nil and st.phase) or ""
     return p == "night" or p == "bloodmoon"
 end
-
 -- 网格尺寸
 function B.Cols()
     return tonumber(GridGrid and GridGrid.columns) or 160
@@ -142,7 +131,6 @@ end
 function B.Rows()
     return tonumber(GridGrid and GridGrid.rows) or 96
 end
-
 -- 世界坐标 -> 格坐标
 function B.CellOf(x, y)
     if GridGrid ~= nil and type(GridGrid.CellFromWorld) == "function" then
@@ -161,19 +149,39 @@ function B.WorldOf(col, row)
 end
 -- 该格是否有方块（读世界方块表）
 function B.BlockNameAt(col, row)
+    if Blocks and Blocks.At and Blocks.byId then
+        local def=Blocks.byId[Blocks.At(col,row)] -- 直接复用当前维度的注册表
+        return def and def.name or ""
+    end
     if type(Grid.Api) == "table" and type(Grid.Api.GetBlockAt) == "function" then
         local ok, res = MCF_Invoke(Grid.Api.GetBlockAt, col, row)
         if ok and type(res) == "table" and res.ok then return tostring(res.data or "") end
     end
     return ""
 end
-function B.IsSolid(col, row)
-    local name = B.BlockNameAt(col, row)
-    return name ~= "" and name ~= "air"
+-- 按注册表识别流体，源格与流动形态共用属性。
+function B.Liquid(col,row)
+    local id=Blocks and Blocks.At and Blocks.At(col,row) -- 地图中的类型
+    local def=id and Blocks.byId and Blocks.byId[id] -- 实际定义
+    if def then return def.liquid end
+    if id==0 then return nil end
+    local name=B.BlockNameAt(col,row) -- 旧接口只提供名字
+    return name:match('^(water)') or name:match('^(lava)')
 end
--- 某格"顶面之上"的世界坐标（脚底口径）：刷怪落点 / 垫方块校验都用它
--- 旧版直接用 WorldOf(格中心) 会把怪刷在地面方块里面（脚底陷半格），
--- 于是脚格取整落到脚下那块实心地面上，AI 会把自己脚下的地板当成挡路方块来拆。
+-- 将实际碰撞与格子占用分开。
+function B.IsSolid(col,row)
+    if not col or not row then return false end
+    if Blocks and Blocks.IsSolid then return Blocks.IsSolid(col,row)==true end
+    local name=B.BlockNameAt(col,row) -- 无物理模块时的兼容值
+    return name~="" and name~="air" and name~="torch" and name~="ladder" and not B.Liquid(col,row)
+end
+-- 当前格实例。
+function B.CellId(c,r)
+    local edits=data and data.mcfBlockEdits -- 同步地图回放的最终改动表
+    local e=edits and Blocks.EditKey and edits[Blocks.EditKey(0,c,r)] -- 主世界改动记录
+    return tonumber(e and e.frame) or 0
+end
+-- 支撑块顶面站位。
 function B.StandPoint(col, row, lift)
     local unit = B.Unit()
     local up = (type(B.UpSign) == "function") and B.UpSign() or -1
@@ -202,7 +210,6 @@ function B.SurfaceRow(col)
     local rows = B.Rows()
     return math.floor(rows * 0.62)
 end
-
 -- 单位：一格世界像素（物理层口径：unit = 一格宽）
 function B.Unit()
     if type(GridGrid) == "table" and type(GridGrid.cellSize) == "number" then return GridGrid.cellSize end
@@ -211,7 +218,6 @@ function B.Unit()
     end
     return 1
 end
-
 -- 难度倍率
 function B.DiffMul()
     local cfg = B.Config()
@@ -219,7 +225,6 @@ function B.DiffMul()
     local table_ = cfg.Difficulty or {}
     return table_[diff] or table_.normal or { hp = 1, dmg = 1, speed = 1, reward = 1, count = 1 }
 end
-
 -- 目标波次（0 = 无尽）
 function B.TargetWaves()
     local w = B.DetailNumber("waves", "DefaultWaves", 10)
@@ -241,7 +246,6 @@ end
 function B.Formation()
     return B.DetailString("formation", "DefaultFormation", "coop")
 end
-
 MCF_LOAD_TRACE = MCF_LOAD_TRACE or {}
 MCF_LOAD_TRACE["bloodmoon_core"] = true
 return B

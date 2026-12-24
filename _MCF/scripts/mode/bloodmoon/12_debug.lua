@@ -78,7 +78,7 @@ function B.OnDebugEvent(params)
                 local col = math.max(1, B.Cols() - 6)
                 vent = { col = col, row = B.SurfaceRow(col) }
             end
-            B.RequestSpawn("bm_boss", vent, 1, tonumber(st.night) or 1)
+            B.RequestSpawn("bm_boss", vent, 1, tonumber(st.night) or 1,true)
             B.Log("debug boss requested")
         end
         B.NotifyText("bm_debug_boss", "Debug: Bloodmoon Commander summoned", "bm_debug")

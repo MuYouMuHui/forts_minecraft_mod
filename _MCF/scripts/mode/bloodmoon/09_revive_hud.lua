@@ -14,7 +14,6 @@ function B.RevivePlayer(pid)
     local payload = string.format("%d|%d", pidN, seq)
     return B.SendActorEvent("MCF_BmDawnRevive", payload)
 end
-
 -- 日出全队复活：结算端按玩家编号升序逐个发强制复活共同事件。
 -- 载荷 "pid|seq"，seq 必须大于记录里的 reviveSeq（V.OnBloodmoonRevive 靠它去重）。
 function B.BroadcastReviveAll()
@@ -210,9 +209,6 @@ function B.PhaseToast()
         local name = EnText(key, PHASE_EN[st.phase] or tostring(st.phase or "?"))
         local fallback = string.format(EnText("bm_hud_stage", "Night %d · %s"), tonumber(st.night) or 1, name)
         pcall(MCF_DuiToast, key, "mcf_bm_phase", fallback, 2.5)
-    end
-    if st.phase == "dawn" and st.finished ~= true then
-        B.BroadcastReviveAll()
     end
 end
 function B.ResetHud()

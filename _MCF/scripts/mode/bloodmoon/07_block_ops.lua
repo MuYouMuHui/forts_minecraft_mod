@@ -7,16 +7,14 @@
 Grid = Grid or {}
 Grid.Bloodmoon = Grid.Bloodmoon or {}
 local B = Grid.Bloodmoon
-
 -- 白天保护：只有 night / bloodmoon 阶段才允许拆
 function B.IsBlockProtected()
     local st = B.Shared(false)
     if st == nil then return true end
     return not (st.phase == "night" or st.phase == "bloodmoon")
 end
-
--- 方块基础血量（难度 / 加固城墙强化都会放大）
-function B.BlockMaxHp(col, row)
+-- 基础耐久按材质计算，加固只提升可承伤量。
+function B.BlockMaxHp(col, row,raw)
     local base = 18
     local name = B.BlockNameAt(col, row)
     if name ~= "" then
@@ -27,10 +25,10 @@ function B.BlockMaxHp(col, row)
         elseif string.find(name, "plank") or string.find(name, "log") then base = 22
         end
     end
+    if raw then return base end
     local mul = 1 + (tonumber(B.BuffValue and B.BuffValue("wall_hp")) or 0)
     return math.floor(base * mul + 0.5)
 end
-
 -- 裂纹显示
 -- 拆墙进度（wallHp）在 data 里全端一致，所以"裂到第几阶段"各端自己就能算，
 -- 不需要再多发一条同步包；画的时候直接走挖掘模块现成的远程裂纹通道
@@ -94,7 +92,8 @@ function B.RefreshCracks(frame)
         local sCol, sRow = string.match(tostring(key), "^(%-?%d+),(%-?%d+)$")
         local col, row = tonumber(sCol), tonumber(sRow)
         if col ~= nil and row ~= nil then
-            local stage = B.CrackStage(col, row, hp)
+            local same=st.wallStamp and st.wallStamp[key]==B.CellId(col,row) -- 补墙后旧裂纹不续期
+            local stage=same and B.CrackStage(col,row,hp) or -1 -- 本格有效裂纹等级
             if stage >= 0 and B.PaintCrack(col, row, stage) then n = n + 1 end
         end
     end
@@ -153,6 +152,9 @@ function B.ApplyBlockDamage(col, row, dmg, mobId, allowBreak, allowMobDig)
         if col < 2 or col > cols - 3 then return false end
         local key = tostring(math.floor(col)) .. "," .. tostring(math.floor(row))
         st.wallHp = st.wallHp or {}
+        st.wallStamp=st.wallStamp or {}
+        local stamp=B.CellId(col,row) -- 当前墙的共同编辑帧
+        if st.wallStamp[key]~=stamp then st.wallHp[key]=nil;st.wallStamp[key]=stamp end
         local hp = tonumber(st.wallHp[key])
         if hp == nil then hp = B.BlockMaxHp(col, row) end
         hp = hp - math.max(0, tonumber(dmg) or 0)
@@ -162,7 +164,7 @@ function B.ApplyBlockDamage(col, row, dmg, mobId, allowBreak, allowMobDig)
             B.PaintCrack(col, row, B.CrackStage(col, row, hp))
             return false
         end
-        st.wallHp[key] = nil
+        st.wallHp[key],st.wallStamp[key] = nil,nil
         B.PaintCrack(col, row, -1)
         if allowBreak ~= true then return false end
         local frame = math.floor(tonumber(data and data.mcfFrame) or 0)
@@ -179,7 +181,6 @@ function B.ApplyBlockDamage(col, row, dmg, mobId, allowBreak, allowMobDig)
     if type(B.InBmDim) == "function" then return B.InBmDim(0, Run) == true end
     return Run()
 end
-
 -- 按 id 找场上怪物记录（data.mcfMobs.list；各端 id 一致，读到的随身泥土也一致）
 local function MobRec(id)
     local box = (type(data) == "table") and data.mcfMobs or nil
@@ -197,7 +198,7 @@ end
 function B.DigDamage(col, row, tool)
     col, row = tonumber(col), tonumber(row)
     if col == nil or row == nil then return nil end
-    local maxHp = B.BlockMaxHp(col, row)
+    local maxHp = B.BlockMaxHp(col, row,true) -- 强化前的耐久
     if maxHp == nil or maxHp <= 0 then return nil end
     if type(Blocks) ~= "table" or type(Blocks.Mining) ~= "table" then return nil end
     if type(Blocks.Mining.HardnessAt) ~= "function" then return nil end
@@ -228,40 +229,49 @@ function B.DigDamage(col, row, tool)
     local dmg = math.max(1, math.ceil(maxHp / hits))
     return dmg
 end
-
--- 单格拆墙共同事件：params = "col|row|dmg|mobId[|u]"，第 5 段 u=1 表示脱困解锁挖队友放置块
+-- 按共同帧复核施工者、目标格和操作间隔，不使用本机临时格编号。
+local function WorkReady(rec,col,row,when,stamp)
+    if not rec or not rec.bmTag or not rec.alive or (rec.dim or 0)~=0 or B.IsBlockProtected() then return false end
+    local f=data.mcfFrame or 0 -- 到达帧
+    local cfg=B.Config().AI.Squad -- 施工限制
+    if not when or f<when or f-when>cfg.WorkTTL or when<(rec.bmNextWork or 0) then return false end
+    if col<2 or col>B.Cols()-3 or row<1 or row>=B.Rows()-1 or stamp~=B.CellId(col,row) then return false end
+    local c,r=B.FeetCell(rec.x,rec.y) -- 最新站位
+    return c and math.abs(c-col)<=1 and math.abs(r-row)<=2 and math.abs(B.CellCenterX(col)-rec.x)<=cfg.Reach*B.Unit()
+end
+-- 伤害按当前工具与兵种计算，迟到的请求不能命中新墙。
 function B.OnBlockHitEvent(packet)
-    local sCol, sRow, sDmg, mob, uFlag = string.match(tostring(packet or ""),
-        "^([%-%d]+)|([%-%d]+)|([%-%d%.]+)|?([%w_%-]*)|?(%d*)$")
-    local col, row = tonumber(sCol), tonumber(sRow)
-    local dmg = tonumber(sDmg)
-    if col == nil or row == nil or dmg == nil then return false end
-    local mobId = mob ~= nil and mob ~= "" and mob or "bm"
-    local unlock = (uFlag == "1")
-    local frame = math.floor(tonumber(data and data.mcfFrame) or 0)
-    if type(B.MarkDigClaim) == "function" then B.MarkDigClaim(col, row, mobId, frame) end
-    B.ApplyBlockDamage(col, row, dmg, mobId, true, unlock)
-    return true
+    local sc,sr,mob,flag,sf,stamp,id=tostring(packet):match("^(%d+)|(%d+)|(mob_%d+)|([01])|(%d+)|(%d+)|(%d+)$") -- 格、施工者、权限、时间与材料
+    if not id then return false end
+    local c,r,f=tonumber(sc),tonumber(sr),tonumber(sf) -- 施工作业参数
+    -- 主世界共同格校验。
+    local function Hit()
+        local rec=MobRec(mob) -- 发起者
+        if not WorkReady(rec,c,r,f,tonumber(stamp)) or Blocks.At(c,r)~=tonumber(id) then return false end
+        local ai=B.Config().AI -- 攻城节奏
+        local unlock=flag=="1" -- 脱困许可
+        if not B.CanMobDigCell(c,r,mob,unlock) or not B.DigClaimFree(c,r,mob,data.mcfFrame,ai.Dig.ClaimFrames) then return false end
+        local spec=B.KindCfg(rec.tag) -- 当前工具倍率
+        local amount=B.DigDamage(c,r,rec.bmTool) or spec.dmg*ai.Dig.DamageMul -- 单击拆除量
+        rec.bmNextWork=f+math.max(1,math.floor(ai.Dig.Interval*B.FPS))
+        B.MarkDigClaim(c,r,mob,data.mcfFrame)
+        B.ApplyBlockDamage(c,r,math.max(1,math.floor(amount*spec.digMul+0.5)),mob,true,unlock)
+        local st=B.Shared(false) -- 按真实命中续期
+        local state=st.nav and st.nav.states[mob] -- 该怪的行动进度
+        if state then state.lastDigFrame=data.mcfFrame;state.actFrames=0 end
+        return true
+    end
+    return B.InBmDim(0,Hit)==true
 end
-
--- 结算端发起单格拆墙；allowMobDig=true 时在共同事件里允许挖其他僵尸放置的方块
-function B.RequestBlockHit(col, row, dmg, mobId, allowMobDig)
-    if not B.IsAuthority() then return false end
-    if B.IsBlockProtected() then return false end
-    col, row = tonumber(col), tonumber(row)
-    if col == nil or row == nil then return false end
-    local safeMob = tostring(mobId or "bm"):gsub("[^%w_%-]", "_")
-    local tail = (allowMobDig == true) and "|1" or ""
-    local packet = string.format("%d|%d|%d|%s%s", math.floor(col), math.floor(row),
-        math.max(1, math.floor(tonumber(dmg) or 1)), safeMob, tail)
-    return B.SendCommon("MCF_BmBlockHit", packet)
+-- 发件箱只携带施工意图。
+function B.RequestBlockHit(col,row,dmg,mobId,allowMobDig)
+    if not B.IsAuthority() or B.IsBlockProtected() or not B.CanMobDigCell(col,row,mobId,allowMobDig) then return false end
+    return B.SendCommon("MCF_BmBlockHit",string.format("%d|%d|%s|%d|%d|%d|%d",col,row,mobId,allowMobDig and 1 or 0,data.mcfFrame,B.CellId(col,row),Blocks.At(col,row)))
 end
-
--- 兼容旧调用名
+-- 兼容旧的单格入口。
 function B.DamageBlock(col, row, dmg, mobId, allowMobDig)
     return B.RequestBlockHit(col, row, dmg, mobId, allowMobDig)
 end
-
 -- 范围拆墙共同事件：params = "c1,r1;c2,r2|dmg"
 function B.OnBlockSlamEvent(packet)
     local sCells, sDmg = string.match(tostring(packet or ""), "^([%d,;%-]+)|([%-%d%.]+)$")
@@ -277,7 +287,6 @@ function B.OnBlockSlamEvent(packet)
     end
     return n > 0
 end
-
 -- Boss 重击：范围拆墙（以格中心为圆心，曼哈顿半径内的方块各吃一次伤害）
 -- 结算端把所有受影响格压成一条事件，避免单帧占满 SendEventLater 队列。
 function B.SlamBlocks(centerCol, centerRow, radius, dmg)
@@ -301,7 +310,6 @@ function B.SlamBlocks(centerCol, centerRow, radius, dmg)
     if not B.SendCommon("MCF_BmBlockSlam", packet) then return 0 end
     return #cells
 end
-
 -- 保护期 / 夜晚状态查询（给 AI 用：被保护时僵尸只贴墙不挥爪）
 function B.CanBreakBlocks()
     return not B.IsBlockProtected()
@@ -313,6 +321,7 @@ function B.PlaceCfg()
     local pc = (type(ai) == "table" and type(ai.Place) == "table") and ai.Place or {}
     return {
         Enabled = pc.Enabled ~= false,
+        Infinite = pc.Infinite == true, -- 无限放置：跳过随身方块扣减与数量校验
         Block = (type(pc.Block) == "string" and pc.Block ~= "") and pc.Block or "cobblestone",
         Interval = tonumber(pc.Interval) or 0.6,
         MaxPerMob = math.max(0, math.floor(tonumber(pc.MaxPerMob) or 0)),
@@ -329,9 +338,9 @@ local function BodyHitsCell(px, py, unit, up, col, row)
     local lowY = math.min(top, top - up * unit)
     local highY = math.max(top, top - up * unit)
     local feet = tonumber(py) or 0
-    local head = feet - up * unit * 1.8
-    if math.max(feet, head) < lowY or math.min(feet, head) > highY then return false end
-    return math.abs((tonumber(px) or 0) - cx) < unit * 0.6
+    local head = feet + up * unit * 1.75 -- 头部边界
+    if math.max(feet, head) <= lowY+0.01*unit or math.min(feet, head) >= highY-0.01*unit then return false end
+    return math.abs((tonumber(px) or 0) - cx) < unit * 0.66
 end
 function B.CellBlockedByBody(col, row, ignoreMobId)
     local unit = B.Unit()
@@ -339,7 +348,7 @@ function B.CellBlockedByBody(col, row, ignoreMobId)
     local players = (type(data) == "table" and type(data.mcfPlayers) == "table") and data.mcfPlayers.byId or nil
     if type(players) == "table" then
         for _, rec in pairs(players) do
-            if type(rec) == "table" and rec.vitals ~= nil and rec.vitals.dead ~= true
+            if type(rec) == "table" and rec.online~=false and rec.retired~=true and (rec.worldIndex or 0)==0 and rec.x and rec.y and (not rec.vitals or not rec.vitals.dead)
                 and BodyHitsCell(rec.x, rec.y, unit, up, col, row) then
                 return true
             end
@@ -349,7 +358,7 @@ function B.CellBlockedByBody(col, row, ignoreMobId)
     local list = (type(box) == "table") and box.list or nil
     if type(list) == "table" then
         for _, rec in pairs(list) do
-            if type(rec) == "table" and rec.alive ~= false then
+            if type(rec) == "table" and rec.alive ~= false and (rec.dim or 0)==0 then
                 local isSelf = ignoreMobId ~= nil and tostring(rec.id or "") == tostring(ignoreMobId)
                 if not isSelf and BodyHitsCell(rec.x, rec.y, unit, up, col, row) then
                     return true
@@ -390,8 +399,12 @@ end
 -- 只读查看下一块要放什么（在结算端填放置请求载荷用，不改共享状态）
 function B.PackPeek(rec)
     if type(rec) ~= "table" then return nil end
-    if (tonumber(rec.bmDirt) or 0) <= 0 then return nil end
     local pack = rec.bmPack
+    if B.PlaceCfg().Infinite then -- 无限放置：随身空了也永远有料
+        if type(pack) == "table" and type(pack[1]) == "string" and pack[1] ~= "" then return pack[1] end
+        return FallbackPackName()
+    end
+    if (tonumber(rec.bmDirt) or 0) <= 0 then return nil end
     if type(pack) == "table" and type(pack[1]) == "string" and pack[1] ~= "" then
         return pack[1]
     end
@@ -455,20 +468,20 @@ function B.RequestBlockPlace(col, row, mobId, opts)
     local safeMob = tostring(mobId or "bm"):gsub("[^%w_%-]", "_")
     if pc.MaxPerMob > 0 and B.MobPlacedCount(st, safeMob) >= pc.MaxPerMob then return false end
     local rec = MobRec(safeMob)
-    if rec ~= nil and rec.bmDirt ~= nil and (tonumber(rec.bmDirt) or 0) <= 0 then return false end
+    if not pc.Infinite and rec ~= nil and rec.bmDirt ~= nil and (tonumber(rec.bmDirt) or 0) <= 0 then return false end
     if B.CellBlockedByBody(col, row, tower and safeMob or nil) then return false end
     local want = (type(opts) == "table" and type(opts.block) == "string") and opts.block or ""
     if B.PlaceableItemId(want) <= 0 then want = pc.Block end
     if B.PlaceableItemId(want) <= 0 then want = "dirt" end
     want = string.gsub(want, "[^%w_]", "")
     if want == "" then want = "dirt" end
-    local packet = string.format("%d|%d|%s|%s", col, row, want, safeMob)
+    if not rec or not rec.alive or want~=B.PackPeek(rec) then return false end
+    local packet=string.format("%d|%d|%s|%s|%d|%d|%d",col,row,want,safeMob,tower and 1 or 0,data.mcfFrame,B.CellId(col,row)) -- 放置方式与地形快照
     return B.SendCommon("MCF_BmBlockPlace", packet)
 end
 -- 垫方块共同事件：各端同帧扣随身方块并立即写入权威方块表（下一包事件立即可见空格/占用）
 function B.OnBlockPlaceEvent(packet)
-    local sCol, sRow, sName, sMob = string.match(tostring(packet or ""),
-        "^([%-%d]+)|([%-%d]+)|([%w_]+)|?([%w_%-]*)$")
+    local sCol,sRow,sName,sMob,flag,sf,stamp=tostring(packet):match("^(%d+)|(%d+)|([%w_]+)|(mob_%d+)|([01])|(%d+)|(%d+)$") -- 同步放置意图
     local col, row = tonumber(sCol), tonumber(sRow)
     local blockName = tostring(sName or "")
     if col == nil or row == nil or blockName == "" then return false end
@@ -484,12 +497,18 @@ function B.OnBlockPlaceEvent(packet)
         if pc.MaxPerMob > 0 and B.MobPlacedCount(st, mob) >= pc.MaxPerMob then return false end
         if B.BlockNameAt(col, row) ~= "" then return false end
         local rec = MobRec(mob)
-        if rec ~= nil and rec.bmDirt ~= nil and (tonumber(rec.bmDirt) or 0) <= 0 then return false end
-        local blockId = B.PlaceableItemId(blockName)
-        if blockId <= 0 and type(Blocks) == "table" and type(Blocks.IdOf) == "function" then
-            blockId = tonumber(Blocks.IdOf(pc.Block)) or 0
-            blockName = pc.Block
-        end
+        if not WorkReady(rec,col,row,tonumber(sf),tonumber(stamp)) or rec.grounded==false or B.PackPeek(rec)~=blockName then return false end
+        local tower=flag=="1" -- 脚下垫高
+        local c,r=B.FeetCell(rec.x,rec.y) -- 当前脚格
+        local up=B.UpSign() -- 重力反方向
+        if not B.SolidAt(c,r-up) or B.CellBlockedByBody(col,row,tower and mob or nil) then return false end
+        if tower then
+            if c~=col or r~=row or math.abs(rec.x-B.CellCenterX(c))>0.30*B.Unit() then return false end
+            for i=1,2 do
+                if B.SolidAt(c,r+i*up) or B.Liquid(c,r+i*up) or B.CellBlockedByBody(c,r+i*up,mob) then return false end
+            end
+        elseif math.abs(c-col)~=1 or (row~=r and row~=r-up) or B.SolidAt(col,row+up) or B.SolidAt(col,row+up*2) then return false end
+        local blockId=B.PlaceableItemId(blockName) -- 背包首件对应的固体
         if blockId <= 0 or type(Blocks.Place) ~= "function" then return false end
         if Blocks.Place(col, row, blockId) ~= true then return false end
         if type(Grid.BlockSync) == "table" and type(Grid.BlockSync.Remember) == "function" then
@@ -503,12 +522,20 @@ function B.OnBlockPlaceEvent(packet)
         st.bmPlaced = st.bmPlaced or {}
         st.bmPlaced[#st.bmPlaced + 1] = { c = col, r = row, name = blockName, mob = mob }
         st.bmMobBlocks = st.bmMobBlocks or {}
+        st.bmBlockIds=st.bmBlockIds or {}
+        st.bmBlockIds[key]=B.CellId(col,row)
+        st.bmPlaced[#st.bmPlaced].stamp=st.bmBlockIds[key]
         st.bmMobBlocks[key] = blockName
         st.bmMobBy = st.bmMobBy or {}
         st.bmMobBy[key] = mob
         if type(st.wallHp) == "table" then st.wallHp[key] = nil end
         st.blockRev = (tonumber(st.blockRev) or 0) + 1
-        PackTake(rec)
+        if not pc.Infinite then PackTake(rec) end -- 无限放置不消耗随身方块
+        rec.bmNextWork=tonumber(sf)+math.max(1,math.floor(pc.Interval*B.FPS))
+        if tower then
+            local _,y=B.StandPoint(col,row,0) -- 成功后站到新顶面
+            rec.y,rec.vy,rec.grounded=y,0,true
+        end
         B.Log("block placed " .. tostring(col) .. "," .. tostring(row) .. " by " .. mob)
         return true
     end
@@ -520,16 +547,25 @@ function B.RequestItemPickup(mobId)
     if not B.IsAuthority() then return false end
     local safeMob = tostring(mobId or ""):gsub("[^%w_%-]", "_")
     if safeMob == "" then return false end
-    return B.SendCommon("MCF_BmItemPickup", safeMob)
+    local rec=MobRec(safeMob) -- 确认附近有可用材料后才发送
+    local items=data.mcfItems and data.mcfItems.items -- 共同掉落记录
+    if not rec or not rec.alive or not items or not mcf_items_get or not mcf_items_claim then return false end
+    local rr=(B.Config().AI.Pick.Radius*B.Unit())^2 -- 拾取半径平方
+    for i=1,#items do
+        local it=items[i] -- 候选材料
+        if it and it.x and it.y and (it.dim or 0)==(rec.dim or 0) and (it.x-rec.x)^2+(it.y-rec.y)^2<=rr
+            and B.PlaceableItemId(it.item)>0 then return B.SendCommon("MCF_BmItemPickup",safeMob) end
+    end
+    return false
 end
 -- 僵尸拾取方块共同事件：全端在同一共同帧按固定 id 顺序查共享掉落账本，只捡可放置方块放进随身列表。
 function B.OnItemPickupEvent(mobStr)
     local mob = string.match(tostring(mobStr or ""), "^([%w_%-]+)$")
-    if mob == nil then return false end
+    if mob == nil or B.IsBlockProtected() then return false end
     if type(mcf_items_claim) ~= "function" or type(mcf_items_get) ~= "function" then return false end
     local function Run()
         local rec = MobRec(mob)
-        if type(rec) ~= "table" or rec.alive == false then return false end
+        if not rec or not rec.alive or (rec.bmTag~="bm_sapper" and rec.bmTag~="bm_zombie") then return false end
         local cfg = B.Config()
         local ai = (type(cfg) == "table" and type(cfg.AI) == "table") and cfg.AI or {}
         local pickCfg = (type(ai.Pick) == "table") and ai.Pick or {}
@@ -603,7 +639,7 @@ function B.ClearScaffold()
     local list = st.bmPlaced
     st.bmPlaced = {}
     st.bmPlacedCount = 0
-    st.bmMobBlocks = {}
+    st.bmMobBlocks,st.bmBlockIds = {},{}
     st.bmMobBy = {}
     if type(list) ~= "table" or #list == 0 then return 0 end
     local function Run()
@@ -613,7 +649,7 @@ function B.ClearScaffold()
             local col, row = tonumber(cell.c), tonumber(cell.r)
             if col ~= nil and row ~= nil then
                 local name = B.BlockNameAt(col, row)
-                if name ~= "" and name == tostring(cell.name or "") then
+                if name~="" and name==cell.name and cell.stamp~=nil and cell.stamp==B.CellId(col,row) then
                     local key = tostring(math.floor(col)) .. "," .. tostring(math.floor(row))
                     if type(st.wallHp) == "table" then st.wallHp[key] = nil end
                     if RemoveBlockShared(col, row, true, "bloodmoon", "clr:" .. key) then
@@ -631,7 +667,6 @@ function B.ClearScaffold()
     if type(B.InBmDim) == "function" then return tonumber(B.InBmDim(0, Run)) or 0 end
     return Run()
 end
-
 MCF_LOAD_TRACE = MCF_LOAD_TRACE or {}
 MCF_LOAD_TRACE["bloodmoon_block_ops"] = true
 return B

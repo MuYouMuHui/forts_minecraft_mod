@@ -1,13 +1,5 @@
 -- scripts/mode/bloodmoon/06_zombie_ai.lua —— 僵尸 AI：执行寻路计划（走 / 挖 / 垫 / 搭高） + 贴脸攻击 + 刷怪入口
--- 行为链：
---   ① 目标：最近玩家（无限索敌）；没有玩家时走基地中线。
---   ② 贴脸 + 视线通畅 + 同一高度带 → 交 MCFMob.Attack 结算（手持斧头的暴击在 KindCfg 里乘好）。
---   ③ 否则按 05_pathfind 的计划动作执行：
---      walk / stepup / fall → 朝目标格中心走（台阶与落差分给物理）；
---      dig → 站定拍方块（伤害按"玩家空手挖这块要多久"反推，工具对口更快）；
---      place → 站定垫方块；tower → 往自己脚下垫一块，被地面纠正顶上去（贴墙翻越）。
---   ④ 脱困三级阶梯（按连续无进展帧数升级，仅本地状态）：
---      第 0 级正常不挖队友块；第 1 级卡住扩大预算绕远路；第 2 级仍困死解锁挖其他僵尸放置的块。
+-- 共同帧按目标和地形执行计划。
 Grid = Grid or {}
 Grid.Bloodmoon = Grid.Bloodmoon or {}
 local B = Grid.Bloodmoon
@@ -21,46 +13,17 @@ B.AICfg = AICfg
 -- 每种怪的属性（从 config/bloodmoon.lua 读，乘当前难度）
 -- 带 _axe 后缀的是"手持斧头"的僵尸变体：面板同普通僵尸，只是近战伤害乘暴击倍率
 local function KindCfg(tag)
-    local cfg = B.Config()
-    local mul = B.DiffMul()
-    local key = tostring(tag or "bm_zombie")
-    local base = string.gsub(key, "_axe$", "")
-    if base == "bm_boss" then
-        local c = cfg.Boss or {}
-        return {
-            hp = math.floor((tonumber(c.hp) or 520) * (mul.hp or 1) + 0.5),
-            speed = (tonumber(c.speed) or 1.5) * (mul.speed or 1),
-            dmg = (tonumber(c.dmg) or 13) * (mul.dmg or 1),
-            range = tonumber(c.attackRange) or 2.0,
-            interval = tonumber(c.attackInterval) or 1.0,
-        }
-    elseif base == "bm_golem" then
-        local c = cfg.Golem or {}
-        return {
-            hp = math.floor((tonumber(c.hp) or 100) * (mul.hp or 1) + 0.5),
-            speed = (tonumber(c.speed) or 1.2) * (mul.speed or 1),
-            dmg = (tonumber(c.dmg) or 7) * (mul.dmg or 1),
-            range = tonumber(c.attackRange) or 1.8,
-            interval = tonumber(c.attackInterval) or 1.2,
-        }
-    end
-    local c = cfg.Zombie or {}
-    local dmg = (tonumber(c.dmg) or 4) * (mul.dmg or 1)
-    if key ~= base then
-        local ai = AICfg()
-        local tc = (type(ai.Tool) == "table") and ai.Tool or {}
-        dmg = dmg * (tonumber(tc.CritMul) or 1.5)
-    end
-    return {
-        hp = math.floor((tonumber(c.hp) or 20) * (mul.hp or 1) + 0.5),
-        speed = (tonumber(c.speed) or 1.5) * (mul.speed or 1),
-        dmg = dmg,
-        range = tonumber(c.attackRange) or 1.3,
-        interval = tonumber(c.attackInterval) or 1.0,
-    }
+    local cfg,mul=B.Config(),B.DiffMul() -- 模式参数和当前难度
+    local key=tostring(tag or "bm_zombie") -- 含工具的类型
+    local base=key:gsub("_axe$","") -- 基础兵种
+    local c=cfg[cfg.Roster[base] or "Zombie"] -- 兵种面板
+    local dmg=c.dmg*mul.dmg -- 当前近战伤害
+    if key~=base then dmg=dmg*cfg.AI.Tool.CritMul end
+    return {hp=math.floor(c.hp*mul.hp+0.5),speed=c.speed*mul.speed,dmg=dmg,range=c.attackRange,
+        interval=c.attackInterval,armor=c.armor,digMul=c.digMul or 1}
 end
 B.KindCfg = KindCfg
--- 每只怪的本地运行状态（不进 data，不占同步体积）
+-- 个体进度随战局保存。
 local function StateOf(rec, frame)
     local id = tostring(rec.id or "?")
     local st = B.aiState[id]
@@ -108,21 +71,19 @@ local function UpdateEscapeStage(st, rec, row, unit, frame, ai)
     end
     return st.escapeStage
 end
--- 注册怪 def（懒加载：MCFMob 注册表会在重载后清空，每次进局都补一遍）
--- bm_zombie_axe 单独一份 def，是因为近战伤害取自 def.attackDamage（受击端结算），
--- 没办法按单只怪覆盖，只能把"斧头暴击"固化成一条 def。
+-- 固定次序注册各兵种，持斧变体单独设置伤害。
 function B.RegisterMobDefs()
     if type(MCFMob) ~= "table" or type(MCFMob.RegisterHostile) ~= "function" then return false end
     local ai = AICfg()
     local fall = (type(ai.Fall) == "table") and ai.Fall or {}
     local stepDown = math.max(1, math.floor(tonumber(fall.StepDownCells) or 3))
-    local tags = { "bm_zombie", "bm_zombie_axe", "bm_golem", "bm_boss" }
+    local tags = { "bm_zombie", "bm_zombie_axe", "bm_sapper", "bm_scout", "bm_golem", "bm_boss" } -- 行为注册顺序
     for i = 1, #tags do
         local tag = tags[i]
-        if MCFMob.Def(tag) == nil then
+        if not MCFMob.Def(tag) or B.registeredDiff~=B.DiffMul() then
             local kc = KindCfg(tag)
             MCFMob.RegisterHostile(tag, {
-                name = tag,
+                name = tag, armor=kc.armor,
                 skin = "monster_zombie",
                 hp = kc.hp,
                 speed = kc.speed,
@@ -131,7 +92,7 @@ function B.RegisterMobDefs()
                 attackDamage = kc.dmg,
                 attackCooldown = math.max(1, math.floor(kc.interval * 25)),
                 behavior = tag,
-                stepDownCells = stepDown,    -- 允许直接从墙顶跳下来（旧值 3 会站在边缘不敢动）
+                stepDownCells = stepDown+0.05,    -- 允许从墙顶落下
                 roamRange = 999,
                 anims = {
                     idle = "monster_idle_zombie",
@@ -143,360 +104,232 @@ function B.RegisterMobDefs()
             })
         end
         if type(MCFMob.RegisterBehavior) == "function" then
-            MCFMob.RegisterBehavior(tag, function(rec, def, env)
-                return B.ZombieBehavior(rec, def, env)
-            end)
+            MCFMob.RegisterBehavior(tag,B.ZombieBehavior)
         end
     end
+    B.registeredDiff=B.DiffMul()
     return true
 end
--- 计划里某一步作废（方块已没 / 已经垫上 / 额度用完）：直接跳到下一步
-local function SkipAction(rec, plan, def)
-    plan.idx = (tonumber(plan.idx) or 1) + 1
-    rec.wantX = rec.x
-    rec.anim = def.anims.idle
-    return true
+-- 清理失败动作并短暂绕开同一首步，移动或换目标后立即解禁。
+local function Invalidate(rec,st,act,c,r,tc,tr,f)
+    B.plans[rec.id],B.planMiss[rec.id]=nil,nil
+    st.actKey,st.actFrames,st.stuck=nil,0,0
+    if act then
+        if act.kind=="place" or act.kind=="tower" then st.noBuildUntil=f+AICfg().Squad.Retry end
+        st.avoid={kind=act.kind,c=act.c,r=act.r,x=c,y=r,tc=tc,tr=tr,untilF=f+AICfg().Squad.Retry}
+    end
 end
--- 通用 AI：计划执行 + 贴脸攻击
-function B.ZombieBehavior(rec, def, env)
-    if type(rec) ~= "table" or type(def) ~= "table" or type(def.anims) ~= "table" then return end
-    local unit = math.max(1, (env ~= nil and tonumber(env.unit)) or B.Unit())
-    local frame = (env ~= nil and tonumber(env.frame)) or (tonumber(data and data.mcfFrame) or 0)
-    local tag = tostring(rec.tag or def.id or "bm_zombie")
-    local kc = KindCfg(tag)
-    local ai = AICfg()
-    local pcfg = (type(ai.Place) == "table") and ai.Place or {}
-    rec.bmDmg = kc.dmg
-    rec.target = nil -- 只有本帧贴脸攻击时才写入受击目标
-    local st = StateOf(rec, frame)
-    local moved = math.abs((tonumber(rec.x) or 0) - (tonumber(st.lastX) or 0))
-    st.lastX = tonumber(rec.x) or 0
-    -- 目标：最近玩家；没有玩家 → 基地中线（地图中央地表）
-    local pid, px, py = nil, nil, nil
-    if env ~= nil and type(env.nearest) == "function" then
-        local ok, a, b, c = pcall(env.nearest)
-        if ok then pid, px, py = a, b, c end
-    end
-    local tx, ty = px, py
-    if tx == nil or ty == nil then
-        local cols = B.Cols()
-        local midCol = math.floor(cols / 2)
-        tx, ty = B.WorldOf(midCol, B.SurfaceRow(midCol))
-        pid = nil
-    end
-    if tx == nil or ty == nil then
-        rec.anim = def.anims.idle
-        return
-    end
-    local col, row = B.FeetCell(rec.x, rec.y)
-    local tc, tr = B.FeetCell(tx, ty)
-    if col == nil or tc == nil then
-        rec.anim = def.anims.idle
-        return
-    end
-    local dx = tx - rec.x
-    if math.abs(dx) > unit * 0.05 then
-        rec.facing = (dx > 0) and 1 or -1
-    end
-    local dist = math.abs(dx)
-    local dyCells = math.abs((tonumber(ty) or rec.y) - rec.y) / unit
-    local attackPx = kc.range * unit
-    local sight = ai.Sight or {}
-    local reachDy = tonumber(sight.AttackDy) or 2.2
-    -- 贴脸：范围够 + 高度带够 + 中间没有方块挡着，才出刀（隔墙不出刀，交给挖）
-    local clearLine = false
-    if pid ~= nil and dist <= attackPx and dyCells <= reachDy then
-        clearLine = B.LineClear(col, row, tc, tr)
-    end
-    -- 定期发起拾取请求（只有结算端发共同事件，实际拾取在共同事件里全端同步结算）
-    local pickCfg = (type(ai.Pick) == "table") and ai.Pick or {}
-    if pickCfg.Enabled ~= false and (tag == "bm_zombie" or tag == "bm_zombie_axe" or rec.bmTag == "bm_zombie")
-        and B.IsAuthority() and type(B.RequestItemPickup) == "function" then
-        local interval = math.max(4, math.floor(tonumber(pickCfg.RetryFrames) or 12))
-        local slot = tonumber(string.match(tostring(rec.id), "(%d+)$")) or 0
-        if (math.floor(frame) + slot) % interval == 0 then
-            B.RequestItemPickup(rec.id)
+-- 可同时开挖头脚两格；按怪物序号错开，优先接手空闲一格。
+local function DigPair(rec,st,def,f,c,r,x,y,y2,unlock)
+    local ai=AICfg() -- 攻城参数
+    local reach=ai.Squad.Reach -- 横向施工距离
+    local bx=B.CellCenterX(x) -- 目标中心
+    if not bx or math.abs(x-c)>1 or math.abs(bx-rec.x)>reach*B.Unit() then return false end
+    if rec.seq%2==0 and y2 then y,y2=y2,y end
+    local blocked=false -- 两格均被占用时留在外侧
+    for i=1,2 do
+        local dr=(i==1 and y) or y2 -- 正在检查的行
+        if dr and math.abs(dr-r)<=2 and B.CanMobDigCell(x,dr,rec.id,unlock) then
+            blocked=true
+            if B.DigClaimFree(x,dr,rec.id,f,ai.Dig.ClaimFrames) then
+                rec.anim=def.anims.attack
+                if rec.cd<=0 and rec.grounded~=false then
+                    B.MarkDigClaim(x,dr,rec.id,f)
+                    rec.cd=math.max(1,math.floor(ai.Dig.Interval*B.FPS))
+                    if B.IsAuthority() then B.RequestBlockHit(x,dr,nil,rec.id,unlock) end
+                end
+                return true
+            end
         end
     end
-    if clearLine then
-        st.escapeStage = 0
-        st.progFrame = frame
-        rec.target = pid
-        if type(MCFMob) == "table" and type(MCFMob.Attack) == "function" then
-            MCFMob.Attack(rec, def, env, tx)
+    if blocked then st.busy=true end
+    return false
+end
+-- 前方同伴的最小水平间隔。同位置时序号小者先行，后排退到安全支撑面。
+local function LeadDistance(rec,dir,unit)
+    local best=math.huge -- 最近前排距离
+    for _,other in pairs(data.mcfMobs.list) do
+        if other~=rec and other.alive and other.bmTag and other.dim==rec.dim and math.abs(rec.y-other.y)<unit*0.85 then
+            local dx=(other.x-rec.x)*dir/unit -- 有向格距
+            if (dx>0 or (dx==0 and other.seq<rec.seq)) and dx<best then best=dx end
         end
-        rec.bmTargetPid = pid
+    end
+    return best
+end
+-- 将路线转换为物理意图，挖放动作只在共同事件内落地。
+function B.ZombieBehavior(rec,def,env)
+    B.BindNav()
+    local f,unit=env.frame,env.unit -- 共同帧与格宽
+    local ai,kc=AICfg(),KindCfg(rec.tag) -- 攻城规则与兵种属性
+    local st=StateOf(rec,f) -- 按怪物编号保存的进度
+    local pid,tx,ty=env.nearest() -- 目标及其脚底
+    local up=B.UpSign() -- 天空方向
+    rec.target,rec.wantX,rec.anim=nil,rec.x,def.anims.idle
+    local nav=B.Shared(false).nav -- 公平队列中的占位
+    if not B.IsNightPhase() or not tx or not ty then
+        if nav.waiting then nav.waiting[rec.id]=nil end
         return
     end
-    -- 取计划（按本地脱困档位带 detour / allowMobDig；同一帧搜索条数受预算上限保护）
-    local escapeStage = UpdateEscapeStage(st, rec, row, unit, frame, ai)
-    local allowMobDig = (escapeStage >= 2)
-    local detour = (escapeStage >= 1)
-    local plan = B.GetPlan(rec, tx, ty, frame, { detour = detour, allowMobDig = allowMobDig })
-    local act = nil
-    if plan ~= nil then act = B.PlanStep(plan, col, row) end
-    if act == nil then
-        B.plans[tostring(rec.id or "?")] = nil
-        rec.wantX = rec.x
-        rec.anim = def.anims.idle
-        rec.bmTargetPid = pid
+    local c,r=B.FeetCell(rec.x,rec.y) -- 当前脚格
+    local tc,tr=B.FeetCell(tx,ty) -- 目标脚格
+    if not c or not tc then return end
+    local dx=tx-rec.x -- 与目标的水平距离
+    local dir=dx>=0 and 1 or -1 -- 追击方向
+    local speed=kc.speed -- 格每秒
+    if rec.bmTag=="bm_zombie" and B.Shared(false).phase=="bloodmoon" then speed=speed*B.Config().Zombie.bloodmoonSpeedMul end
+    local boss=B.Shared(false).boss -- 蓄力期间保持预警位置
+    if rec.bmTag=="bm_boss" and boss and (boss.chargeAt or boss.slamAt) then rec.anim=def.anims.attack;return end
+    if rec.bmCharging then speed=B.Config().Boss.chargeSpeed end
+    if B.BlockNameAt(c,r)=="cobweb" or B.BlockNameAt(c,r+up)=="cobweb" then speed=speed*ai.WebSpeed end
+    rec.facing,rec.bmDmg,rec.bmTargetPid=dir,kc.dmg,pid
+    if st.pid~=pid then
+        Invalidate(rec,st)
+        st.avoid,st.airX,st.noBuildUntil,st.pid=nil,nil,nil,pid
+    end
+    if st.avoid and (st.avoid.x~=c or st.avoid.y~=r or st.avoid.tc~=tc or st.avoid.tr~=tr or f>=st.avoid.untilF) then st.avoid=nil end
+    if ai.Pick.Enabled and (rec.bmTag=="bm_zombie" or rec.bmTag=="bm_sapper") and rec.bmDirt<ai.Pick.MaxCarry
+        and (f+rec.seq)%ai.Pick.RetryFrames==0 and B.IsAuthority() then B.RequestItemPickup(rec.id) end
+    local gap=LeadDistance(rec,dir,unit) -- 前排占位
+    local spacing=ai.Squad.Spacing -- 保留施工空间
+    local step=speed*unit/B.FPS -- 每帧最大水平位移
+    -- 遵循现有物理碰撞，退后时不踏入坑洞或岩浆。
+    local function Walk(x,free)
+        local diff=x-rec.x -- 目标差
+        if math.abs(diff)<unit*0.015 then return end
+        local side=diff>0 and 1 or -1 -- 行进侧
+        local len=math.min(step,math.abs(diff)) -- 本帧步长
+        if not free and side==dir and rec.grounded~=false then
+            len=math.min(len,(gap-spacing)*unit)
+            if len<0 then
+                local back=c-dir -- 可后撤的支撑列
+                if not (B.SolidAt(back,r-up) or B.SolidAt(back,r-2*up)) or B.SolidAt(back,r)
+                    or B.SolidAt(back,r+up) or B.Liquid(back,r) or B.Liquid(back,r-up) then return end
+                len=math.max(-step,len)
+            end
+        end
+        if math.abs(len)>0.001 then rec.wantX=rec.x+side*len;rec.anim=def.anims.walk end
+    end
+    if math.abs(dx)<=kc.range*unit and math.abs(ty-rec.y)<=ai.Sight.AttackDy*unit and B.LineClear(c,r,tc,tr) then
+        if nav.waiting then nav.waiting[rec.id]=nil end
+        st.escapeStage,st.progFrame=0,f
+        rec.target=pid
+        if MCFMob.Attack(rec,def,env,tx) then
+            rec.bmVictim=pid
+            rec.bmStrike=rec.bmCharging and B.Config().Boss.chargeDamage*B.DiffMul().dmg or kc.dmg
+        end
+        if gap<spacing*0.8 or math.abs(dx)>unit*0.39 then Walk(tx) end
         return
     end
-    -- 冲锋中的 Boss：速度再放开
-    local speed = kc.speed
-    if rec.bmCharging == true then
-        local bc = B.Config().Boss or {}
-        speed = (tonumber(bc.chargeSpeed) or speed * 2) * 1.2
-    end
-    local stepLen = speed * unit / 25
-    -- 非挖掘动作卡在同一步超过约 2 秒没做完（如放置点被队友身体挡住）：弃计划让脱困阶梯接管
-    local actKey = tostring(act.kind) .. ":" .. tostring(plan.idx) .. ":" .. tostring(act.c) .. ":" .. tostring(act.r)
-    if st.actKey ~= actKey then
-        st.actKey = actKey
-        st.actFrames = 1
-    else
-        st.actFrames = (tonumber(st.actFrames) or 0) + 1
-    end
-    if (act.kind == "place" or act.kind == "tower") and st.actFrames > 50
-        or (act.kind == "dig" and st.actFrames > 160) or (act.kind == "jump" and st.actFrames > 45) then
-        B.plans[tostring(rec.id or "?")] = nil
-        rec.wantX = rec.x
-        rec.anim = def.anims.idle
+    if rec.grounded==false then
+        local dest=st.airX or tx -- 空中保持当前落点
+        Walk(dest,true)
         return
     end
-    local function WalkTo(targetX)
-        local delta = targetX - rec.x
-        if math.abs(delta) < unit * 0.06 then
-            rec.wantX = rec.x
+    st.airX=nil
+    local stage=UpdateEscapeStage(st,rec,r,unit,f,ai) -- 绕路和解除临建保护的阶段
+    local unlock=stage>=2 -- 限时允许拆队友临建
+    local front=c+dir -- 当前进攻列
+    st.busy=false
+    if c==tc and (tr-r)*up>=2 and (rec.bmDirt>0 or ai.Place.Infinite==true) and B.PlaceAllowed() and B.SolidAt(c,r-up) then
+        if math.abs(rec.x-B.CellCenterX(c))>unit*0.06 then Walk(B.CellCenterX(c),true);return end
+        if B.SolidAt(c,r+up*2) and not B.Liquid(c,r+up*3) and DigPair(rec,st,def,f,c,r,c,r+up*2,nil,unlock) then return end
+        if B.BlockNameAt(c,r)=="" and not B.Liquid(c,r+up) and not B.SolidAt(c,r+up) and not B.SolidAt(c,r+up*2) and not B.Liquid(c,r+up*2)
+            and not B.CellBlockedByBody(c,r,rec.id) and not B.CellBlockedByBody(c,r+up*2,rec.id)
+            and (ai.Place.MaxPerMob<=0 or B.MobPlacedCount(B.Shared(false),rec.id)<ai.Place.MaxPerMob) then
+            if rec.cd<=0 then
+                rec.cd=math.max(1,math.floor(ai.Place.Interval*B.FPS))
+                if B.IsAuthority() then B.RequestBlockPlace(c,r,rec.id,{tower=true,block=B.PackPeek(rec)}) end
+            end
+            rec.anim=def.anims.attack
             return
         end
-        local len = stepLen
-        if len > math.abs(delta) then len = math.abs(delta) end
-        rec.wantX = rec.x + ((delta > 0) and 1 or -1) * len
-        rec.facing = (delta > 0) and 1 or -1
     end
-    -- 站到某格中心附近：先对齐横向，再原地干活
-    local function FaceCell(bx)
-        local toCell = bx - rec.x
-        if math.abs(toCell) > unit * 1.5 then
-            WalkTo(bx)
-            return false
+    if gap<=spacing+0.02 and gap>=0 then
+        if gap>0.30 and DigPair(rec,st,def,f,c,r,front,r,r+up,unlock) then return end
+        Walk(tx)
+        if gap<spacing-0.05 or (math.abs(dx)<unit*5 and math.abs(r-tr)<=1 and not B.SolidAt(front,r) and not B.SolidAt(front,r+up)) then
+            if nav.waiting then nav.waiting[rec.id]=nil end
+            st.progFrame,st.stuck=f,0
+            return
         end
-        rec.wantX = rec.x
-        if math.abs(toCell) > unit * 0.05 then
-            rec.facing = (toCell > 0) and 1 or -1
-        end
-        return true
     end
-    if act.kind == "dig" then
-        local function UsableDigCell(c, r)
-            c, r = tonumber(c), tonumber(r)
-            if c == nil or r == nil then return false end
-            if not B.SolidAt(c, r) then return false end
-            if type(B.CanMobDigCell) == "function" then
-                return B.CanMobDigCell(c, r, rec.id, allowMobDig) == true
-            end
-            if type(B.IsMobPlacedBlock) == "function" and B.IsMobPlacedBlock(c, r) then return false end
-            return true
-        end
-        local dc, dr = tonumber(act.dc1), tonumber(act.dr1)
-        if not UsableDigCell(dc, dr) then
-            dc, dr = tonumber(act.dc2), tonumber(act.dr2)
-        end
-        if not UsableDigCell(dc, dr) then
-            local anySolid = B.SolidAt(tonumber(act.dc1) or -1, tonumber(act.dr1) or -1)
-                or B.SolidAt(tonumber(act.dc2) or -1, tonumber(act.dr2) or -1)
-            -- 挡路块已挖穿但人还没站在落点：落点高 1 格且垫块还在则走进靠物理上台阶；
-            -- 偏离过远 / 无法踏上则丢弃整条计划从当前位置重算（不盲目跳步越落越后）
-            if not anySolid and B.SolidAt(act.c, act.r) ~= true then
-                if col == act.c and row == act.r then
-                    return SkipAction(rec, plan, def)
-                end
-                local landX = B.CellCenterX(act.c)
-                local canStepInto = (act.r == row - 1) and B.SolidAt(act.c, act.r + 1)
-                local canDropIn = (act.r >= row) and (act.r - row <= 10) and B.SolidAt(act.c, act.r + 1)
-                if landX ~= nil and math.abs(act.c - col) <= 2 and (canStepInto or canDropIn) then
-                    WalkTo(landX)
-                    rec.anim = def.anims.walk
-                    rec.bmTargetPid = pid
-                    return
-                end
-                B.plans[tostring(rec.id or "?")] = nil
-                rec.wantX = rec.x
-                rec.anim = def.anims.idle
+    if stage>=1 and gap>=spacing and math.abs(tc-c)>1 and not B.Liquid(front,r) and not B.Liquid(front,r+up) then
+        if B.SolidAt(front,r) or B.SolidAt(front,r+up) then
+            if B.SolidAt(front,r-up) and DigPair(rec,st,def,f,c,r,front,r,r+up,unlock) then
+                B.plans[rec.id]=nil
                 return
             end
-            if anySolid and type(B.CanMobDigCell) == "function" then
-                if not B.CanMobDigCell(act.dc1, act.dr1, rec.id, allowMobDig)
-                    or not B.CanMobDigCell(act.dc2, act.dr2, rec.id, allowMobDig) then
-                    B.plans[tostring(rec.id or "?")] = nil
-                end
-            end
-            return SkipAction(rec, plan, def)
-        end
-        local bx = B.CellCenterX(dc)
-        if bx == nil then
-            rec.anim = def.anims.idle
+        elseif B.SolidAt(front,r-up) and not B.Liquid(c,r) then
+            B.plans[rec.id]=nil
+            Walk(B.CellCenterX(front))
             return
         end
-        local toBlock = bx - rec.x
-        if math.abs(toBlock) > unit * 1.2 then
-            WalkTo(bx)
-        else
-            rec.wantX = rec.x
-            rec.facing = (toBlock > 0) and 1 or -1
-        end
-        -- 单格认领：别的队友正在挖这格时先让位等它挖开，不抢同一格
-        local digCfg = ai.Dig or {}
-        local claimFrames = math.max(5, math.floor(tonumber(digCfg.ClaimFrames) or 25))
-        if type(B.DigClaimFree) == "function"
-            and not B.DigClaimFree(dc, dr, rec.id, frame, claimFrames) then
-            st.stuck = 0
-            rec.anim = def.anims.idle
-            rec.bmTargetPid = pid
+    end
+    local plan=B.GetPlan(rec,tx,ty,f,{detour=stage>=1,allowMobDig=unlock,avoid=st.avoid,speed=speed,noBuild=(st.noBuildUntil or 0)>f}) -- 复用有效计划
+    local a=plan and B.PlanStep(plan,c,r) -- 第一个待执行动作
+    if not a then
+        B.plans[rec.id]=nil
+        if DigPair(rec,st,def,f,c,r,front,r,r+up,unlock) then return end
+        if c==tc and (tr-r)*up>0 and DigPair(rec,st,def,f,c,r,c,r+2*up,nil,unlock) then return end
+        if c==tc and (tr-r)*up<0 and DigPair(rec,st,def,f,c,r,c,r-up,nil,unlock) then return end
+        if math.abs(tc-c)<=1 and not B.SolidAt(front,r) and not B.SolidAt(front,r+up) and B.SolidAt(front,r-up) and not B.Liquid(front,r) then Walk(tx) end
+        return
+    end
+    local key=a.kind..":"..a.c..":"..a.r -- 连续执行的动作
+    if st.actKey~=key then st.actKey,st.actFrames,st.stuck=key,0,0 end
+    st.actFrames=st.actFrames+1
+    if math.abs(rec.x-st.lastX)<unit*0.005 then st.stuck=st.stuck+1 else st.stuck=0 end
+    st.lastX=rec.x
+    local x=B.CellCenterX(a.c) -- 动作落脚点
+    local place=a.kind=="place" or a.kind=="tower" -- 是否需要施工
+    if not x or (place and st.actFrames>ai.Squad.PlaceTimeout)
+        or (a.kind=="dig" and st.actFrames>ai.Squad.DigTimeout)
+        or (not place and a.kind~="dig" and st.stuck>ai.Squad.WalkTimeout) then
+        Invalidate(rec,st,a,c,r,tc,tr,f)
+        if not DigPair(rec,st,def,f,c,r,front,r,r+up,unlock) and gap<spacing then Walk(tx) end
+        return
+    end
+    if a.kind=="dig" then
+        if math.abs(x-rec.x)>unit*0.90 and gap>spacing then Walk(x);return end
+        if DigPair(rec,st,def,f,c,r,a.dc1,a.dr1,a.dr2,unlock) then return end
+        if B.SolidAt(a.dc1,a.dr1) or (a.dr2 and B.SolidAt(a.dc2,a.dr2)) then
+            if st.busy and gap<spacing then Walk(tx) end
+            Invalidate(rec,st,a,c,r,tc,tr,f)
             return
         end
-        -- 挖掘中保留当前脱困档位；只在真正挥镐出手时记 lastDigFrame
-        if rec.cd <= 0 and math.abs(toBlock) <= unit * 1.45 then
-            st.lastDigFrame = frame
-            rec.cd = math.max(1, math.floor((tonumber(digCfg.Interval) or 0.85) * 25))
-            -- 单下伤害按"玩家空手挖这块要多久"反推；工具对口再乘挖掘速度倍率
-            local dmg = nil
-            if type(B.DigDamage) == "function" then
-                dmg = B.DigDamage(dc, dr, rec.bmTool)
+        if a.c==c or not B.SolidAt(a.c,a.r-up) then Invalidate(rec,st);return end
+    elseif place then
+        local tower=a.kind=="tower" -- 脚下抬升
+        local bx=B.CellCenterX(a.pc) -- 放置中心
+        if not bx or not B.PlaceAllowed() or not B.PackPeek(rec) or B.BlockNameAt(a.pc,a.pr)~="" then Invalidate(rec,st,a,c,r,tc,tr,f);return end
+        if math.abs(rec.x-bx)>(tower and 0.04 or 1.45)*unit then Walk(bx);return end
+        if B.CellBlockedByBody(a.pc,a.pr,tower and rec.id or nil) then
+            if st.actFrames>=ai.Squad.BlockedWait then
+                Invalidate(rec,st,a,c,r,tc,tr,f)
+                if not DigPair(rec,st,def,f,c,r,front,r,r+up,unlock) and B.SolidAt(front,r-up)
+                    and not B.SolidAt(front,r) and not B.SolidAt(front,r+up) and not B.Liquid(front,r) then Walk(B.CellCenterX(front)) end
             end
-            if dmg == nil then
-                dmg = (tonumber(rec.bmDmg) or 5) * (tonumber(digCfg.DamageMul) or 1.2)
-            end
-            if B.IsAuthority() and type(B.RequestBlockHit) == "function" then
-                B.RequestBlockHit(dc, dr, dmg, rec.id, allowMobDig)
-            end
-        end
-        st.stuck = 0
-        rec.anim = def.anims.attack or def.anims.walk
-        rec.bmTargetPid = pid
-        return
-    end
-    local function NextCarryBlock()
-        if type(B.PackPeek) == "function" then return B.PackPeek(rec) end
-        return nil
-    end
-    if act.kind == "place" then
-        local pc, pr = tonumber(act.pc), tonumber(act.pr)
-        if pc == nil then return SkipAction(rec, plan, def) end
-        if not B.PlaceAllowed() then return SkipAction(rec, plan, def) end
-        if (tonumber(rec.bmDirt) or 0) <= 0 then return SkipAction(rec, plan, def) end
-        local name = B.BlockNameAt(pc, pr)
-        if name ~= "" and name ~= "air" then return SkipAction(rec, plan, def) end
-        local bx = B.CellCenterX(pc)
-        if bx == nil then
-            rec.anim = def.anims.idle
             return
         end
-        if not FaceCell(bx) then
-            st.stuck = 0
-            rec.anim = def.anims.walk
-            rec.bmTargetPid = pid
-            return
+        if rec.cd<=0 then
+            rec.cd=math.max(1,math.floor(ai.Place.Interval*B.FPS))
+            if B.IsAuthority() then B.RequestBlockPlace(a.pc,a.pr,rec.id,{block=B.PackPeek(rec),tower=tower}) end
         end
-        if rec.cd <= 0 then
-            rec.cd = math.max(1, math.floor((tonumber(pcfg.Interval) or 0.6) * 25))
-            if B.IsAuthority() and type(B.RequestBlockPlace) == "function" then
-                B.RequestBlockPlace(pc, pr, rec.id, { block = NextCarryBlock() })
-            end
-        end
-        st.stuck = 0
-        rec.anim = def.anims.attack or def.anims.walk
-        rec.bmTargetPid = pid
+        rec.anim=def.anims.attack
         return
+    elseif a.kind=="jump" then
+        local side=a.c>c and 1 or -1 -- 起跳侧
+        local edge=B.CellCenterX(c)+side*unit*0.30 -- 靠近台沿再起跳
+        if (edge-rec.x)*side>unit*0.04 then Walk(edge);return end
+        if B.SolidAt(c,r+2*up) or B.SolidAt(c,r+3*up) or (st.lastJump and f-st.lastJump<24) then Invalidate(rec,st,a,c,r,tc,tr,f);return end
+        rec.vy=up*(tonumber(MCFActors.Settings.jumpSpeed) or 15)*unit
+        rec.grounded,st.lastJump,st.airX=false,f,x
     end
-    if act.kind == "tower" then
-        -- 搭高：往自己脚下那格垫一块，物理纠正会把身体顶到上一格
-        local pc, pr = tonumber(act.pc), tonumber(act.pr)
-        if pc == nil or pr == nil then return SkipAction(rec, plan, def) end
-        if not B.PlaceAllowed() then return SkipAction(rec, plan, def) end
-        if (tonumber(rec.bmDirt) or 0) <= 0 then return SkipAction(rec, plan, def) end
-        local name = B.BlockNameAt(pc, pr)
-        if name ~= "" and name ~= "air" then return SkipAction(rec, plan, def) end
-        local bx = B.CellCenterX(pc)
-        if bx == nil then
-            rec.anim = def.anims.idle
-            return
-        end
-        -- 必须站得够正：垫的格就是自己脚下这一格，偏太多会垫到隔壁
-        if math.abs(bx - rec.x) > unit * 0.4 then
-            WalkTo(bx)
-            st.stuck = 0
-            rec.anim = def.anims.walk
-            rec.bmTargetPid = pid
-            return
-        end
-        rec.wantX = rec.x
-        if rec.cd <= 0 then
-            rec.cd = math.max(1, math.floor((tonumber(pcfg.Interval) or 0.6) * 25))
-            if B.IsAuthority() and type(B.RequestBlockPlace) == "function" then
-                B.RequestBlockPlace(pc, pr, rec.id, { tower = true, block = NextCarryBlock() })
-            end
-        end
-        st.stuck = 0
-        rec.anim = def.anims.attack or def.anims.walk
-        rec.bmTargetPid = pid
-        return
-    end
-    if act.kind == "jump" then
-        -- 跳跃：向落点横向推进，在地面且未起跳时注入与玩家同源的起跳速度（mobs StepPhysicsIn 读取 rec.vy/grounded）
-        local landX = B.CellCenterX(act.c)
-        if landX == nil then return SkipAction(rec, plan, def) end
-        local dir = (act.c >= col) and 1 or -1
-        WalkTo(landX + dir * unit * 0.35)
-        rec.anim = def.anims.walk
-        if rec.grounded ~= false and (tonumber(rec.vy) or 0) == 0 then
-            local lastJ = tonumber(st.lastJumpFrame) or -999
-            if frame - lastJ >= 12 then
-                local stg = (type(MCFActors) == "table" and type(MCFActors.Settings) == "table")
-                    and tonumber(MCFActors.Settings.jumpSpeed) or 15
-                local up = -1
-                if type(MCFActors) == "table" and type(MCFActors.Control) == "table"
-                    and type(MCFActors.Control.Up) == "function" then
-                    up = tonumber(MCFActors.Control.Up()) or -1
-                end
-                rec.vy = up * stg * unit
-                rec.grounded = false
-                st.lastJumpFrame = frame
-            end
-        end
-        rec.bmTargetPid = pid
-        return
-    end
-    -- walk / stepup / fall：朝目标格中心走，台阶与落差分给物理
-    -- 已跌落到走类目标下方（如脚下被挖空掉下去）：直接弃计划重算，不顶着墙空走 18 帧
-    if (act.kind == "stepup" and act.r < row - 1) or (act.kind == "walk" and math.abs(act.r - row) > 1) then
-        B.plans[tostring(rec.id or "?")] = nil
-        rec.wantX = rec.x
-        rec.anim = def.anims.idle
-        return
-    end
-    local bx = B.CellCenterX(act.c)
-    if bx == nil then
-        rec.anim = def.anims.idle
-        return
-    end
-    WalkTo(bx)
-    rec.anim = def.anims.walk
-    rec.bmTargetPid = pid
-    -- 防卡死：走类动作连续 18 帧几乎没位移就丢掉计划（下一帧重算时可能换路）
-    if moved < unit * 0.01 then
-        st.stuck = (tonumber(st.stuck) or 0) + 1
-    else
-        st.stuck = 0
-    end
-    if (tonumber(st.stuck) or 0) >= 18 then
-        st.stuck = 0
-        B.plans[tostring(rec.id or "?")] = nil
-    end
+    if a.kind=="fall" or a.kind=="stepup" then st.airX=x end
+    if B.SolidAt(a.c,a.r) or B.SolidAt(a.c,a.r+up) then Invalidate(rec,st,a,c,r,tc,tr,f);return end
+    Walk(x)
 end
--- 刷怪共同事件载荷："kind|x|y|hpMulx1000|wave|dirt|tool"
--- dirt = 随身泥土块数；tool = 空字符串 / shovel / pickaxe / axe（斧头走 bm_zombie_axe 那份 def）
+-- 共同生成事件统一检查模式阶段、兵种与存活上限。
 function B.OnSpawnEvent(packet)
     local kind, sx, sy, hpMilli, wave, dirtS, toolS = string.match(tostring(packet or ""),
         "^([%w_]+)|([%-%d%.]+)|([%-%d%.]+)|?(%d*)|?(%d*)|?(%d*)|?([%w_]*)$")
@@ -506,10 +339,25 @@ function B.OnSpawnEvent(packet)
     if x == nil or y == nil then return false end
     B.RegisterMobDefs()
     if type(MCFMob) ~= "table" or type(MCFMob.Spawn) ~= "function" then return false end
-    local tag = (kind == "bm_zombie" or kind == "bm_golem" or kind == "bm_boss") and kind or "bm_zombie"
+    local tag=kind -- 包内兵种
+    local rules=B.Config() -- 当前组局配置
+    local stage=B.Shared(false) -- 共同夜次
+    if not stage or stage.finished or not rules.Roster[tag] or (tonumber(wave) or 1)~=stage.night then return false end
+    if not B.IsNightPhase() and not (tag=="bm_boss" and toolS=="debug") then return false end
+    if tag=="bm_boss" and stage.bloodmoonSpawned and toolS~="debug" then return false end
+    local cap=rules.Director.MaxAlive -- 为指挥官预留一席
+    if stage.phase=="bloodmoon" and not stage.bloodmoonSpawned and tag~="bm_boss" then cap=cap-1 end
+    if B.CountAlive()>=cap or (tag=="bm_boss" and stage.bossId and MCFMob.Get(stage.bossId) and MCFMob.Get(stage.bossId).alive) then return false end
+    if not B.CellOf(x,y) then return false end
+    if tag=="bm_zombie" and dirtS=="99" then dirtS,toolS=B.RollKit() end
     local tool = tostring(toolS or "")
     if tool ~= "shovel" and tool ~= "pickaxe" and tool ~= "axe" then tool = "" end
-    local dirt = math.max(0, math.floor(tonumber(dirtS) or 0))
+    local spec=rules[rules.Roster[tag]] -- 特殊兵种固定携带物
+    local placeCfg=(type(rules.AI.Place)=="table") and rules.AI.Place or {} -- 垫方块配置
+    local infinite=placeCfg.Infinite==true -- 无限放置：随身材料按满载算且放完不扣
+    local dirt = math.min(rules.AI.Pick.MaxCarry,math.max(0,math.floor(spec.dirt or tonumber(dirtS) or 0))) -- 该兵种的初始随身材料
+    if infinite then dirt=math.max(1,math.floor(tonumber(rules.AI.Pick.MaxCarry) or 12)) end
+    tool=spec.tool or tool
     local defTag = tag
     if tag == "bm_zombie" and tool == "axe" then defTag = "bm_zombie_axe" end
     local kc = KindCfg(tag)
@@ -540,18 +388,19 @@ function B.OnSpawnEvent(packet)
     local pack = {}
     for i = 1, dirt do pack[i] = "dirt" end
     rec.bmPack = pack
-    rec.bmBuild = (dirt >= 2)   -- 带两块以上的才会主动搭高绕墙
+    rec.bmBuild = (infinite or dirt >= 2)   -- 带两块以上的才会主动搭高绕墙
     if tag == "bm_boss" and type(B.OnBossSpawned) == "function" then
         B.OnBossSpawned(rec)
     end
     return true
 end
 -- 每帧维护：注册表兜底 + 清理寻路缓存（由 mode.lua 的 Update 调）
-local lastEnsureFrame = -9999
+-- 清理周期由共同物理帧确定。
 function B.UpdateMobs(frame)
     local f = tonumber(frame) or 0
-    if f - lastEnsureFrame >= 100 then
-        lastEnsureFrame = f
+    B.BindNav()
+    if B.registeredDiff~=B.DiffMul() then B.RegisterMobDefs() end
+    if f%100==0 then
         B.RegisterMobDefs()
         if type(B.PrunePathCache) == "function" then B.PrunePathCache(f) end
         -- 死亡血月怪记录延迟回收，避免共享表越积越多（全端按同一共同帧推进，顺序无关）
@@ -570,6 +419,7 @@ function B.UpdateMobs(frame)
                     end
                 end
             end
+            table.sort(dead)
             for i = 1, #dead do MCFMob.Despawn(dead[i]) end
         end
     end

@@ -134,7 +134,7 @@ function MCF_SpawnMonster(params)
     local ok, applied = MCF_Invoke(MCFMonsters.OnSpawnEvent, params)
     return ok and applied == true
 end
--- 血月筑城刷怪共同事件入口：params = "kind|x|y|hpMulx1000|wave"
+-- 血月筑城刷怪共同事件入口：params = "kind|x|y|hpMulx1000|wave|kit|tool"
 function MCF_BmSpawn(params)
     if type(Grid) ~= "table" or type(Grid.Bloodmoon) ~= "table"
         or type(Grid.Bloodmoon.OnSpawnEvent) ~= "function" then return false end
@@ -148,7 +148,7 @@ function MCF_BmBuy(params)
     local ok, applied = MCF_Invoke(Grid.Bloodmoon.OnBuyEvent, params)
     return ok and applied == true
 end
--- 血月筑城单格拆墙共同事件入口：params = "col|row|dmg|mobId"
+-- 血月筑城单格拆墙共同事件入口：params = "col|row|mobId|unlock|frame|stamp|typeId"
 function MCF_BmBlockHit(params)
     if type(Grid) ~= "table" or type(Grid.Bloodmoon) ~= "table"
         or type(Grid.Bloodmoon.OnBlockHitEvent) ~= "function" then return false end
@@ -162,7 +162,7 @@ function MCF_BmBlockSlam(params)
     local ok, applied = MCF_Invoke(Grid.Bloodmoon.OnBlockSlamEvent, params)
     return ok and applied == true
 end
--- 血月筑城垫方块共同事件入口：params = "col|row|blockName|mobId"
+-- 血月筑城垫方块共同事件入口：params = "col|row|blockName|mobId|tower|frame|stamp"
 function MCF_BmBlockPlace(params)
     if type(Grid) ~= "table" or type(Grid.Bloodmoon) ~= "table"
         or type(Grid.Bloodmoon.OnBlockPlaceEvent) ~= "function" then return false end

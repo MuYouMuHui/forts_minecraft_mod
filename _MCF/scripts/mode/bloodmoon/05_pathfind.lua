@@ -4,7 +4,7 @@
 -- 约束：place / tower 都消耗随身泥土，所以搜索把"已用几块"当成状态里的一维，
 -- 保证一条计划里的垫方块数不超过这只怪身上带的泥土（不然垫到一半就没料了）。
 -- 代价单位是"格"：平走 10 ≈ 一格；挖一格 12 + 方块血/3；垫一格 26；搭高一格 34；下落每格 6。
--- 桶队列 + 整数代价，无 math.random，各端同帧同结果；计划只存本地表，不进 data。
+-- 桶队列 + 整数代价，无 math.random，各端同帧同结果；计划和动作按共同战局绑定。
 Grid = Grid or {}
 Grid.Bloodmoon = Grid.Bloodmoon or {}
 local B = Grid.Bloodmoon
@@ -13,13 +13,21 @@ B.planMiss = B.planMiss or {}
 B.aiState = B.aiState or {}
 B.pathCache = B.pathCache or {}
 B.budget = B.budget or { frame = -1, count = 0 }
--- 不可挖的方块（地形底壳 / 屏障 / 液体 / 蛛网）：挖不穿也不当作可穿行
+-- 每次行为都重新绑定，重进或回放后不沿用旧局引用。
+function B.BindNav()
+    local st=B.Shared(false) -- 当前战局
+    if not st then return end
+    st.nav=st.nav or {plans={},miss={},states={},budget={frame=-1,count=0}}
+    B.plans,B.planMiss,B.aiState,B.budget=st.nav.plans,st.nav.miss,st.nav.states,st.nav.budget
+end
+-- 静态保护名单，流动液体另查注册表。
 local NO_DIG = {
     bedrock = true, barrier = true, void = true,
     water = true, lava = true, cobweb = true,
 }
 -- 寻路数值（config/bloodmoon.lua 的 BM.AI.Path；缺项走这里的兜底）
 local PATH_DEFAULT = {
+    LavaCost=210,WaterCost=12,WebCost=35,ClaimCost=30,JumpReach=1.9,
     WalkCost = 10, StepUpCost = 16, FallCost = 6,
     DigBaseCost = 12, DigHpDiv = 3, PlaceCost = 26, TowerCost = 34,
     BuilderDiscount = 0.5,
@@ -37,16 +45,18 @@ local function PathCfg()
     local out = {}
     for k, v in pairs(PATH_DEFAULT) do
         local n = tonumber(p[k])
-        out[k] = (n ~= nil) and n or v
+        if type(v)=="boolean" then out[k]=p[k]~=false else out[k]=(n~=nil) and n or v end
     end
     return out
 end
--- 状态键：格 (c,r) + 已用泥土块数 p，一起压成整数（c < 512、r < 512、p <= 8）
+-- 状态键：格 (c,r) + 已用泥土块数 p，一起压成整数（c < 512、r < 512、p < 16）
 local function PackKey(c, r, p)
     return ((r * 512) + c) * 16 + p
 end
 -- 世界纵轴符号：+1 = 世界 y 向上；普通 Forts 地图 -1（越往下 y 越大）
 function B.UpSign()
+    local sky=Terrain and Terrain.Sample and Terrain.Sample.skyStep -- 地形生成与出生共用的天空方向
+    if sky==-1 or sky==1 then return sky end
     local C = (type(MCFActors) == "table") and MCFActors.Control or nil
     if type(C) == "table" then
         local s = tonumber(C.UpSign)
@@ -74,7 +84,7 @@ function B.FeetCell(x, y)
     local up = B.UpSign()
     local col, row = B.CellOf(x, (tonumber(y) or 0) + up * unit * 0.02)
     if col == nil then return nil, nil end
-    if B.SolidAt(col, row) and not B.SolidAt(col, row - 1) then row = row - 1 end
+    if B.SolidAt(col, row) and not B.SolidAt(col, row + up) then row = row + up end
     return col, row
 end
 -- 某格中心的世界 x（动作里只需要横向落点）
@@ -87,8 +97,8 @@ function B.LineClear(c1, r1, c2, r2)
     if c1 == nil or c2 == nil or r1 == nil or r2 == nil then return false end
     local a, b = math.floor(c1), math.floor(c2)
     if a > b then a, b = b, a end
-    local lo = math.min(math.floor(r1), math.floor(r2)) - 1
-    local hi = math.max(math.floor(r1), math.floor(r2))
+    local lo = math.min(math.floor(r1), math.floor(r2)) + math.min(0,B.UpSign()) -- 身体覆盖的最小行
+    local hi = math.max(math.floor(r1), math.floor(r2)) + math.max(0,B.UpSign()) -- 身体覆盖的最大行
     for c = a, b do
         for r = lo, hi do
             if B.SolidAt(c, r) then return false end
@@ -99,24 +109,19 @@ end
 -- 单次填充格子的名字与实心缓存：避免实心/名字各查一次引擎接口
 local function FillCell(s, c, r)
     local k = r * 4096 + c
-    local name = ""
-    if type(B.blockProbe) == "function" then
-        name = (B.blockProbe(c, r) == true) and "solid" or ""
-    elseif type(Grid.Api) == "table" and type(Grid.Api.GetBlockAt) == "function" then
-        local ok, res = pcall(Grid.Api.GetBlockAt, c, r)
-        if ok and type(res) == "table" and res.ok then name = tostring(res.data or "") end
-    else
-        name = tostring(B.BlockNameAt(c, r) or "")
-    end
-    if name == "" or name == "air" then
-        s.names[k] = ""
-        s.solid[k] = false
-    else
-        s.names[k] = name
-        s.solid[k] = true
+    local probe=type(B.blockProbe)=="function" -- 离线探针
+    local name=B.BlockNameAt(c,r) -- 原始类型名
+    local solid=B.SolidAt(c,r) -- 实际碰撞
+    if probe then name=solid and "solid" or "" end
+    s.names[k]=name
+    s.solid[k]=solid
+    if not probe and name~="" then
+        local fluid=B.Liquid(c,r) -- 危险类型
+        if fluid or name=="cobweb" then
+            s.hazard[k]=(fluid=="lava" and s.cfg.LavaCost) or (fluid and s.cfg.WaterCost) or s.cfg.WebCost
+        end
     end
 end
--- 搜索用的格子快照：同一次搜索里每格只查一次引擎，名字与实心状态共用结果
 local function CellSolid(s, c, r)
     local k = r * 4096 + c
     local v = s.solid[k]
@@ -142,10 +147,10 @@ end
 -- 身体两格高：脚格 + 头格都要空
 local function Fits(s, c, r)
     if CellSolid(s, c, r) then return false end
-    return not CellSolid(s, c, r - 1)
+    return not CellSolid(s, c, r + s.up)
 end
 local function Supported(s, c, r)
-    return CellSolid(s, c, r + 1)
+    return CellSolid(s, c, r - s.up)
 end
 -- 某格是否是怪物放置的方块（查共享登记表并与当前方块名核对；被玩家替换或清掉的不算）
 function B.IsMobPlacedBlock(col, row)
@@ -158,7 +163,8 @@ function B.IsMobPlacedBlock(col, row)
     local name = map[key]
     if type(name) ~= "string" or name == "" then return false end
     local cur = B.BlockNameAt(col, row)
-    if cur ~= nil and cur ~= "" and cur ~= name then return false end
+    if cur ~= name then return false end
+    if st.bmBlockIds and st.bmBlockIds[key] and st.bmBlockIds[key]~=B.CellId(col,row) then return false end
     return true
 end
 -- 某块怪物放置方块是谁放的（按放置共同事件写入的共享登记读取，读不到返回 nil）
@@ -173,6 +179,14 @@ function B.MobPlacedOwner(col, row)
 end
 -- 能否拆某格上的怪物放置块：普通模式一律不拆；解锁模式只拆别的僵尸放的，绝不拆自己垫的
 function B.CanMobDigCell(col, row, mobId, allowMobDig)
+    if col==nil or row==nil or col<2 or col>B.Cols()-3 or row<1 or row>=B.Rows()-1 then return false end
+    local name=B.BlockNameAt(col,row) -- 名称保护和物理属性必须同时满足
+    if not B.SolidAt(col,row) or NO_DIG[name] or name:find("bedrock",1,true) or name:find("barrier",1,true) then return false end
+    if not B.blockProbe then
+        if B.Liquid(col,row) then return false end
+        local ground=B.SurfaceRow(col) -- 搜索和临时破障共用挖掘深度
+        if ground and (ground-row)*B.UpSign()>B.Config().AI.Path.MaxDigDepth then return false end
+    end
     if not B.IsMobPlacedBlock(col, row) then return true end
     if allowMobDig ~= true then return false end
     local owner = B.MobPlacedOwner(col, row)
@@ -189,6 +203,8 @@ function B.DigClaimFree(col, row, mobId, frame, ttl)
     local owner = (type(st.bmDigClaim) == "table") and st.bmDigClaim[key] or nil
     if owner == nil then return true end
     if tostring(owner) == tostring(mobId or "") then return true end
+    local ownerRec=MCFMob and MCFMob.Get and MCFMob.Get(owner) -- 已离场者立即让出认领
+    if not ownerRec or ownerRec.alive~=true then return true end
     local stamp = (type(st.bmDigFrame) == "table") and tonumber(st.bmDigFrame[key]) or nil
     if stamp == nil then return true end
     local f = tonumber(frame) or tonumber(data and data.mcfFrame) or 0
@@ -218,16 +234,6 @@ local function Diggable(s, c, r)
     end
     local mobAllow = (s.allowMobDig == true or s.protectPlaced == false)
     if not B.CanMobDigCell(c, r, s.mobId, mobAllow) then return false end
-    if s.mobId ~= nil and B.DigClaimFree(c, r, s.mobId, s.frame, s.claimFrames) == false then
-        return false
-    end
-    local surf = s.surf[c]
-    if surf == nil then
-        surf = B.SurfaceRow(c)
-        s.surf[c] = surf
-    end
-    local depth = tonumber(s.depth) or 8
-    if surf ~= nil and r > surf + depth then return false end
     return true
 end
 local function DigCost(s, c, r, cfg)
@@ -241,6 +247,8 @@ local function DigCost(s, c, r, cfg)
     end
     local div = math.max(1, math.floor(tonumber(cfg.DigHpDiv) or 3))
     v = math.max(1, math.floor(tonumber(cfg.DigBaseCost) or 12)) + math.floor(hp / div)
+    if s.mobId and not B.DigClaimFree(c,r,s.mobId,s.frame,s.claimFrames) then v=v+cfg.ClaimCost end
+    if s.sapper then v=math.max(2,math.floor(v*0.65)) end
     s.digCost[k] = v
     return v
 end
@@ -261,25 +269,26 @@ local function DigPairCost(s, c, r1, r2, cfg)
     return cost, blocks
 end
 -- 平走能直达就先走直线：地面连续、头脚净空、每步最多上 1 格台阶，且终点行必须等于目标行 tr
-local function OpenField(sc, sr, tc, tr)
+local function OpenField(sc, sr, tc, tr,cfg)
     local maxC = B.Cols() - 2
-    local s = { solid = {}, names = {}, surf = {}, digCost = {} }
+    local s = { solid = {}, names = {}, surf = {}, digCost = {},up=B.UpSign(),cfg=cfg,hazard={} } -- 直达检测缓存
     local dir = (tc >= sc) and 1 or -1
     local acts = {}
     local c, r = sc, sr
     local guard = 0
-    while c ~= tc and guard < 96 do
+    while c ~= tc and guard < cfg.MaxPlanActions do
         guard = guard + 1
         local nc = c + dir
         if nc < 1 or nc > maxC then return nil end
         if Fits(s, nc, r) and Supported(s, nc, r) then
             acts[#acts + 1] = { c = nc, r = r, kind = "walk" }
-        elseif Fits(s, nc, r - 1) and Supported(s, nc, r - 1) then
-            r = r - 1
+        elseif not CellSolid(s,c,r+2*s.up) and Fits(s,nc,r+s.up) and Supported(s,nc,r+s.up) then
+            r = r + s.up
             acts[#acts + 1] = { c = nc, r = r, kind = "stepup" }
         else
             return nil
         end
+        if s.hazard[r*4096+nc] or s.hazard[(r+s.up)*4096+nc] then return nil end
         c = nc
     end
     if c ~= tc or r ~= tr or #acts == 0 then return nil end
@@ -289,6 +298,8 @@ end
 -- budget = 这只怪身上的方块数（place / tower 各消耗 1），builder = 偏搭高（造价打折），
 -- extra = { mobId, frame, claimFrames } 用于避开其他怪正在认领挖掘的方块
 local function Search(sc, sr, tc, tr, cfg, placeOn, budget, builder, extra)
+    local u=B.UpSign() -- 天空方向
+    local avoid=extra and extra.avoid -- 暂时失败的首步
     local maxC, maxR = B.Cols() - 2, B.Rows() - 2
     if sc < 1 then sc = 1 elseif sc > maxC then sc = maxC end
     if sr < 1 then sr = 1 elseif sr > maxR then sr = maxR end
@@ -316,8 +327,8 @@ local function Search(sc, sr, tc, tr, cfg, placeOn, budget, builder, extra)
     local maxF = maxCost + maxC * walk + maxR * math.max(stepUp, climbH)
     -- 目标在上方时向上爬一格的启发价独立算（低于垫块/搭高造价，不会亏本直堆柱子）
     local function Heur(nc, nr)
-        local upCells = (nr > tr) and (nr - tr) or 0
-        local downCells = (nr < tr) and (tr - nr) or 0
+        local upCells = math.max(0,(tr-nr)*u) -- 上升距离
+        local downCells = math.max(0,(nr-tr)*u) -- 下降距离
         return math.abs(tc - nc) * walk + upCells * climbH + downCells * fallCost
     end
     local bagCap = math.max(1, math.min(14, math.floor(tonumber(cfg.MaxPlaces) or 12)))
@@ -325,7 +336,7 @@ local function Search(sc, sr, tc, tr, cfg, placeOn, budget, builder, extra)
     local nodeCap = math.max(64, math.floor(tonumber(cfg[nodeKey]) or 700))
     local maxActs = math.max(8, math.floor(tonumber(cfg.MaxPlanActions) or 72))
     local s = {
-        solid = {}, names = {}, surf = {}, digCost = {}, depth = cfg.MaxDigDepth,
+        solid = {}, names = {}, surf = {}, digCost = {}, depth = cfg.MaxDigDepth, up=u,cfg=cfg,hazard={},sapper=extra and extra.sapper,
         protectPlaced = (cfg.ProtectPlaced ~= false),
         mobId = (type(extra) == "table") and extra.mobId or nil,
         frame = (type(extra) == "table") and tonumber(extra.frame) or nil,
@@ -354,7 +365,14 @@ local function Search(sc, sr, tc, tr, cfg, placeOn, budget, builder, extra)
     local function Relax(nc, nr, np, cost, parent, kind, dc1, dr1, dc2, dr2, pc, pr)
         if nc < 1 or nc > maxC or nr < 1 or nr > maxR then return end
         if np < 0 or np >= slots then return end
-        cost = math.floor(cost + 0.5)
+        if parent==startKey and avoid and avoid.c==nc and avoid.r==nr and avoid.kind==kind then return end
+        if pc and (pc<2 or pc>B.Cols()-3) then return end
+        local penalty=math.max(s.hazard[nr*4096+nc] or 0,s.hazard[(nr+u)*4096+nc] or 0) -- 全身着落代价
+        if kind=="fall" then
+            local from=math.floor(parent/8192) -- 跌落途经的起始行
+            for ir=from,nr,-u do penalty=math.max(penalty,s.hazard[ir*4096+nc] or 0) end
+        end
+        cost = math.floor(cost + penalty + 0.5)
         if cost > maxCost then return end
         local f = cost + Heur(nc, nr)
         if f > maxF then return end
@@ -376,6 +394,7 @@ local function Search(sc, sr, tc, tr, cfg, placeOn, budget, builder, extra)
         end
         bTail[f] = qid
         if f > maxBucketF then maxBucketF = f end
+        if f<cur then cur=f end
     end
     while cur <= maxBucketF and expanded < nodeCap do
         local qid = bHead[cur]
@@ -404,7 +423,7 @@ local function Search(sc, sr, tc, tr, cfg, placeOn, budget, builder, extra)
                         bestKey = key
                     end
                 end
-                if math.abs(c - tc) <= 1 and math.abs(r - tr) <= 1 then
+                if c==tc and r==tr then
                     goalKey = key
                     break
                 end
@@ -418,59 +437,54 @@ local function Search(sc, sr, tc, tr, cfg, placeOn, budget, builder, extra)
                             Relax(nc, r, p, g0 + walk, key, "walk")
                         end
                         -- 上 1 格台阶
-                        local stepUpOk = Fits(s, nc, r - 1) and Supported(s, nc, r - 1)
+                        local stepUpOk = not CellSolid(s,c,r+2*u) and Fits(s,nc,r+u) and Supported(s,nc,r+u) -- 台阶和头顶都有净空
                         if stepUpOk then
-                            Relax(nc, r - 1, p, g0 + stepUp, key, "stepup")
+                            Relax(nc, r + u, p, g0 + stepUp, key, "stepup")
                         end
-                        -- 跳跃：jumpSpeed=15, gravity=40 峰值约 2.8 格；跨 1 格沟或上 2 格台，代价均高于平走保证启发一致
-                        if not CellSolid(s, c, r - 2) then
-                            if Fits(s, nc, r - 2) and Supported(s, nc, r - 2) then
-                                Relax(nc, r - 2, p, g0 + stepUp * 2, key, "jump")
+                        -- 两格高的平台从墙根起跳，跨沟仅开放给速度足够的兵种。
+                        if not CellSolid(s,c,r+2*u) and not CellSolid(s,c,r+3*u) then
+                            if Fits(s,nc,r+2*u) and Supported(s,nc,r+2*u) and CellSolid(s,nc,r) then
+                                Relax(nc,r+2*u,p,g0+stepUp*2,key,"jump")
                             end
-                            local jn2 = c + 2 * d
-                            if jn2 >= 1 and jn2 <= maxC and not CellSolid(s, nc, r - 1) then
-                                if Fits(s, jn2, r - 2) and Supported(s, jn2, r - 2) then
-                                    Relax(jn2, r - 2, p, g0 + walk * 2 + stepUp * 2, key, "jump")
-                                elseif Fits(s, jn2, r - 1) and Supported(s, jn2, r - 1) then
-                                    Relax(jn2, r - 1, p, g0 + walk * 2 + stepUp, key, "jump")
-                                elseif not CellSolid(s, nc, r) and not CellSolid(s, nc, r + 1)
-                                    and Fits(s, jn2, r) and Supported(s, jn2, r) then
-                                    Relax(jn2, r, p, g0 + walk * 2 + 4, key, "jump")
-                                end
+                            local far=c+2*d -- 对岸落点
+                            if extra and (extra.speed or 0)>=cfg.JumpReach and far>=1 and far<=maxC
+                                and Fits(s,nc,r) and not Supported(s,nc,r) and Fits(s,nc,r+2*u)
+                                and Fits(s,far,r) and Supported(s,far,r) and Fits(s,far,r+2*u) then
+                                Relax(far,r,p,g0+walk*2+6,key,"jump")
                             end
                         end
                         -- 同层挖穿：能直接迈上 1 格台阶时不挖台阶侧面；只挖真正迈不上去的墙
-                        local canStepUpHere = Fits(s, nc, r - 1) and Supported(s, nc, r - 1)
-                        if not canStepUpHere and (CellSolid(s, nc, r) or CellSolid(s, nc, r - 1)) then
-                            local digCost = DigPairCost(s, nc, r, r - 1, cfg)
+                        local canStepUpHere = stepUpOk -- 可直接迈上台阶
+                        if not canStepUpHere and (CellSolid(s, nc, r) or CellSolid(s, nc, r + u)) then
+                            local digCost = DigPairCost(s, nc, r, r + u, cfg) -- 平挖代价
                             if digCost ~= nil and Supported(s, nc, r) then
-                                Relax(nc, r, p, g0 + walk + digCost, key, "dig", nc, r, nc, r - 1)
+                                Relax(nc, r, p, g0 + walk + digCost, key, "dig", nc, r, nc, r + u)
                             end
                         end
                         -- 往上挖一层台阶（爬墙）：挖 (nc,r-1)(nc,r-2)，脚踩 (nc,r) 这块
-                        if CellSolid(s, nc, r) and not Fits(s, nc, r - 1) then
-                            local upCost = DigPairCost(s, nc, r - 1, r - 2, cfg)
+                        if not CellSolid(s,c,r+2*u) and CellSolid(s, nc, r) and not Fits(s, nc, r + u) then
+                            local upCost = DigPairCost(s, nc, r + u, r + 2*u, cfg) -- 上挖代价
                             if upCost ~= nil then
-                                Relax(nc, r - 1, p, g0 + stepUp + upCost, key, "dig", nc, r - 1, nc, r - 2)
+                                Relax(nc, r + u, p, g0 + stepUp + upCost, key, "dig", nc, r + u, nc, r + 2*u)
                             end
                         end
                         -- 垫一格往上站（空场地形的搭脚）
-                        if canPlace and Fits(s, nc, r - 1) and not CellSolid(s, nc, r)
+                        if canPlace and not CellSolid(s,c,r+2*u) and Fits(s, nc, r + u) and not CellSolid(s, nc, r)
                             and CellAir(s, nc, r) then
-                            Relax(nc, r - 1, p + 1, g0 + stepUp + placeCost, key, "place", nil, nil, nil, nil, nc, r)
+                            Relax(nc, r + u, p + 1, g0 + stepUp + placeCost, key, "place", nil, nil, nil, nil, nc, r)
                         end
                         -- 垫桥：下一列是空沟，垫在沟底继续平走
-                        if canPlace and Fits(s, nc, r) and not CellSolid(s, nc, r + 1)
-                            and CellAir(s, nc, r + 1) then
-                            Relax(nc, r, p + 1, g0 + walk + placeCost, key, "place", nil, nil, nil, nil, nc, r + 1)
+                        if canPlace and Fits(s, nc, r) and not CellSolid(s, nc, r - u)
+                            and CellAir(s, nc, r - u) then
+                            Relax(nc, r, p + 1, g0 + walk + placeCost, key, "place", nil, nil, nil, nil, nc, r - u)
                         end
                         -- 走下台沿：横向迈出去再落下去
-                        if Fits(s, nc, r) and not CellSolid(s, nc, r + 1) then
+                        if Fits(s, nc, r) and not CellSolid(s, nc, r - u) then
                             for d2 = 1, maxDrop do
-                                local nr = r + d2
-                                if nr > maxR or CellSolid(s, nc, nr) then break end
-                                if CellSolid(s, nc, nr - 1) then break end
-                                if CellSolid(s, nc, nr + 1) then
+                                local nr = r - u*d2 -- 邻列下落行
+                                if nr < 1 or nr > maxR or CellSolid(s, nc, nr) then break end
+                                if CellSolid(s, nc, nr + u) then break end
+                                if CellSolid(s, nc, nr - u) then
                                     Relax(nc, nr, p, g0 + walk + fallCost * d2, key, "fall")
                                     break
                                 end
@@ -478,19 +492,24 @@ local function Search(sc, sr, tc, tr, cfg, placeOn, budget, builder, extra)
                         end
                     end
                 end
+                -- 目标在脚下时，凿开下一层支撑后重新检查落脚面。
+                if (tr-r)*u<0 and Diggable(s,c,r-u) and CellSolid(s,c,r-2*u) then
+                    Relax(c,r-u,p,g0+fallCost+DigCost(s,c,r-u,cfg),key,"dig",c,r-u)
+                end
                 -- 原地往下落（被挖开的地面 / 坑底）
                 for d = 1, maxDrop do
-                    local nr = r + d
-                    if nr > maxR or CellSolid(s, c, nr) then break end
-                    if CellSolid(s, c, nr - 1) then break end
-                    if CellSolid(s, c, nr + 1) then
+                    local nr = r - u*d -- 本列下落行
+                    if nr < 1 or nr > maxR or CellSolid(s, c, nr) then break end
+                    if CellSolid(s, c, nr + u) then break end
+                    if CellSolid(s, c, nr - u) then
                         Relax(c, nr, p, g0 + fallCost * d, key, "fall")
                         break
                     end
                 end
-                -- 搭高：往自己脚下那格垫一块，被地面纠正顶上去一格（贴墙翻越用）
-                if canPlace and Fits(s, c, r - 1) and CellAir(s, c, r) then
-                    Relax(c, r - 1, p + 1, g0 + towerCost, key, "tower", nil, nil, nil, nil, c, r)
+                -- 搭高：往自己脚下那格垫一块，共同事件成功后抬升一格（贴墙翻越用）
+                if canPlace and Fits(s,c,r+u) and CellAir(s,c,r)
+                    and not s.hazard[(r+u)*4096+c] and not s.hazard[(r+2*u)*4096+c] then
+                    Relax(c, r + u, p + 1, g0 + towerCost, key, "tower", nil, nil, nil, nil, c, r)
                 end
             end
         end
@@ -501,7 +520,7 @@ local function Search(sc, sr, tc, tr, cfg, placeOn, budget, builder, extra)
     local out = {}
     local k = pick
     local guard = 0
-    while k ~= nil and k ~= startKey and guard < maxActs do
+    while k ~= nil and k ~= startKey and guard <= nodeCap do
         guard = guard + 1
         local a = acts[k]
         if a == nil then break end
@@ -512,6 +531,11 @@ local function Search(sc, sr, tc, tr, cfg, placeOn, budget, builder, extra)
     if #out == 0 then return nil, false end
     for i = 1, math.floor(#out / 2) do
         out[i], out[#out - i + 1] = out[#out - i + 1], out[i]
+    end
+    if k~=startKey then return nil,false end
+    if #out>maxActs then
+        for i=#out,maxActs+1,-1 do out[i]=nil end
+        found=false
     end
     return out, found
 end
@@ -542,11 +566,11 @@ function B.PlanPath(sc, sr, tc, tr, opts)
             budget = math.max(0, math.floor(tonumber(opts.budget) or 0))
         end
         builder = (opts.builder == true)
-        extra = { mobId = opts.mobId, frame = opts.frame, claimFrames = opts.claimFrames,
+        extra = { speed=opts.speed,sapper=opts.sapper,avoid=opts.avoid,mobId = opts.mobId, frame = opts.frame, claimFrames = opts.claimFrames,
             detour = opts.detour == true, allowMobDig = opts.allowMobDig == true }
     end
     if budget <= 0 then placeOn = false end
-    local acts = OpenField(sc, sr, tc, tr, cfg)
+    local acts = not (extra and extra.avoid) and OpenField(sc, sr, tc, tr, cfg) or nil -- 安全直达路线
     if acts ~= nil then return acts, true end
     return Search(sc, sr, tc, tr, cfg, placeOn, budget, builder, extra)
 end
@@ -562,7 +586,7 @@ local function TakeBudget(frame, cost, limit)
     B.budget.count = B.budget.count + cost
     return true
 end
--- 取（或重算）某只怪的计划：计划只存本地表，按 mobId 复用
+-- 取（或重算）某只怪的计划：计划保存在共同战局，按 mobId 复用
 -- 失效条件：目标偏离超容差 / 随身方块变了 / 地形版本号变了 / 过期 / 偏离当前步太远 / 计划已走完；
 -- 找不到路或只找到半截路时按 RetryFrames 退避，地形一旦变化立即解除退避重搜。
 function B.GetPlan(rec, tx, ty, frame, opts)
@@ -575,8 +599,14 @@ function B.GetPlan(rec, tx, ty, frame, opts)
     local tc, tr = B.FeetCell(tx, ty)
     if col == nil or tc == nil then return nil end
     local f = tonumber(frame) or 0
-    local budget = math.min(cfg.MaxPlaces, math.max(0, math.floor(tonumber(rec.bmDirt) or 0)))
-    local builder = (rec.bmBuild == true)
+    local pc=B.PlaceCfg() -- 单只与本夜剩余的放置额度
+    local budget = cfg.MaxPlaces -- 无限放置时不再受随身方块数限制
+    if not pc.Infinite then budget=math.min(budget,math.max(0,math.floor(tonumber(rec.bmDirt) or 0))) end
+    if opts and opts.noBuild then budget=0 end
+    local builder = (rec.bmBuild == true) or pc.Infinite -- 无限放置的怪都按"带料"算，更愿意垫/搭高
+    local state=B.Shared(false) -- 共同地图
+    if pc.MaxPerMob>0 then budget=math.min(budget,math.max(0,pc.MaxPerMob-B.MobPlacedCount(state,id))) end
+    if pc.MaxPerNight>0 then budget=math.min(budget,math.max(0,pc.MaxPerNight-(state.bmPlacedCount or 0))) end
     local slack = math.max(1, math.floor(tonumber(cfg.TargetSlackCells) or 2))
     local vSlack = math.max(slack, 4)
     local retryFrames = math.max(10, math.floor(tonumber(cfg.RetryFrames) or 40))
@@ -598,14 +628,18 @@ function B.GetPlan(rec, tx, ty, frame, opts)
         if not stale then
             local a = plan.acts[plan.idx]
             if a ~= nil then
+                if (a.kind=="walk" or a.kind=="stepup" or a.kind=="fall") and not plan.lavaChecked and
+                    (B.Liquid(a.c,a.r)=="lava" or B.Liquid(a.c,a.r+B.UpSign())=="lava") then stale=true end
                 local dc = math.abs(a.c - col)
                 local dr = math.abs(a.r - row)
                 -- 挖掉方块引起的 blockRev 变化属于正常进度不作废计划；只有走类落点被新方块堵住才算失效
                 if ((a.kind == "walk" or a.kind == "stepup" or a.kind == "jump") and B.SolidAt(a.c, a.r))
-                    or dc > 2 or dr > 4 then stale = true end
+                    or dc > 2 or dr > cfg.MaxFallHigh
+                    or ((a.kind=="walk" or a.kind=="stepup") and (B.SolidAt(a.c,a.r+B.UpSign()) or not B.SolidAt(a.c,a.r-B.UpSign()))) then stale=true end
             end
         end
         if not stale then plan.rev = curRev; return plan end
+        B.plans[id]=nil
     end
     local miss = B.planMiss[id]
     if miss ~= nil and f < (tonumber(miss.retry) or 0)
@@ -622,14 +656,30 @@ function B.GetPlan(rec, tx, ty, frame, opts)
         local escCap = math.max(1, math.floor(tonumber(cfg.EscapeSearchesPerFrame) or 1))
         cost = math.max(1, math.ceil(cfg.SearchesPerFrame / escCap))
     end
-    if not TakeBudget(f, cost, math.max(1, math.floor(cfg.SearchesPerFrame))) then
-        return plan
+    local waiting=st and st.nav and st.nav.waiting -- 各怪最早的等待帧
+    if st and st.nav and not waiting then waiting={};st.nav.waiting=waiting end
+    if waiting then
+        local mine=waiting[id] -- 连续申请才保留排队顺序
+        if type(mine)~="table" or mine.last<f-1 then mine={since=f};waiting[id]=mine end
+        mine.last=f
+        local behind=false -- 先到先服务，同帧按编号
+        for who,ticket in pairs(waiting) do
+            if type(ticket)~="table" or ticket.last<f-1 or not MCFMob.Get(who) or not MCFMob.Get(who).alive then
+                waiting[who]=nil
+            elseif ticket.since<mine.since or (ticket.since==mine.since and who<id) then behind=true end
+        end
+        if behind then return nil end
     end
+    if not TakeBudget(f, cost, math.max(1, math.floor(cfg.SearchesPerFrame))) then
+        return nil
+    end
+    if waiting then waiting[id]=nil end
     local mobDim = tonumber(rec.dim) or 0
     local function DoPlan()
         return B.PlanPath(col, row, tc, tr, {
             budget = budget, builder = builder, detour = detour, allowMobDig = allowMobDig,
             mobId = id, frame = f, claimFrames = claimFrames,
+            speed=opts and opts.speed, avoid=opts and opts.avoid, sapper=rec.tag=="bm_sapper",
         })
     end
     local acts, found = nil, false
@@ -646,9 +696,9 @@ function B.GetPlan(rec, tx, ty, frame, opts)
     end
     -- 半截路终点就在脚边（列差<=1 且同行）算原地打转：不当可执行计划，走短退避交给脱困阶梯接管
     local lastAct = acts[#acts]
-    local noGain = (not found) and (lastAct == nil
+    local noGain = (not found) and acts[1].kind=="walk" and (lastAct == nil -- 未能向目标推进的短路
         or (math.abs(tonumber(lastAct.c or col) - col) <= 1 and math.abs(tonumber(lastAct.r or row) - row) <= 1
-            and tonumber(lastAct.r or row) >= row))
+            and (tonumber(lastAct.r or row)-row)*B.UpSign()<=0))
     if noGain then
         B.plans[id] = nil
         B.planMiss[id] = { frame = f, tc = tc, tr = tr, budget = budget, rev = curRev,
@@ -657,6 +707,8 @@ function B.GetPlan(rec, tx, ty, frame, opts)
     end
     plan = { id = id, frame = f, sc = col, sr = row, tc = tc, tr = tr, budget = budget, rev = curRev,
         acts = acts, idx = 1, found = found == true, detour = detour, allowMobDig = allowMobDig }
+    local first=acts[1] -- 记录不得不穿越的岩浆，避免在同一格连续重算
+    plan.lavaChecked=B.Liquid(first.c,first.r)=="lava" or B.Liquid(first.c,first.r+B.UpSign())=="lava"
     B.plans[id] = plan
     if plan.found then
         B.planMiss[id] = nil
@@ -683,7 +735,7 @@ function B.PlanStep(plan, col, row)
         end
     end
     plan.idx = idx
-    if idx > oldIdx then plan.frame = tonumber(data and data.mcfFrame) or plan.frame end
+    if idx > oldIdx then plan.lavaChecked=nil; plan.frame = tonumber(data and data.mcfFrame) or plan.frame end
     return acts[idx]
 end
 -- 兼容旧接口：下一步格（内部按计划取首步）
@@ -716,7 +768,7 @@ function B.StepToward(mobId, x, y, tx, ty, frame, maxNodes)
     if nc == nil or nr == nil then return nil, false end
     return B.CellCenterX(nc), found
 end
--- 清理过期缓存 / 计划 / 每只怪的本地状态
+-- 清理过期缓存、计划和个体状态
 function B.PrunePathCache(frame)
     local f = tonumber(frame) or 0
     local keep = {}
@@ -743,6 +795,8 @@ function B.PrunePathCache(frame)
         end
     end
     B.aiState = states
+    local shared=B.Shared(false) -- 保存裁剪后的引用
+    if shared and shared.nav then shared.nav.plans,shared.nav.miss,shared.nav.states=plans,misses,states end
 end
 -- 离线自测：平地直达 / 三格高墙挖穿 / 空沟垫桥 / 基岩墙搭高，四种地形都要给出动作
 function B.SelfTestPathfind()
@@ -759,6 +813,8 @@ function B.SelfTestPathfind()
         end
     end
     for r = 2, 4 do solid[r * 4096 + 5] = true end
+    local oldUp=B.UpSign -- 自测地图固定向上为负行
+    B.UpSign=function() return -1 end -- 自测方向
     local oldProbe = B.blockProbe
     B.blockProbe = function(c, r) return solid[r * 4096 + c] == true end
     -- 场景一：空手（没泥土）时只能挖穿墙
@@ -775,11 +831,12 @@ function B.SelfTestPathfind()
             if r >= 5 then solid[r * 4096 + c] = true end
         end
     end
-    -- 两格宽、两格深的壕沟：掉下去爬不上来，只能垫桥过去
+    -- 两格宽、深至边界的壕沟：掉下去爬不上来，只能垫桥过去
     solid[5 * 4096 + 6] = nil
     solid[6 * 4096 + 6] = nil
     solid[5 * 4096 + 7] = nil
     solid[6 * 4096 + 7] = nil
+    solid[7 * 4096 + 6],solid[7 * 4096 + 7]=nil,nil
     -- 壕沟两侧当成挖不动的基岩：只能垫桥，顺便验证"垫"这条动作真的会被选出来
     local oldName = B.BlockNameAt
     B.BlockNameAt = function(c, r)
@@ -814,6 +871,7 @@ function B.SelfTestPathfind()
     end
     B.BlockNameAt = oldName
     B.blockProbe = oldProbe
+    B.UpSign=oldUp
     B.Cols = savedCols
     B.Rows = savedRows
     B.PlaceAllowed = savedPlace

@@ -1056,6 +1056,7 @@ local function BurnDps(st, f, cfg)
     return dps
 end
 function M.StepBurn(rec, def, f, unit)
+    if rec.bmTag then return end
     if rec.alive ~= true then
         if type(M.burn) == "table" then M.burn[rec.id] = nil end
         return
@@ -1122,11 +1123,41 @@ end
 --  岩浆接触：碰到就点燃（动物 / 怪物），并按 lavaBurnFrames 周期掉血。
 --  生物没有 actor.inLava，只能按身体上的两个点查液体；只让房主发共同受击事件。
 local lavaTick = {}
+-- 血月怪的接触与余火共用物理时钟，状态随生物一起恢复。
+local function SiegeLava(rec,f,unit)
+    local cfg=Grid.Bloodmoon.Config().AI.Lava -- 接触、余火参数
+    local up=UpSign() -- 天空方向
+    local lava,water=false,false -- 身体与流体接触
+    for dx=-1,1 do
+        for j=0,2 do
+            local kind=LiquidKindAt(rec.x+dx*unit*0.15,rec.y+up*(0.05+j*0.82)*unit) -- 脚、胸、头采样
+            if kind=="lava" then lava=true elseif kind=="water" then water=true end
+        end
+    end
+    if lava then
+        rec.bmBurnUntil=f+cfg.BurnFrames
+        if f>=(rec.bmLavaAt or 0) then
+            rec.bmLavaAt=f+cfg.Interval
+            rec.bmBurnAt=f+cfg.BurnInterval
+            M.ApplyHit(rec.id,cfg.Damage,1,true,true)
+        end
+    elseif water or f>(rec.bmBurnUntil or 0) then
+        rec.bmBurnUntil,rec.bmBurnAt=nil,nil
+    elseif rec.bmBurnAt and f>=rec.bmBurnAt then
+        rec.bmBurnAt=f+cfg.BurnInterval
+        M.ApplyHit(rec.id,cfg.BurnDamage,1,true,true)
+    end
+    if rec.bmBurnUntil and rec.alive then
+        SetBurnSource(rec.id,"lavaUntilF",rec.bmBurnUntil)
+    elseif M.burn then M.burn[rec.id]=nil end
+end
+-- 血月怪单独结算，其余生物保留既有规则。
 function M.StepLava(rec, def, f, unit)
     if type(rec) ~= "table" or rec.alive ~= true then
         if type(rec) == "table" then lavaTick[rec.id] = nil end
         return
     end
+    if rec.bmTag and Grid.Bloodmoon then return SiegeLava(rec,f,unit) end
     if rec.tag ~= "animal" and rec.tag ~= "monster" then return end
     local VT = VitalsCfg()
     local wet = BodyHasLiquid(rec, unit, "lava")
@@ -1416,7 +1447,6 @@ local function HurtFxFile()
     end
     return HURT_FX_FILE or nil
 end
-
 --  受伤心的散开偏移：纯本机表现，随机值只能取自引擎 Local 随机接口
 local function HeartRand(lo, hi)
     if type(GetRandomFloatLocal) == "function" then
@@ -1456,9 +1486,7 @@ local function SpawnHurtHearts(view, rec, amount)
     end
     return true
 end
-
 M.SpawnHurtHeartsForTest = SpawnHurtHearts
-
 --  着火叠加层：和玩家身上那团火**完全同一套画法**（用户需求"复用玩家的"）
 --  ★ 以前这里走的是 effects/ 特效实体（SpawnEffectEx + effects/mobfx_fire.lua），
 --    引擎按特效自己的尺寸 / 混合规则渲染，看着就是比玩家身上那块暗一档、边缘也不对。
@@ -1588,8 +1616,6 @@ local function BurnOverlay(view, on, unit, up, frameDt)
     return true
 end
 M.BurnOverlayForTest = BurnOverlay
-
-
 --  本机表现层：建 / 更 / 拆特效
 local function NewView(rec)
     if type(MCFActors) ~= "table" or type(MCFActors.Actor) ~= "table" then return nil end
@@ -1673,7 +1699,6 @@ local function ApplyHoldStage(rec, view)
 end
 -- 给离线用例留一个入口（harness 里验"分级贴图真的换了"）
 M.ApplyHoldStageForTest = ApplyHoldStage
-
 --  攻击结算（本机）：生物每次"出手"都会在共享记录上写一个 attackFrame，
 --  各端看到这个帧号变化时各自判断"挨打的是不是我"——只有受害者那一端真的扣血。
 --  这样既不需要额外的网络事件，也不会出现多端重复扣血。
@@ -1691,7 +1716,9 @@ local function ApplyLocalHit(rec, view)
         and type(Grid.BedWarsVillagers.LocalPid) == "function" then
         pid = Grid.BedWarsVillagers.LocalPid()
     end
-    if pid == nil or tonumber(rec.target) ~= tonumber(pid) then return end
+    local victim=rec.bmTag and rec.bmVictim or rec.target -- 沿用出手帧的受击者
+    if pid==nil or tonumber(victim)~=tonumber(pid) then return end
+    if rec.bmTag and (data.mcfFrame or 0)-f>=def.attackCooldown then return end
     local actor = nil
     if type(MCFActors) == "table" and type(MCFActors.GetControlled) == "function" then
         local ok, got = MCF_Invoke(MCFActors.GetControlled)
@@ -1707,10 +1734,11 @@ local function ApplyLocalHit(rec, view)
         local sec = tonumber(MCFSkyBurn.contactBurnSeconds)
         if sec ~= nil and sec > 0 and M.IsBurning(rec.id, frameNow) then burnSec = sec end
     end
+    local hit=(rec.bmTag and tonumber(rec.bmStrike)) or def.attackDamage -- 出手帧记录的伤害
     if burnSec ~= nil then
-        MCF_Invoke(vitals.HurtLocal, actor, def.attackDamage, source, frameNow, 0, burnSec)
+        MCF_Invoke(vitals.HurtLocal, actor, hit, source, frameNow, 0, burnSec)
     else
-        MCF_Invoke(vitals.HurtLocal, actor, def.attackDamage, source, frameNow)
+        MCF_Invoke(vitals.HurtLocal, actor, hit, source, frameNow)
     end
 end
 --  村民死亡音效：按 mobId 记账，每只只播一次（Reset 清表）。
@@ -2091,7 +2119,7 @@ end
 function M.Health(rec)
     if type(rec) ~= "table" then return 0, 0, true end
     local def = M.Def(rec.def)
-    local max = (def ~= nil and tonumber(def.hp)) or 1
+    local max = (rec.bmTag and tonumber(rec.maxHp)) or (def ~= nil and tonumber(def.hp)) or 1 -- 本次生成的生命上限
     if max <= 0 then max = 1 end
     local hp = tonumber(rec.hp)
     if hp == nil or hp ~= hp then hp = max end
@@ -2100,7 +2128,6 @@ function M.Health(rec)
     if def ~= nil and def.hostile ~= true then hostile = false end
     return hp, max, hostile
 end
-
 --  头顶血条的抬升高度（世界单位）：怪物高矮差很多（鸡 1 格 / 牛 1.35 格），
 --  按**皮肤**的身高算（M.Register 不收 height，身高只存在 skin def 里），
 --  再留 40 单位空隙，别让条子压在头上。
@@ -2124,7 +2151,6 @@ function M.BarLift(rec)
     local unit = CellSize()
     return h * unit + 40
 end
-
 --  受击结算：只由共同事件 MCF_MobHit 触发，各端读同一份 data 扣同一次血。
 --  dmg = 正整数；dir = ±1，击退方向（指向远离攻击者的一侧）；
 --  quiet = true 时只掉血（灼烧这类持续伤害），不给击退与受击僵直；

@@ -456,6 +456,9 @@ function M.Restore()  -- 把已结算的共享结果重新应用到本机
 -- 中途加入 / 重进：上面已经把 data.mcfMode 补回来了，顺手把物品名同步一遍
 -- （force=true：错过第一帧时也要刷，因为缓存里可能还是上一局的名字）
     MCF_Invoke(M.SyncItemNames, true)
+    if M.Current()==M.ID_BLOODMOON and data.mcfBloodmoon and Grid.Bloodmoon then
+        MCF_Invoke(Grid.Bloodmoon.Restore)
+    end
 -- 空间遮罩：重进 / 中途加入时 data.mcfMaskEnabled 跟着 data 一起回来，
 -- 这里的兜底只处理"派生字段缺失"的旧存档（例如升级前开的局）：
 -- 有 detail.mask 就按它重放一次（幂等），没有就交给 MaskVote.Update 的默认值。
