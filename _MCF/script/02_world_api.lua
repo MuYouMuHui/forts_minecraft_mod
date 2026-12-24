@@ -364,6 +364,11 @@ function OnUpdate(timeDelta)
     if Grid.Hotkeys ~= nil and type(Grid.Hotkeys.OnUpdate) == "function" then
         MCF_Invoke(Grid.Hotkeys.OnUpdate, MCF.lastFrame or 0)
     end
+-- 血月筑城补给站：显示帧刷新价格/余额，阵亡或终局自动收起
+    if type(Grid.BloodmoonShop) == "table"
+        and type(Grid.BloodmoonShop.OnUpdateDisplay) == "function" then
+        MCF_Invoke(Grid.BloodmoonShop.OnUpdateDisplay)
+    end
 -- 开局标题：世界就绪后冒一次
     local worldReady = __MCF_SCOPE.McfTitleWorldReady()
     if not MCF.titleShown and worldReady then
@@ -462,6 +467,10 @@ function Cleanup()
         MCF_Invoke(MCFLog.CacheFlush)
     end
     if McfScriptDisabled() then return end
+    if type(Grid.BloodmoonShop) == "table"
+        and type(Grid.BloodmoonShop.Cleanup) == "function" then
+        pcall(Grid.BloodmoonShop.Cleanup)
+    end
 -- 画质档位：离开战局清掉本局应用标记
     if Grid.Graphics ~= nil and type(Grid.Graphics.Reset) == "function" then MCF_Invoke(Grid.Graphics.Reset, "cleanup") end
 -- 物理帧号作废：OnUpdate 侧的加载界面驱动靠它判断"在对局内"
@@ -491,6 +500,12 @@ function OnKey(key, down)
         end
         return false
     end
+-- 血月筑城补给站：B 开关 / Esc 关闭（在普通按键翻译之前认领）
+    if type(Grid.BloodmoonShop) == "table"
+        and type(Grid.BloodmoonShop.OnKey) == "function" then
+        local okShopKey, claimedKey = MCF_Invoke(Grid.BloodmoonShop.OnKey, key, down)
+        if okShopKey and claimedKey == true then return true end
+    end
     return Grid.Api.OnKey(key, down)
 end
 -- 控件被点击（加载界面的隐藏按钮 / 投票卡片 / 翻页按钮都走这里）
@@ -498,6 +513,12 @@ function OnControlActivated(name, code, doubleClick)
     if McfScriptDisabled() then return false end
     if MCFVillagers and MCFVillagers.ActivatePanelClose and MCFVillagers.ActivatePanelClose(name) then
         return true
+    end
+-- 血月筑城补给站：购买 / 关闭按钮
+    if type(Grid.BloodmoonShop) == "table"
+        and type(Grid.BloodmoonShop.OnControlActivated) == "function" then
+        local okBmShop, claimedBmShop = MCF_Invoke(Grid.BloodmoonShop.OnControlActivated, name)
+        if okBmShop and claimedBmShop == true then return true end
     end
 -- 起床战争村民商店：购买 / 关闭按钮先认领（按钮只发跨端事件）
     if type(Grid.BedWarsShop) == "table"

@@ -1,7 +1,7 @@
 -- scripts/load/09_detail_bloodmoon_command.lua —— 血月筑城详情布局「守夜指挥台」
 -- 内容区 y=216..556 按组 id 排布：
 --   formation(2)   左右并排 380x300
---   waves/bloodmoon/prep/world(3)  三列 264x310
+--   waves/bloodmoon/prep(3)  三列 264x310（world 群系组已整组移除）
 --   difficulty(5)  上三下二 280x164 居中
 -- 当前配置摘要并入顶部组信息带右侧（x=620..1070，单行实时刷新）。
 Grid = Grid or {}

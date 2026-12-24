@@ -148,6 +148,41 @@ function MCF_BmBuy(params)
     local ok, applied = MCF_Invoke(Grid.Bloodmoon.OnBuyEvent, params)
     return ok and applied == true
 end
+-- 血月筑城单格拆墙共同事件入口：params = "col|row|dmg|mobId"
+function MCF_BmBlockHit(params)
+    if type(Grid) ~= "table" or type(Grid.Bloodmoon) ~= "table"
+        or type(Grid.Bloodmoon.OnBlockHitEvent) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(Grid.Bloodmoon.OnBlockHitEvent, params)
+    return ok and applied == true
+end
+-- 血月筑城范围拆墙兼容入口：params = "c1,r1;c2,r2|dmg"（仅兼容协议，当前无发送方）
+function MCF_BmBlockSlam(params)
+    if type(Grid) ~= "table" or type(Grid.Bloodmoon) ~= "table"
+        or type(Grid.Bloodmoon.OnBlockSlamEvent) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(Grid.Bloodmoon.OnBlockSlamEvent, params)
+    return ok and applied == true
+end
+-- 血月筑城垫方块共同事件入口：params = "col|row|blockName|mobId"
+function MCF_BmBlockPlace(params)
+    if type(Grid) ~= "table" or type(Grid.Bloodmoon) ~= "table"
+        or type(Grid.Bloodmoon.OnBlockPlaceEvent) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(Grid.Bloodmoon.OnBlockPlaceEvent, params)
+    return ok and applied == true
+end
+-- 血月筑城僵尸拾取方块共同事件入口：params = "mobId"
+function MCF_BmItemPickup(params)
+    if type(Grid) ~= "table" or type(Grid.Bloodmoon) ~= "table"
+        or type(Grid.Bloodmoon.OnItemPickupEvent) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(Grid.Bloodmoon.OnItemPickupEvent, params)
+    return ok and applied == true
+end
+-- 血月筑城调试共同事件入口：params = "gold|phase|bloodmoon|clear|boss|max"
+function MCF_BmDebug(params)
+    if type(Grid) ~= "table" or type(Grid.Bloodmoon) ~= "table"
+        or type(Grid.Bloodmoon.OnDebugEvent) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(Grid.Bloodmoon.OnDebugEvent, params)
+    return ok and applied == true
+end
 -- 自然结构落成回调（_MCF_world 经 CallScript 调）：参数是 houses 表
 function mcf_villagers_house(spec)
     if type(MCFVillagers) ~= "table" or type(MCFVillagers.OnHouseSpec) ~= "function" then return false end

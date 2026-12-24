@@ -143,6 +143,10 @@ local function LoadLayout()
     if type(Rock) == "table" and type(Rock.SetOverworld) == "function" then
         Rock.SetOverworld(layout.overworld == true or (layout.overworld == nil and State.dim == 0))
     end
+-- 方块背景生成开关：起床战争由布局下发 false 禁用矿洞岩石背景精灵（旧框架没带字段按允许处理）
+    if type(CaveBg) == "table" and type(CaveBg.SetAllowed) == "function" then
+        CaveBg.SetAllowed(layout.caveBg ~= false)
+    end
     local hadRows = Grid.rows or 0
     if not Grid.SetLayout(layout) then return false end
 -- 生成期岩层快照（自然结构挖空之前录下的原始地层顶格）：矿洞背景 / 深度档按它兜底

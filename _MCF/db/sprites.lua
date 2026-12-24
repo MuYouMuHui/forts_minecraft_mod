@@ -45,6 +45,9 @@ table.insert(Sprites, { Name = "MCF_XP_ORB", States = {
     Default = { Frames = orbFrames, NextState = "Default" } } })
 -- 网格线用的纯白底图
 RegisterSprite("MCF_GRID_TEX", "/ui/tex.png")
+-- 血月红日与光晕：控件层绘制，避免被夜间黑幕压暗
+RegisterSprite("MCF_SUN_BLOOD", "/ui/sun_blood.png")
+RegisterSprite("MCF_BLOOD_GLOW", "/ui/blood_glow.png")
 -- 方块系统的基础方块
 -- 草方块的“方块定义”归群系模组，但贴图仍由框架注册：
 -- 群系模组的 db 阶段在自己的目录里，引用不到框架目录的图片，
@@ -202,6 +205,8 @@ local ITEM_SPRITES = {
     "book",
 -- 火把：平面物品图标，不参与等距方块图标
     "torch",
+-- 梯子：平面物品图标（世界贴图另走 MCF_BLOCK_LADDER）
+    "ladder",
 }
 for i = 1, #ITEM_SPRITES do
     local itemName = ITEM_SPRITES[i]
@@ -694,6 +699,8 @@ end
 RegisterSprite("MCF_BLOCK_COBWEB", "/ui/block/cobweb.png")
 RegisterSprite("MCF_BLOCK_SLIME_BLOCK", "/ui/block/slime_block.png")
 RegisterSprite("MCF_BLOCK_BREWING_STAND", "/ui/block/brewing_stand.png")
+-- 梯子：可穿透的攀爬方块（世界贴图是整格梯子，物品图标走下面的 ITEM_SPRITES 平面图）
+RegisterSprite("MCF_BLOCK_LADDER", "/ui/block/ladder.png")
 -- 沙子 / 玻璃：药水材料，同时也是可放置方块
 RegisterSprite("MCF_BLOCK_SAND", "/ui/block/sand.png")
 RegisterSprite("MCF_BLOCK_GLASS", "/ui/block/glass.png")

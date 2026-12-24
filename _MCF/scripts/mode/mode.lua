@@ -258,8 +258,8 @@ function M.PrepareMode(detail)  -- 详情结算后调用：模式专属的共同
             MCF_Invoke(Grid.RespawnVote.Apply, sec)
         end
     elseif mode == M.ID_BLOODMOON then
-        -- 血月筑城：允许复活（日出集体复活），死亡掉落沿用默认全掉
-        M.PushNoRespawn(false)
+        -- 血月筑城：夜晚阵亡后不进自动复活计时，统一由日出强制复活事件拉起
+        M.PushNoRespawn(true)
         if type(Grid.Bloodmoon) == "table" and type(Grid.Bloodmoon.Prepare) == "function" then
             MCF_Invoke(Grid.Bloodmoon.Prepare, detail)
         end

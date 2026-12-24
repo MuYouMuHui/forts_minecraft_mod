@@ -3,6 +3,18 @@ Grid.BlocksBridge = Grid.BlocksBridge or {}
 local Bridge = Grid.BlocksBridge
 local GridGrid = Grid.Grid
 local Util = Grid.Utils
+-- 当前模式 id：模式层优先，其次读共同 data；拿不到按生存模式
+local function CurrentModeId()
+    if type(Grid) == "table" and type(Grid.Mode) == "table"
+        and type(Grid.Mode.Current) == "function" then
+        local ok, mode = MCF_Invoke(Grid.Mode.Current)
+        if ok and type(mode) == "string" and mode ~= "" then return mode end
+    end
+    if type(data) == "table" and type(data.mcfMode) == "string" then
+        return data.mcfMode
+    end
+    return "survival"
+end
 -- 一批多少列。列数越大，传输次数越少，但单次表越大。
 Bridge.BATCH_COLUMNS = 64
 -- 生成期岩层快照：在自然结构挖空之前，把每列最靠天空的 岩石 / 深板岩 / 泥土 标记格压成
@@ -80,6 +92,8 @@ function Bridge.Layout(args)
         maskRock = maskRock,
 -- 这一份布局是不是主世界：矿洞岩石背景 / 加深黑幕只在主世界生效
         overworld = (dim == ((type(Dim) == "table") and tonumber(Dim.OVERWORLD) or 0)),
+-- 是否允许生成矿洞岩石背景方块：起床战争是悬空空岛，禁用背景方块生成
+        caveBg = (CurrentModeId() ~= "bedwars"),
 -- 天空在哪一头：-1 = 行号小的那一头是天空（surface 从 row 0 往下找），
 -- +1 = 行号大的那一头是天空。群系模组靠这个判断"地表在哪一格"。
         skyStep = Terrain.Sample.skyStep or -1,

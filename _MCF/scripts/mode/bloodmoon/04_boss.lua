@@ -1,6 +1,6 @@
--- scripts/mode/bloodmoon/04_boss.lua —— 血月指挥官（Boss）：重击 / 召唤 / 冲锋
+-- scripts/mode/bloodmoon/04_boss.lua —— 血月指挥官（Boss）：召唤 / 冲锋（拆方块统一走单格挖掘）
 -- Boss 记录在 data.mcfBloodmoon.boss（由 OnSpawnEvent 创建时写入），技能冷却也在共享状态里，
--- 由血量阈值依次触发；实际伤害结算通过 07_block_ops（拆墙）与 06_zombie_ai（追人）。
+-- 由血量阈值依次触发；追击与单格拆方块由 06_zombie_ai 结算。
 Grid = Grid or {}
 Grid.Bloodmoon = Grid.Bloodmoon or {}
 local B = Grid.Bloodmoon
@@ -22,9 +22,8 @@ function B.OnBossSpawned(rec)
     st.boss = {
         id = rec.id,
         hp = rec.hp, maxHp = rec.maxHp,
-        slamCd = tonumber(bc.slamCooldown) or 8,
-        summonCd = tonumber(bc.summonCooldown) or 12,
-        chargeCd = tonumber(bc.chargeCooldown) or 18,
+        summonCd = math.floor((tonumber(bc.summonCooldown) or 12) * 25),
+        chargeCd = math.floor((tonumber(bc.chargeCooldown) or 18) * 25),
         phase = 1,
     }
 end
@@ -32,7 +31,7 @@ end
 -- 每帧推进 Boss 技能（只在结算端触发效果，其余端只同步表现计时）
 function B.UpdateBoss(frame)
     local st = B.Shared(false)
-    if st == nil or st.bossId == nil then return end
+    if st == nil or st.finished == true or st.bossId == nil then return end
     local rec = BossRec(st)
     if rec == nil then
         st.boss = nil
@@ -51,21 +50,11 @@ function B.UpdateBoss(frame)
     if ratio <= 0.33 then phase = 3 elseif ratio <= 0.66 then phase = 2 end
     boss.phase = phase
     local speedScale = (phase == 3) and 0.6 or ((phase == 2) and 0.8 or 1.0)
-    boss.slamCd = (tonumber(boss.slamCd) or 0) - 1
     boss.summonCd = (tonumber(boss.summonCd) or 0) - 1
     boss.chargeCd = (tonumber(boss.chargeCd) or 0) - 1
     local col, row = B.CellOf(rec.x, rec.y)
     if col == nil then return end
-    -- 重击：砸碎周围方块 + 范围伤害
-    if boss.slamCd <= 0 then
-        boss.slamCd = math.floor((tonumber(bc.slamCooldown) or 8) * 25 * speedScale)
-        local radius = tonumber(bc.slamRadius) or 3
-        local dmg = (tonumber(bc.slamDamage) or 14) * (tonumber(B.DiffMul().dmg) or 1)
-        if B.IsAuthority() and type(B.SlamBlocks) == "function" then
-            B.SlamBlocks(col, row, radius, dmg * 2)
-        end
-        boss.lastSlam = frame
-    end
+    -- Boss 拆方块统一走 06_zombie_ai 的单格挖掘，不做范围破坏方块
     -- 召唤：周围刷 3 只僵尸
     if boss.summonCd <= 0 then
         boss.summonCd = math.floor((tonumber(bc.summonCooldown) or 12) * 25 * speedScale)

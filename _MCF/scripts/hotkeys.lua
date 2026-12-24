@@ -94,6 +94,7 @@ HK.SECTIONS = {
             { id = "move_right", action = "move_right", text = "向右移动（操控中）/ 观战切人", kind = "always" },
             { id = "sprint", action = "sprint", text = "切换奔跑（按下 Shift / Ctrl）", kind = "player" },
             { id = "run_mode", action = "run_mode", text = "奔跑模式（按下切换 / 按住奔跑）", kind = "always" },
+            { id = "bloodmoon_shop", action = "bloodmoon_shop", text = "血月筑城：打开 / 关闭补给站", kind = "always" },
             { id = "attack", action = "attack", text = "攻击", kind = "player" },
             { id = "eat", action = "eat", text = "进食", kind = "player" },
             { id = "shield", action = "shield", text = "举盾 / 收盾（右键切换）", kind = "player" },
@@ -106,6 +107,18 @@ HK.SECTIONS = {
             { id = "camlock", action = "camlock", text = "锁定 / 解锁游戏操控（默认锁定）", kind = "player" },
             { id = "dummy", action = "dummy", text = "测试假人（生成/移除）", kind = "debug" },
             { id = "suicide", action = "suicide", text = "自杀", kind = "player" },
+        },
+    },
+    {
+        titleKey = "hotkeys_section_bm_debug",
+        title = "血月筑城调试",
+        rows = {
+            { id = "bm_debug_gold", action = "bm_debug_gold", text = "血月调试：增加夜烬", kind = "debug" },
+            { id = "bm_debug_phase", action = "bm_debug_phase", text = "血月调试：跳过当前阶段", kind = "debug" },
+            { id = "bm_debug_bloodmoon", action = "bm_debug_bloodmoon", text = "血月调试：强制进入血月夜", kind = "debug" },
+            { id = "bm_debug_clear", action = "bm_debug_clear", text = "血月调试：清空本夜敌人", kind = "debug" },
+            { id = "bm_debug_boss", action = "bm_debug_boss", text = "血月调试：召唤血月指挥官", kind = "debug" },
+            { id = "bm_debug_max", action = "bm_debug_max", text = "血月调试：补给站升满并推送增益", kind = "debug" },
         },
     },
 }

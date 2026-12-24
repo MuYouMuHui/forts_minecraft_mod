@@ -1,9 +1,30 @@
--- scripts/mode/bloodmoon/03_economy.lua —— 夜烬货币 / 击杀结算 / 补给站购买
--- 货币只写 data.mcfBloodmoon.gold（确定性同步）；购买动作走事件（房主结算）：
---   非房主点购买 → SendEventLater("MCF_BmBuy", "shopId|pid") → 各端 OnBuyEvent 写同一份 data。
+-- scripts/mode/bloodmoon/03_economy.lua —— 夜烬货币 / 击杀结算 / 补给站购买 / 增益下发
+-- 货币、等级只写 data.mcfBloodmoon（确定性同步）；购买/回血/复活都走共同事件，
+-- 发起者与房主都不本地直改，保证各端在同一事件里写入同一结果。
 Grid = Grid or {}
 Grid.Bloodmoon = Grid.Bloodmoon or {}
 local B = Grid.Bloodmoon
+
+local function Text(key, fallback)
+    if type(MCF_Language) == "table" and type(MCF_Language.GetOr) == "function" then
+        local got = MCF_Language.GetOr(key, nil)
+        if type(got) == "string" and got ~= "" then return got end
+    end
+    return fallback or key
+end
+B.Text = Text
+
+function B.NotifyRaw(text, toastKey)
+    if type(MCF_DuiToast) == "function" then
+        pcall(MCF_DuiToast, toastKey or "mcf_bm_msg", "mcf_bm_msg", tostring(text), 1.6)
+    elseif type(Toast) == "function" then
+        pcall(Toast, toastKey or "mcf_bm_msg", tostring(text))
+    end
+end
+
+function B.NotifyText(key, fallback, toastKey)
+    B.NotifyRaw(Text(key, fallback), toastKey or key)
+end
 
 function B.GetGold()
     local st = B.Shared(false)
@@ -47,7 +68,7 @@ function B.ShopPrice(st, def)
     return math.floor(price + 0.5)
 end
 
--- 团队强化累计值：effect 名 → 总加成
+-- 团队强化累计值：effect 名 → 总加成（血月局内共用一份等级）
 function B.BuffValue(effect)
     local st = B.Shared(false)
     if st == nil then return 0 end
@@ -62,44 +83,169 @@ function B.BuffValue(effect)
     return total
 end
 
--- 统一的购买结算（确定性：所有端都会收到同一事件并执行）
-function B.ApplyBuy(shopId, buyerPid)
+-- 把近战/移速/等待黎明标记推给人物脚本（_MCF_actors 与 _MCF 的 data 隔离）
+function B.PushBuffs(clear)
+    local melee, speed, hold = 0, 0, 0
     local st = B.Shared(false)
-    if st == nil or st.finished then return false end
+    if clear ~= true and st ~= nil then
+        melee = B.BuffValue("melee_dmg")
+        speed = B.BuffValue("move_speed")
+        if st.finished ~= true then hold = 1 end
+    end
+    if type(MCF_CallScript) ~= "function" then return false end
+    local ok = MCF_Invoke(MCF_CallScript, MCF_Target("_mcf_actors"), -1,
+        "mcf_players_set_bloodmoon_buffs", { melee, speed, hold }, nil)
+    return ok == true
+end
+
+-- 同队阵亡队友：按玩家 id 升序取第一个（保证所有端选到同一人）
+function B.FirstDeadAlly(buyerPid)
+    local players = (type(data) == "table") and data.mcfPlayers or nil
+    local byId = players and players.byId or nil
+    if type(byId) ~= "table" then return nil end
+    local buyer = B.PlayerRecord(buyerPid)
+    local buyerTeam = buyer and tonumber(buyer.teamId) or nil
+    local st = B.Shared(false)
+    local versus = st ~= nil and st.formation == "versus"
+    local ids = {}
+    for key, rec in pairs(byId) do
+        if type(rec) == "table" then
+            local id = tonumber(rec.id) or tonumber(key) or 0
+            ids[#ids + 1] = { id = id, rec = rec }
+        end
+    end
+    table.sort(ids, function(a, b) return a.id < b.id end)
+    for i = 1, #ids do
+        local rec = ids[i].rec
+        local v = type(rec.vitals) == "table" and rec.vitals or nil
+        local dead = v ~= nil and v.dead == true
+        if dead and rec.isTestDummy ~= true and rec.retired ~= true and rec.online ~= false then
+            local teamOk = true
+            if versus then teamOk = buyerTeam ~= nil and tonumber(rec.teamId) == buyerTeam end
+            if teamOk then return ids[i].id end
+        end
+    end
+    return nil
+end
+
+-- 购买前置检查：nil = 可购买；否则返回原因键（UI 与事件结算共用同一套规则）
+function B.PurchaseBlockReason(shopId, buyerPid)
+    local st = B.Shared(false)
+    if st == nil or st.finished == true then return "finished" end
     local def = B.ShopItem(shopId)
-    if def == nil then return false end
+    if def == nil then return "item" end
     local lv = B.ShopLevel(st, def)
     local maxLv = tonumber(def.max_level) or 1
-    if lv >= maxLv then return false end
+    if lv >= maxLv then return "max" end
     local price = B.ShopPrice(st, def)
-    if (tonumber(st.gold) or 0) < price then return false end
+    if (tonumber(st.gold) or 0) < price then return "gold" end
+    if def.effect == "revive_ally" and B.FirstDeadAlly(buyerPid) == nil then return "no_ally" end
+    return nil
+end
+
+local function NotifyBlock(reason)
+    local map = {
+        finished = { "bm_msg_finished", "The match has ended" },
+        max = { "bm_msg_max_level", "Already at max level" },
+        gold = { "bm_msg_no_gold", "Not enough Embers" },
+        no_ally = { "bm_msg_no_ally", "No fallen teammate to revive" },
+        item = { "bm_msg_no_ally", "Unknown item" },
+    }
+    local m = map[reason] or map.item
+    B.NotifyText(m[1], m[2], "bm_msg_buy_fail")
+end
+B.NotifyBlock = NotifyBlock
+
+-- 余烬爆弹：以购买者为中心，对半径内最近的若干 bm_ 怪物发既有受击事件
+local function ApplyEmberStrike(buyerPid, def)
+    if not B.IsAuthority() then return 0 end
+    local buyer = B.PlayerRecord(buyerPid)
+    local bx, by = buyer and tonumber(buyer.x), buyer and tonumber(buyer.y)
+    if bx == nil or by == nil then return 0 end
+    local list = data.mcfMobs and data.mcfMobs.list
+    if type(list) ~= "table" or type(MCFMob) ~= "table"
+        or type(MCFMob.RequestHit) ~= "function" then return 0 end
+    local cfg = B.Config()
+    local ecfg = cfg.EmberStrike or {}
+    local radius = math.max(1, tonumber(ecfg.Radius) or 12) * B.Unit()
+    local maxN = math.max(1, math.floor(tonumber(ecfg.MaxTargets) or 8))
+    local dmg = math.max(1, math.floor(tonumber(def.value) or 40))
+    local hits = {}
+    for id, rec in pairs(list) do
+        if type(rec) == "table" and rec.alive ~= false and type(rec.tag) == "string"
+            and string.sub(rec.tag, 1, 3) == "bm_" then
+            local mx, my = tonumber(rec.x), tonumber(rec.y)
+            if mx ~= nil and my ~= nil then
+                local dx, dy = mx - bx, my - by
+                local d2 = dx * dx + dy * dy
+                if d2 <= radius * radius then
+                    hits[#hits + 1] = {
+                        id = id, num = tonumber(id) or 0,
+                        d2 = d2, dir = (dx >= 0) and 1 or -1,
+                    }
+                end
+            end
+        end
+    end
+    table.sort(hits, function(a, b)
+        if a.d2 ~= b.d2 then return a.d2 < b.d2 end
+        if a.num ~= b.num then return a.num < b.num end
+        return tostring(a.id) < tostring(b.id)
+    end)
+    local n = 0
+    for i = 1, math.min(#hits, maxN) do
+        if MCFMob.RequestHit(hits[i].id, dmg, hits[i].dir, false) == true then n = n + 1 end
+    end
+    return n
+end
+
+-- 统一的购买结算（确定性：所有端都会收到同一事件并执行）
+function B.ApplyBuy(shopId, buyerPid)
+    local buyer = tonumber(buyerPid) or 0
+    local reason = B.PurchaseBlockReason(shopId, buyer)
+    if reason ~= nil then
+        if buyer == B.LocalPid() then NotifyBlock(reason) end
+        return false
+    end
+    local st = B.Shared(false)
+    local def = B.ShopItem(shopId)
+    local lv = B.ShopLevel(st, def)
+    local price = B.ShopPrice(st, def)
+    local allyPid = nil
+    if def.effect == "revive_ally" then allyPid = B.FirstDeadAlly(buyer) end
     st.gold = (tonumber(st.gold) or 0) - price
     st.levels = st.levels or {}
     st.levels[def.id] = lv + 1
-    st.lastBuyPid = buyerPid
+    st.lastBuyPid = buyer
+    if def.effect == "heal_full" then
+        if B.IsAuthority() then B.SendActorEvent("MCF_BmHeal", tostring(buyer)) end
+    elseif def.effect == "revive_ally" then
+        if B.IsAuthority() and allyPid ~= nil then B.RevivePlayer(allyPid) end
+    elseif def.effect == "ember_strike" then
+        ApplyEmberStrike(buyer, def)
+    end
+    if def.effect == "melee_dmg" or def.effect == "move_speed" then
+        B.PushBuffs()
+    end
+    if buyer == B.LocalPid() then
+        local name = Text(def.name_key, def.id)
+        local fmt = Text("bm_msg_buy_ok", "Purchased: %s")
+        B.NotifyRaw(string.format(fmt, name), "bm_msg_buy_ok")
+    end
     B.Log("buy " .. tostring(shopId) .. " lv=" .. tostring(lv + 1) .. " left gold=" .. tostring(st.gold))
     return true
 end
 
--- 本机请求购买：房主直接结算，其他人发共同事件
+-- 本机请求购买：先做本地预检，再发共同事件（房主也走事件，不能本地直改）
 function B.RequestBuy(shopId)
-    local def = B.ShopItem(shopId)
-    if def == nil then return false end
-    local st = B.Shared(false)
-    if st == nil or st.finished then return false end
-    local pid = 0
-    if type(GetLocalClientIndex) == "function" then
-        local ok, v = MCF_Invoke(GetLocalClientIndex)
-        if ok and type(v) == "number" then pid = math.floor(v) end
+    local buyerPid = B.LocalPid()
+    local reason = B.PurchaseBlockReason(shopId, buyerPid)
+    if reason ~= nil then
+        NotifyBlock(reason)
+        return false
     end
-    if B.IsAuthority() then
-        return B.ApplyBuy(shopId, pid)
-    end
-    local packet = tostring(shopId) .. "|" .. tostring(pid)
-    if type(Grid.Api) == "table" and type(Grid.Api.SendEventLater) == "function" then
-        Grid.Api.SendEventLater("MCF_BmBuy", packet, MCF_Target("_mcf"))
-    end
-    return true
+    local packet = tostring(shopId) .. "|" .. tostring(buyerPid)
+    return B.SendCommon("MCF_BmBuy", packet)
 end
 
 -- 共同事件入口（根 script.lua 的 MCF_BmBuy 转发到这里）
@@ -109,30 +255,34 @@ function B.OnBuyEvent(params)
     return B.ApplyBuy(shopId, tonumber(pid) or 0)
 end
 
--- 击杀扫描：把 bm_ 怪物死亡转成夜烬奖励（只在结算端写，避免各端重复加钱）
+-- 击杀扫描：各端按 id 排序做同一份确定性结算，不再只由主机加钱
 function B.ScanKills(frame)
-    if not B.IsAuthority() then return end
     local st = B.Shared(false)
-    if st == nil then return end
-    if type(MCFMob) ~= "table" or type(MCFMob.ListAlive) ~= "function" then return end
-    local ok, all = pcall(function()
-        local box = data.mcfMobs
-        if type(box) ~= "table" or type(box.list) ~= "table" then return {} end
-        local out = {}
-        for _, rec in pairs(box.list) do out[#out + 1] = rec end
-        return out
+    if st == nil or st.finished == true then return end
+    local box = type(data) == "table" and data.mcfMobs or nil
+    local list = type(box) == "table" and box.list or nil
+    if type(list) ~= "table" then return end
+    local ids = {}
+    for id, rec in pairs(list) do
+        if type(rec) == "table" and type(rec.tag) == "string"
+            and string.sub(rec.tag, 1, 3) == "bm_"
+            and rec.alive == false and rec.bmScored ~= true then
+            ids[#ids + 1] = { id = id, num = tonumber(id) or 0 }
+        end
+    end
+    if #ids == 0 then return end
+    table.sort(ids, function(a, b)
+        if a.num ~= b.num then return a.num < b.num end
+        return tostring(a.id) < tostring(b.id)
     end)
-    if not ok or type(all) ~= "table" then return end
     local cfg = B.Config()
     local zc = cfg.Zombie or {}
     local gc = cfg.Golem or {}
     local bc = cfg.Boss or {}
     local rewardMul = tonumber(B.DiffMul().reward) or 1
-    for i = 1, #all do
-        local rec = all[i]
-        if type(rec) == "table" and type(rec.tag) == "string"
-            and string.sub(rec.tag, 1, 3) == "bm_"
-            and rec.alive == false and rec.bmScored ~= true then
+    for i = 1, #ids do
+        local rec = list[ids[i].id]
+        if type(rec) == "table" and rec.alive == false and rec.bmScored ~= true then
             rec.bmScored = true
             local gold = tonumber(zc.goldDrop) or 2
             if rec.tag == "bm_golem" then gold = tonumber(gc.goldDrop) or 8 end
@@ -154,14 +304,20 @@ function B.ShopOptions()
     local st = B.Shared(false)
     local cfg = B.Config()
     local out = {}
+    local buyer = B.LocalPid()
     for i = 1, #(cfg.Shop or {}) do
         local def = cfg.Shop[i]
         local lv = B.ShopLevel(st, def)
         local maxLv = tonumber(def.max_level) or 1
+        local reason = B.PurchaseBlockReason(def.id, buyer)
         out[i] = {
             id = def.id, name_key = def.name_key, desc_key = def.desc_key,
+            effect = def.effect,
             level = lv, max_level = maxLv, price = B.ShopPrice(st, def),
-            sold_out = lv >= maxLv, affordable = (tonumber(st and st.gold) or 0) >= B.ShopPrice(st, def),
+            sold_out = lv >= maxLv,
+            affordable = (tonumber(st and st.gold) or 0) >= B.ShopPrice(st, def),
+            blocked = reason ~= nil,
+            reason = reason,
         }
     end
     return out

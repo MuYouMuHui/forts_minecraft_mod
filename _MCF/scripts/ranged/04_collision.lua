@@ -311,8 +311,13 @@ function CO.HitMob(rec, x0, y0, x1, y1)
     local best = nil
     for i = 1, #list do
         local m = list[i]
-        local hittable = (m ~= nil) and m.alive == true
-            and (m.tag == "animal" or (m.tag == "monster" and not fromMob))
+        local hittable
+        if type(MCFMob.IsHittable) == "function" then
+            hittable = MCFMob.IsHittable(m, fromMob) == true
+        else
+            hittable = (m ~= nil) and m.alive == true
+                and (m.tag == "animal" or (m.tag == "monster" and not fromMob))
+        end
         if hittable then
             local mDim = math.floor(tonumber(m.dim) or 0)
             if mDim == arrowDim then

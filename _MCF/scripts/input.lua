@@ -387,6 +387,37 @@ function Grid.Input.OnKey(key, down)
         Grid.Input.nightDebugHeld = false
         return true
     end
+-- Ctrl+Alt+1..6：血月筑城调试（加夜烬 / 跳阶段 / 进血月 / 清怪 / 召 Boss / 升满商店）
+-- 仅调试权限生效；写共享状态全部走共同事件，按住去抖同 F8。
+    local bmDebugKeys = {
+        { id = "bm_debug_gold", cmd = "gold" },
+        { id = "bm_debug_phase", cmd = "phase" },
+        { id = "bm_debug_bloodmoon", cmd = "bloodmoon" },
+        { id = "bm_debug_clear", cmd = "clear" },
+        { id = "bm_debug_boss", cmd = "boss" },
+        { id = "bm_debug_max", cmd = "max" },
+    }
+    local bmHeld = Grid.Input.bmDebugHeld
+    for i = 1, #bmDebugKeys do
+        local d = bmDebugKeys[i]
+        if Hit(d.id) then
+            if bmHeld == nil then
+                bmHeld = {}
+                Grid.Input.bmDebugHeld = bmHeld
+            end
+            if bmHeld[d.id] ~= true then
+                bmHeld[d.id] = true
+                if Grid.Bloodmoon ~= nil and type(Grid.Bloodmoon.DebugRequest) == "function" then
+                    MCF_Invoke(Grid.Bloodmoon.DebugRequest, d.cmd, debugKeys == true)
+                end
+            end
+            return true
+        end
+        if bmHeld ~= nil and bmHeld[d.id] == true and down ~= true and HitLoose(d.id) then
+            bmHeld[d.id] = false
+            return true
+        end
+    end
 -- 方块选框模式：Ctrl+R 在黑 / 彩之间切换（grid/selection.lua）
     if Grid.Selection ~= nil
         and type(Grid.Selection.OnKey) == "function" then

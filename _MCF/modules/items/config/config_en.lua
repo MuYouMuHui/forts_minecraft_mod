@@ -105,6 +105,8 @@ MCFItems.Config.ItemsEn = {
     netherite_scrap = { label = "Netherite Scrap", description = "From ancient debris; 4 + 4 gold = ingot." },
     totem_of_undying = { label = "Totem of Undying", description = "Kept in the inventory: on a fatal hit it is consumed automatically, restores you to 1 health and grants a short burst of Absorption, Regeneration, Resistance and Fire Resistance, clearing any other effects." },
     stick = { label = "Stick", description = "Tool handle; 4 from 2 planks." },
+    torch = { label = "Torch", description = "Places a non-solid light source that lights up nearby darkness without blocking movement; can be picked up by hand." },
+    ladder = { label = "Ladder", description = "A pass-through block you can climb: hold jump to climb up, hold crouch to slide down, release to hang where you are." },
     book = { label = "Book", description = "A plain vanilla book; the base for enchanted books and bookshelves." },
     netherite_ingot = { label = "Netherite Ingot", description = "Top-tier material: 4 scrap + 4 gold ingots." },
     netherite_block = { label = "Block of Netherite", description = "9 ingots compressed into a block." },

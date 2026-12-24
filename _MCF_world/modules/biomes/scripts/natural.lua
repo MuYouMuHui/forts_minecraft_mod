@@ -63,6 +63,51 @@ N.NatureScale = NatureScale
 function N.ResetNatureScale()
     natureScaleCache = nil
 end
+-- 基地禁建区：血月筑城把基地占用的列区间交给框架，本模组建计划时先问一次。
+-- 计划在基地铺好之前就定列，所以框架只给几何；计划阶段把这些段整段当成已占用，
+-- 村庄 / 遗迹 / 矿井就不会落在房子和围墙上（实测 village_house 会把基地顶掉）。
+local keepOutCache = nil
+-- 返回 ranges, disable。disable = 本模式整局不刷自然结构（血月默认）。
+-- 带 mode 调用时会校验缓存里的模式，换模式（生存→血月）必须重问，
+-- 否则会把上一局"没有禁建区"的结论带进新局 —— 这正是基地又被村庄压掉的原因之一。
+local function NatureKeepOut(mode)
+    if keepOutCache ~= nil and (mode == nil or keepOutCache.mode == mode) then
+        return keepOutCache.ranges, keepOutCache.disable
+    end
+    keepOutCache = { ranges = {}, disable = false, mode = mode }
+    local ret = Call("mcf_api_NaturalKeepOut", {})
+    if type(ret) ~= "table" or ret.ok ~= true then
+        return keepOutCache.ranges, keepOutCache.disable
+    end
+    keepOutCache.disable = (ret.disable == true)
+    if type(ret.ranges) ~= "table" then
+        return keepOutCache.ranges, keepOutCache.disable
+    end
+-- ★ 用 pairs 而不是 #：跨脚本返回的数组可能被序列化成字符串键，`#ranges` 会是 0，
+--   禁建区会静默失效（曾经就是这样把基地让给村庄的）。这里两种键都认。
+    local out = keepOutCache.ranges
+    local _, r
+    for _, r in pairs(ret.ranges) do
+        if type(r) == "table" then
+            local lo = tonumber(r.lo or r[1])
+            local hi = tonumber(r.hi or r[2])
+            if lo ~= nil and hi ~= nil and hi >= lo then
+                out[#out + 1] = { lo, hi }
+            end
+        end
+    end
+    table.sort(out, function(a, b) return a[1] < b[1] end)
+    if #out == 0 and tonumber(ret.count) ~= nil and tonumber(ret.count) > 0 then
+        WarnOnce("keepout-parse", "keep-out ranges lost in table bridge (count="
+            .. tostring(ret.count) .. ")")
+    end
+    return keepOutCache.ranges, keepOutCache.disable
+end
+N.KeepOut = NatureKeepOut
+-- 换局 / 换地图要重问（列数变了区间也跟着变）
+function N.ResetKeepOut()
+    keepOutCache = nil
+end
 
 local function NatState(create)
     local st = St()
@@ -494,7 +539,28 @@ local function BuildPlan(nat)
     local rules = cfg.rules or {}
     local margin = math.max(0, math.floor(tonumber(cfg.EdgeMargin) or 4))
     local gap = math.max(0, math.floor(tonumber(cfg.Gap) or 2))
+-- 模式级禁用（血月筑城默认）：这一局压根不刷自然结构，连计划都不建。
+-- 计划在基地之前、落地在基地之后，光靠禁建区还可能在某个重排环节漏掉，
+-- 这里是硬闸：只要 disable 为真，一格都不会铺。
+    local _, noNatural = NatureKeepOut()
+    if noNatural then
+        nat.plan = {}
+        nat.started = true
+        nat.cursor = 1
+        nat.busy = false
+        nat.done = true
+        Log("natural structures disabled by mode")
+        return
+    end
     local occupied = { surface = {}, underground = {} }
+-- 基地禁建区先占位：地表与地下两种模式都挡，候选列的"是否空闲"检查会自动跳过。
+-- 放在建计划最前面，后面的村庄 / 遗迹 / 矿井都按同一份占位表找列。
+    local keepOut = NatureKeepOut()
+    local ki
+    for ki = 1, #keepOut do
+        occupied.surface[#occupied.surface + 1] = { keepOut[ki][1], keepOut[ki][2] }
+        occupied.underground[#occupied.underground + 1] = { keepOut[ki][1], keepOut[ki][2] }
+    end
     local plan = {}
     local skipped = 0
     local gated = 0
@@ -980,6 +1046,15 @@ local function PlaceOne(nat, entry)
         WarnOnce("bounds:" .. tostring(entry.key),
             "structure " .. tostring(entry.key) .. " out of map bounds")
         return true
+    end
+-- 硬保险：要铺的横向范围只要压到基地禁建区就整条放弃（不管计划是哪个环节排出来的）
+    local keepOut = NatureKeepOut()
+    local ko
+    for ko = 1, #keepOut do
+        if not (from + width - 1 < keepOut[ko][1] or from > keepOut[ko][2]) then
+            Log("skip " .. tostring(entry.key) .. " col=" .. tostring(entry.col) .. " (base keep-out)")
+            return true
+        end
     end
     local snap = Call("mcf_blocks_surface_dim", { 0, from, width })
     if type(snap) ~= "table" then
@@ -1932,6 +2007,7 @@ function N.Init(opts)
     paletteCache = {}
     roleCache = {}
     natureScaleCache = nil
+    keepOutCache = nil
     return true
 end
 
@@ -1951,6 +2027,8 @@ function N.Prepare()
 -- 新一局重新问倍率：上一局是生存对抗、这一局是饥饿游戏时结论不同
     N.ResetNatureScale()
     N.ResetStackCaps()
+-- 新一局也要重问基地禁建区：列数 / 编成可能都换了
+    N.ResetKeepOut()
     BuildPlan(nat)
 end
 
@@ -1972,6 +2050,12 @@ function N.Update(frame, mode)
     local nat = NatState(true)
     if nat == nil or nat.done == true then return end
     if mode == "bedwars" then
+        N.Skip()
+        return
+    end
+-- 模式级禁用：血月局整局不铺自然结构；缓存按 mode 失效，换模式会重新问
+    local _, noNatural = NatureKeepOut(mode)
+    if noNatural then
         N.Skip()
         return
     end

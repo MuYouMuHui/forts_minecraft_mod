@@ -105,6 +105,9 @@ __MCF_SCOPE.DEFAULT_CONFIG = {
     liquidMoveScale = 0.5,
 -- 液体里按住跳跃键（W / 空格）的上浮速度（格/秒）
     liquidRiseSpeed = 4.0,
+-- 梯子攀爬速度（格/秒）：按住跳跃键上爬 / 按住蹲键下滑
+    ladderClimbUpSpeed = 2.4,
+    ladderClimbDownSpeed = 3.2,
     keyLeft = "a",
     keyRight = "d",
     keyJump = "w",
@@ -357,6 +360,9 @@ __MCF_SCOPE.State = {
 -- 死亡后是否禁止复活（由 _MCF 的饥饿模式跨脚本推送，见 mcf_players_set_no_respawn）
 -- true = 死亡即终局，复活倒计时与复活入口全部失效
     noRespawn = false,
+-- 血月筑城跨脚本增益：近战倍率 / 移速倍率 / 等待黎明复活标记
+    bloodmoonBuffs = { melee_dmg = 0, move_speed = 0 },
+    bloodmoonHold = false,
 -- 生成时绑定的队伍 id（GetLocalTeamId）；nil = 还没生成过
     boundTeamId = nil,
 -- 本机手上拿着的物品 / 工具（只在变化时推给框架，避免每帧跨模组调用）
@@ -613,6 +619,22 @@ end
 function mcf_players_no_respawn()
     if __MCF_SCOPE.State.noRespawn == true then return 1 end
     return 0
+end
+-- 跨模组入口：血月筑城增益（近战/移速加成 + 是否处于等待黎明复活状态）
+-- 可接收 { melee, speed, hold } 或按位置展开为三个参数
+function mcf_players_set_bloodmoon_buffs(a, b, c)
+    local melee, speed, hold = a, b, c
+    if type(a) == "table" then
+        melee = a[1] or a.melee_dmg or a.melee
+        speed = a[2] or a.move_speed or a.speed
+        hold = a[3]
+        if hold == nil then hold = a.hold end
+    end
+    melee = math.max(0, math.min(5, tonumber(melee) or 0))
+    speed = math.max(0, math.min(5, tonumber(speed) or 0))
+    __MCF_SCOPE.State.bloodmoonBuffs = { melee_dmg = melee, move_speed = speed }
+    __MCF_SCOPE.State.bloodmoonHold = (tonumber(hold) == 1 or hold == true)
+    return 1
 end
 -- 跨模组入口：读本机当前被操控人物的世界坐标
 -- 返回 { ok = true, x =, y = }；没人操控 / 人物倒地时 { ok = false }。

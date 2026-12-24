@@ -984,6 +984,13 @@ end
 function MCF_PlayerVitalsRevive(params)  -- 共同复活事件入口 不读取本地 actor 的时钟
     return N.SharedCall(V.OnRevive, params, data.mcfFrame or 0)
 end
+-- 血月筑城：强制复活 / 战地口粮回血都用共同存储事务写入
+function MCF_BmDawnRevive(params)
+    return N.SharedCall(V.OnBloodmoonRevive, params, data.mcfFrame or 0)
+end
+function MCF_BmHeal(params)
+    return N.SharedCall(V.OnBloodmoonHeal, params, data.mcfFrame or 0)
+end
 -- 弩装填状态共同事件（已废弃 只做兼容兜底）。
 -- ★ 装填状态现在写在物品本身上：装填完成把格子里的 "crossbow" 换成
 --   "crossbow_loaded"，发射换回 "crossbow"（见 vitals/07_ranged.lua）。

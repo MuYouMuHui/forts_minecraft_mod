@@ -37,6 +37,7 @@ local DEFAULTS = {
     MaxRects = 256,
     TileCells = 64,
     WorldMarginCells = 8,
+    BloodSkyTop = 0.44,
     ToastSeconds = 2,
 -- 矿洞：岩层深处透明度（白天 / 新月夜）、每档递增量、天光延伸格数
     CaveEnabled = true,
@@ -81,6 +82,21 @@ local function BedwarsFrozen()
     if type(data) == "table" and tostring(data.mcfMode) == "bedwars" then return true end
     return false
 end
+-- 当前模式是否按配置关闭夜晚黑幕（读 data.mcfMode，缺失再问模式层）
+local function MaskDisabledForMode()
+    local modes = (type(C) == "table") and C.MaskDisabledModes or nil
+    if type(modes) ~= "table" then return false end
+    if type(data) == "table" and data.mcfMode ~= nil and modes[tostring(data.mcfMode)] == true then
+        return true
+    end
+    if type(Grid) == "table" and type(Grid.Mode) == "table" and type(Grid.Mode.Current) == "function" then
+        local ok, cur = MCF_Invoke(Grid.Mode.Current)
+        if ok and cur ~= nil and modes[tostring(cur)] == true then return true end
+    end
+    return false
+end
+-- 血月阶段检测：定义在文件后段，黑幕状态（MaskState）需要提前引用
+local BloodmoonActive
 -- 生成纯黑 RGBA 颜色对象（引擎 Colour 缺失时退回普通表）
 local function MakeBlack(alphaByte)
     local a = math.floor(math.max(0, math.min(255, alphaByte + 0.5)))
@@ -278,6 +294,7 @@ function N.ClockText(frame)
 end
 -- 按当前帧算"黑夜程度"：0 = 完全白天，1 = 完全黑夜（24 小时关键帧线性插值）
 function N.DarknessFor(frame)
+    if BedwarsFrozen() then return 0 end
     local h = ClockHourFloat(frame)
     if h == nil then return 0 end
     local d = SampleClock(h)
@@ -318,6 +335,7 @@ function N.MoonAlphaScaleFor(frame)
 end
 -- 按当前帧算黑幕透明度（0-255 字节，0 = 不显示）：昼夜曲线 × 月相圆缺
 function N.AlphaFor(frame)
+    if BedwarsFrozen() then return 0 end
     local d = N.DarknessFor(frame)
     if d <= 0 then return 0 end
     local maxAlpha = Num("Alpha", DEFAULTS.Alpha)
@@ -347,6 +365,7 @@ end
 -- 矿洞岩层深处的黑幕透明度（0-255 字节）：白天 = Cave.Alpha；
 -- 夜间在"满月 Cave.Alpha ~ 新月 Cave.NightAlpha"之间按月相线性，并随黑夜程度从白天值过渡过去
 function N.CaveAlphaFor(frame)
+    if BedwarsFrozen() then return 0 end
     if not CaveEnabled() then return 0 end
     local day = CaveNum("Alpha", DEFAULTS.CaveAlpha)
     local night = CaveNum("NightAlpha", DEFAULTS.CaveNightAlpha)
@@ -515,26 +534,21 @@ function N.ToggleLocalLight()
     end
     return true, on
 end
--- Alt+C：广播调试跳时事件，全端在同一共同帧写入 data.mcfNightDebugOffset，
--- 跳到 21:00 黑夜 / 12:00 白天；allowed = false 只弹提示不发事件
-function N.ToggleForceNight(allowed)
-    if allowed == false then
-        Toast("night_debug_denied", "Night debug: debug keys required")
-        return false
-    end
--- 起床战争局时间已冻结在 12:00，Alt+C 不生效也不广播
-    if BedwarsFrozen() then return false end
+-- 调试跳时读取当前游戏小时（优先物理帧号）
+local function DebugNowHour()
     local frame = nil
     if type(MCF) == "table" and tonumber(MCF.lastFrame) ~= nil then
         frame = tonumber(MCF.lastFrame)
     elseif type(data) == "table" and tonumber(data.mcfFrame) ~= nil then
         frame = tonumber(data.mcfFrame)
     end
-    if frame == nil then return false end
-    local cur = ClockHourFloat(frame)
+    if frame == nil then return nil end
+    return ClockHourFloat(frame)
+end
+-- 广播调试跳时事件到指定整点：只发共同事件，各端在 OnDebugEvent 写入同一偏移
+local function SendDebugHour(target)
+    local cur = DebugNowHour()
     if cur == nil then return false end
-    local target = 21
-    if cur >= 19 or cur < 6 then target = 12 end
     local shift, hours = NormalizeShift((tonumber(N.debugHourOffset) or 0) + (target - cur))
 -- 偏移量按千分之一小时整数编码，避免浮点文本在各端解析出不同结果
     local milli = math.floor(shift * 1000 + 0.5) % math.floor(hours * 1000 + 0.5)
@@ -559,6 +573,33 @@ function N.ToggleForceNight(allowed)
         Util.LogBoth(string.format("night debug jump target=%02d:00", target))
     end
     return true
+end
+-- 调试跳到指定整点（0-23）：血月调试与其它调试入口共用；allowed=false 只提示不发事件
+function N.SetDebugHour(hour, allowed)
+    if allowed == false then
+        Toast("night_debug_denied", "Night debug: debug keys required")
+        return false
+    end
+-- 起床战争局时间已冻结在 12:00，调试跳时不生效也不广播
+    if BedwarsFrozen() then return false end
+    local target = math.floor(tonumber(hour) or 21) % 24
+    if target < 0 then target = target + 24 end
+    return SendDebugHour(target)
+end
+-- Alt+C：广播调试跳时事件，全端在同一共同帧写入 data.mcfNightDebugOffset，
+-- 跳到 21:00 黑夜 / 12:00 白天；allowed = false 只弹提示不发事件
+function N.ToggleForceNight(allowed)
+    if allowed == false then
+        Toast("night_debug_denied", "Night debug: debug keys required")
+        return false
+    end
+-- 起床战争局时间已冻结在 12:00，Alt+C 不生效也不广播
+    if BedwarsFrozen() then return false end
+    local cur = DebugNowHour()
+    if cur == nil then return false end
+    local target = 21
+    if cur >= 19 or cur < 6 then target = 12 end
+    return SendDebugHour(target)
 end
 -- 共同事件入口：params = "offsetMilli|targetHour|serial"（根 script.lua 的 MCF_NightDebug 转发进来）
 -- 所有端（含发起者）在同一共同帧写入同一个偏移值，并刷新本机缓存与提示
@@ -809,11 +850,13 @@ local function CollectLights(box)
     if cell <= 0 or gx == nil or gy == nil or cols < 1 or rows < 1 then return false end
 -- 按 pid 升序取前 MaxLights 个，保证各端 / 各帧遍历顺序一致
     local ord = {}
+    local seenPid = {}
     local k
     for k, on in pairs(lights) do
         if on == true then
             local num = tonumber(k)
-            if num ~= nil and num > 0 then
+            if num ~= nil and num > 0 and not seenPid[num] then
+                seenPid[num] = true
                 ord[#ord + 1] = { key = tostring(k), pid = math.floor(num) }
             end
         end
@@ -874,8 +917,9 @@ local function CollectLights(box)
         if px ~= nil and py ~= nil then
             local cc = math.floor((px - gx) / cell)
             local cr = math.floor((py - gy) / cell)
-            local c1, c2 = cc - radius, cc + radius
-            local r1, r2 = cr - radius, cr + radius
+            local rr = radius
+            local c1, c2 = cc - rr, cc + rr
+            local r1, r2 = cr - rr, cr + rr
             if c1 < 0 then c1 = 0 end
             if r1 < 0 then r1 = 0 end
             if c2 > cols - 1 then c2 = cols - 1 end
@@ -974,6 +1018,92 @@ local function CollectHeldTorchLights()
     if #out <= 0 then return nil end
     return out
 end
+-- 收集血月夜晚在线存活玩家的头部格：作为方块动态光源，按墙体遮挡传播
+local function CollectBloodmoonPlayerLights()
+    local cfg = C.BloodmoonPlayerLight
+    if type(cfg) ~= "table" or cfg.Enabled == false then return nil end
+    if type(Grid) ~= "table" or type(Grid.Bloodmoon) ~= "table" then return nil end
+    local BM = Grid.Bloodmoon
+    if type(BM.IsNightPhase) ~= "function" or BM.IsNightPhase() ~= true then return nil end
+    local extra = 0 -- 夜灯提供的 vision_radius 等级
+    if type(BM.BuffValue) == "function" then
+        extra = math.max(0, math.floor(tonumber(BM.BuffValue("vision_radius")) or 0))
+    end
+    local level = math.floor(tonumber(cfg.Level) or 100) + extra * math.floor(tonumber(cfg.PerVision) or 40)
+    local maxLevel = 255 -- 亮度上限
+    if type(C.BlockLight) == "table" then
+        maxLevel = math.floor(tonumber(C.BlockLight.MaxLevel) or 255)
+    end
+    if level > maxLevel then level = maxLevel end
+    if level < 1 then return nil end
+    if type(data) ~= "table" then return nil end
+    local players = data.mcfPlayers
+    local byId = (type(players) == "table") and players.byId or nil
+    if type(byId) ~= "table" then return nil end
+    local GG = (type(Grid) == "table") and Grid.Grid or nil
+    if type(GG) ~= "table" then return nil end
+    local cell = tonumber(GG.cellSize) or 0
+    local gx, gy = tonumber(GG.originX), tonumber(GG.originY)
+    local cols, rows = tonumber(GG.columns) or 0, tonumber(GG.rows) or 0
+    if cell <= 0 or gx == nil or gy == nil or cols < 1 or rows < 1 then return nil end
+    local viewDim = ViewDim() -- 当前查看维度
+    local up = DefaultUpSign() -- 世界 y 轴向上方向
+    local headCells = tonumber(cfg.HeadOffset) or 1.65 -- 光源取头部所在格
+    local sides = tonumber(MAX_SIDES) or 100
+    if sides <= 0 then sides = 100 end
+    local maxPlayers = math.floor(tonumber(cfg.MaxPlayers) or 8)
+    if maxPlayers < 1 then maxPlayers = 1 end
+    local selfPid = SelfPid() -- 本机玩家编号
+    local cand = {} -- 候选光源
+    local key, rec -- 遍历键 / 玩家记录
+    for key, rec in pairs(byId) do
+        if type(rec) == "table" and rec.isTestDummy ~= true and rec.retired ~= true
+            and rec.online ~= false then
+            local team = tonumber(rec.teamId) or 0
+            local side = team > 0 and (team % sides) or 0
+            local v = type(rec.vitals) == "table" and rec.vitals or nil
+            local dead = v ~= nil and (v.dead == true or (tonumber(v.hp) or 1) <= 0)
+            local pid = tonumber(rec.id) or tonumber(key) or 0
+            local isSelf = pid > 0 and pid == selfPid -- 本机玩家用实时坐标
+            local px, py = nil, nil
+            if isSelf then
+                px, py = LocalActorPos()
+            else
+                px, py = tonumber(rec.x), tonumber(rec.y)
+            end
+            local rdim = math.floor(tonumber(rec.worldIndex) or 0)
+            if (side == 1 or side == 2) and not dead and pid > 0
+                and (isSelf or rdim == viewDim)
+                and px ~= nil and py ~= nil then
+                local cc = math.floor((px - gx) / cell)
+                local cr = math.floor((py + up * headCells * cell - gy) / cell)
+                if cc >= 0 and cr >= 0 and cc < cols and cr < rows then
+                    cand[#cand + 1] = { pid = pid, col = cc, row = cr }
+                end
+            end
+        end
+    end
+    if #cand <= 0 then return nil end
+    table.sort(cand, function(a, b)
+        if a.col ~= b.col then return a.col < b.col end
+        if a.row ~= b.row then return a.row < b.row end
+        return a.pid < b.pid
+    end)
+    local out = {} -- 去重后的动态光源
+    local seen = {} -- 已收录格子
+    local i -- 候选索引
+    for i = 1, #cand do
+        local c = cand[i]
+        local cellKey = tostring(c.col) .. "," .. tostring(c.row)
+        if seen[cellKey] ~= true then
+            seen[cellKey] = true
+            out[#out + 1] = { col = c.col, row = c.row, level = level }
+            if #out >= maxPlayers then break end
+        end
+    end
+    if #out <= 0 then return nil end
+    return out
+end
 -- 人物 / 生物与方块同处世界层，由 _MCF_world 整块黑幕统一压暗（调试光镂空照常生效）
 -- 给 _MCF_world 方块模块每帧拉取的黑夜遮罩状态：
 -- alpha = 当前应显示的黑幕透明度（0 表示不用画）；lights = 需要镂空的世界矩形列表
@@ -998,6 +1128,15 @@ function N.MaskState()
         end
     end
     if LightingDisabledForView() then
+        alpha = 0
+        caveAlpha = 0
+    end
+-- 起床战争：强制关闭夜晚黑幕与矿洞加深层，避免任何遮罩残留
+    if BedwarsFrozen() then
+        alpha = 0
+        caveAlpha = 0
+    end
+    if MaskDisabledForMode() then
         alpha = 0
         caveAlpha = 0
     end
@@ -1032,19 +1171,59 @@ function N.MaskState()
     if caveCells < 0 then caveCells = 0 elseif caveCells > 64 then caveCells = 64 end
     local caveDay = CaveNum("Alpha", DEFAULTS.CaveAlpha)
     if caveDay < 1 then caveDay = 1 end
+    -- 动态方块光源：手持火把 + 血月夜晚玩家随身光（都按墙体遮挡传播）
+    local dynLights = nil
+    if alpha > 0 or caveAlpha > 0 then
+        local torch = CollectHeldTorchLights()
+        local player = CollectBloodmoonPlayerLights()
+        if torch ~= nil or player ~= nil then
+            dynLights = {}
+            local i
+            if torch ~= nil then
+                for i = 1, #torch do dynLights[#dynLights + 1] = torch[i] end
+            end
+            if player ~= nil then
+                for i = 1, #player do dynLights[#dynLights + 1] = player[i] end
+            end
+        end
+    end
+    -- 血月阶段：黑幕保持纯黑；红色由独立红色夜空叠层提供（BloodMaskTint 默认 0,0,0）
+    local blood = (alpha > 0 and BloodmoonActive ~= nil and BloodmoonActive())
+    local tint = nil
+    if blood then
+        local tc = (type(C) == "table") and C.BloodMaskTint or nil
+        if type(tc) == "table" then
+            local tr = tonumber(tc[1] or tc.r) or 0
+            local tg = tonumber(tc[2] or tc.g) or 0
+            local tb = tonumber(tc[3] or tc.b) or 0
+            tr = math.floor(math.max(0, math.min(255, tr)))
+            tg = math.floor(math.max(0, math.min(255, tg)))
+            tb = math.floor(math.max(0, math.min(255, tb)))
+            if tr > 0 or tg > 0 or tb > 0 then tint = { r = tr, g = tg, b = tb } end
+        end
+    end
+-- 血月红色夜空占视野顶部，此线以上不盖黑幕；由 _MCF_world 按相机视野换算成矩形
+    local skyTop = nil
+    if blood then
+        local ratio = tonumber(Num("BloodSkyTop", DEFAULTS.BloodSkyTop)) or DEFAULTS.BloodSkyTop
+        if ratio < 0 then ratio = 0 elseif ratio > 1 then ratio = 1 end
+        if ratio > 0 then skyTop = ratio end
+    end
     return {
         ok = true,
         alpha = alpha,
+        tint = tint,
+        skyTop = skyTop,
         layerZ = Num("LayerZ", DEFAULTS.LayerZ),
         tileCells = tileCells,
         maxRects = maxRects,
         sprite = C.Sprite or DEFAULTS.Sprite,
         lights = lights,
 -- 白天矿洞里的手持火把也是光源：有矿洞加深层时同样要收集
-        blockLight = (not LightingDisabledForView())
-            and BlockLightState((alpha > 0 or caveAlpha > 0) and CollectHeldTorchLights() or nil) or nil,
+        blockLight = (not LightingDisabledForView()) and BlockLightState(dynLights) or nil,
         cave = {
-            enabled = CaveEnabled() and not LightingDisabledForView(),
+            enabled = CaveEnabled() and not LightingDisabledForView() and not blood and not BedwarsFrozen()
+                and not MaskDisabledForMode(),
             alpha = caveAlpha,
             step = caveStep,
             cells = caveCells,
@@ -1087,6 +1266,9 @@ local SKY_ZERO = { 0, 0, 0 }
 -- 特效缓存：天空底色 1 个 id + 星星按贴图块多 id（复用同一份静态星星特效）；循环动画持续播放，不随时钟档位重建
 -- mode = "anim"（主世界 288 帧循环）/ "flat"（无锚点 day / 下界 / 末地固定色）
 local skyFx = { id = nil, key = nil, mode = nil, cx = nil, cy = nil, startStep = nil, lastFrame = nil, lastStep = nil }
+-- 血月红色夜空叠层（画在天空底色之前，星星之后）
+local BLOOD_SKY_FILE = "effects/mcf_night_sky_blood.lua"
+local bloodSkyFx = { id = nil, cx = nil, cy = nil }
 local starFx = { ids = {}, pos = {}, geom = nil, shown = nil }
 -- 取天空盒配置表（缺失时返回 nil，统一走兜底）
 local function SkyCfg()
@@ -1143,6 +1325,7 @@ function N.SkyColourFor(frame)
 end
 -- 夜空星星透明度：随黑夜程度淡入（d <= StarStart 为 0；之后线性升到 StarAlpha）
 function N.StarAlphaFor(frame)
+    if BedwarsFrozen() then return 0 end
     local maxA = tonumber(SkyOpt("StarAlpha")) or SKY_DEFAULTS.StarAlpha
     if maxA < 0 then maxA = 0 end
     if maxA > 255 then maxA = 255 end
@@ -1225,6 +1408,11 @@ function N.HideSky()
         FxCancel(skyFx.id)
         skyFx.id = nil
     end
+    if bloodSkyFx.id ~= nil then
+        FxCancel(bloodSkyFx.id)
+        bloodSkyFx.id = nil
+    end
+    bloodSkyFx.cx, bloodSkyFx.cy = nil, nil
     skyFx.key, skyFx.mode = nil, nil
     skyFx.cx, skyFx.cy = nil, nil
     skyFx.startStep = nil
@@ -1447,6 +1635,9 @@ local CEL_DEFAULTS = {
     ArcHorizon = 0.44,
     MoveEpsilon = 0.5,
     GlowLevels = 5,
+    BloodLayerZ = -217,
+    BloodGlowLayerZ = -216,
+    BloodGlowScale = 2.6,
 }
 local GLOW_FX_FMT = "effects/mcf_night_glow_%02d.lua"
 -- 日/月按小(s)/中(m)/大(l)三档预烘焙特效（太阳 2 种配色 + 月亮 8 相 = 10 种贴图 × 3 档 = 30 个文件），
@@ -1454,6 +1645,97 @@ local GLOW_FX_FMT = "effects/mcf_night_glow_%02d.lua"
 local sunFx = { id = nil, file = nil, x = nil, y = nil }
 local moonFx = { id = nil, file = nil, x = nil, y = nil }
 local glowFx = { id = nil, file = nil, x = nil, y = nil }
+local bloodGlowFx = { id = nil, file = nil, x = nil, y = nil } -- 血月光晕（红日外圈泛光）
+-- 血日与光晕控件：控件层画在黑幕之上，避免被夜间黑幕压暗
+local bloodSunCtl = { name = "mcf_night_bloodsun", sprite = "MCF_SUN_BLOOD", exists = false, shown = false, failed = false, tries = 0, x = nil, y = nil, z = nil, size = nil }
+local bloodGlowCtl = { name = "mcf_night_bloodglow", sprite = "MCF_BLOOD_GLOW", exists = false, shown = false, failed = false, tries = 0, x = nil, y = nil, z = nil, size = nil }
+-- 在当前控制帧内执行控件操作
+local function WithCtlFrame(fn)
+    if type(Util) == "table" and type(Util.WithControlFrame) == "function" then
+        Util.WithControlFrame(1, fn)
+    else
+        fn()
+    end
+end
+-- 控件是否仍存在：以本脚本记录为准。世界层控件的 ControlExists 查询在部分版本会返回 false，
+-- 若据此每帧 Delete+Add，会因删除延迟导致重名创建失败，血日反而停在首次位置。
+local function CtlExists(rec)
+    return rec.exists == true
+end
+-- 创建 / 移动 / 缩放血日控件；返回是否可见
+local function CtlShow(rec, size, x, y, z)
+    if rec.failed then
+        -- 失败后每 2 秒重试一次，避免一次瞬时失败让血日永久停在旧位置
+        local now = os.clock()
+        if now < (rec.retryAt or 0) then return false end
+        rec.failed, rec.tries = false, 0
+    end
+    if type(AddSpriteControl) ~= "function" then rec.failed = true; return false end
+    local ok = false -- 控件是否可用
+    WithCtlFrame(function()
+        if not CtlExists(rec) then
+            local anchor = (type(ANCHOR_CENTER_CENTER) == "number") and ANCHOR_CENTER_CENTER or 0
+            if type(DeleteControl) == "function" then MCF_Invoke(DeleteControl, "", rec.name) end
+            local made, res = MCF_Invoke(AddSpriteControl, "", rec.name, rec.sprite, anchor,
+                { x = size, y = size, z = 0 }, { x = x, y = y, z = z }, true)
+            if not made or res == false then return end
+            rec.exists, rec.shown = true, true
+            rec.tries, rec.miss = 0, 0
+            rec.x, rec.y, rec.z, rec.size = x, y, z, size
+            if type(SetSpriteAdditive) == "function" then MCF_Invoke(SetSpriteAdditive, "", rec.name, true) end
+            if type(SetControlColour) == "function" and type(Colour) == "function" then
+                local okCol, col = MCF_Invoke(Colour, 255, 255, 255, 255)
+                if okCol and col ~= nil then MCF_Invoke(SetControlColour, "", rec.name, col) end
+            end
+            ok = true
+            return
+        end
+        if rec.size ~= size and type(SetControlSize) == "function" then
+            if MCF_Invoke(SetControlSize, "", rec.name, { x = size, y = size }) ~= false then rec.size = size end
+        end
+        -- 世界层控件移动用 SetControlRelativePos；SetControlAbsolutePos 对 worldRelative 控件可能只改屏幕坐标。
+        -- 每帧都写一次（和 control_framework 的世界控件一致），避免引擎重建/缩放后位置停在旧值。
+        local moved = false
+        if type(SetControlRelativePos) == "function" then
+            moved = MCF_Invoke(SetControlRelativePos, "", rec.name, { x = x, y = y, z = z }) ~= false
+        end
+        if not moved and type(SetControlAbsolutePos) == "function" then
+            moved = MCF_Invoke(SetControlAbsolutePos, "", rec.name, { x = x, y = y, z = z }) ~= false
+        end
+        if moved then
+            rec.x, rec.y, rec.z = x, y, z
+            rec.miss = 0
+        else
+            -- 连续写位置失败：多半是控件被外部删了，标记重建
+            rec.miss = (rec.miss or 0) + 1
+            if rec.miss >= 3 then rec.exists, rec.miss = false, 0 end
+        end
+        if rec.shown ~= true and type(ShowControl) == "function" then
+            MCF_Invoke(ShowControl, "", rec.name, true)
+            rec.shown = true
+        end
+        ok = true
+    end)
+    if not ok then
+        rec.tries = (rec.tries or 0) + 1
+        if rec.tries >= 3 then rec.failed = true; rec.retryAt = os.clock() + 2 end
+    else
+        rec.tries = 0
+    end
+    return ok
+end
+-- 隐藏并删除血日控件
+local function CtlHide(rec)
+    if rec.exists == true then
+        WithCtlFrame(function()
+            if type(ShowControl) == "function" then MCF_Invoke(ShowControl, "", rec.name, false) end
+            if type(DeleteControl) == "function" then MCF_Invoke(DeleteControl, "", rec.name) end
+        end)
+    end
+    rec.exists, rec.shown, rec.failed = false, false, false
+    rec.tries, rec.retryAt, rec.miss = 0, nil, 0
+    rec.x, rec.y, rec.z, rec.size = nil, nil, nil, nil
+end
 -- 当前选中的日月大小档位（"s" / "m" / "l"），带滞回防抖
 local celSizeTier = nil
 -- 日月兜底亮区采样时的相机矩形
@@ -1506,6 +1788,9 @@ function N.HideCelestials()
     CancelRec(sunFx)
     CancelRec(moonFx)
     CancelRec(glowFx)
+    CancelRec(bloodGlowFx)
+    CtlHide(bloodSunCtl)
+    CtlHide(bloodGlowCtl)
     celSizeTier = nil
 end
 -- 换局 / 定位：取消日月特效缓存
@@ -1557,6 +1842,21 @@ local function CelSunFile(warm, tier)
     end
     return "effects/mcf_night_sun_day_" .. t .. ".lua"
 end
+-- 血月阶段检测：仅读取共享阶段，非血月模式或未处于血月阶段返回 false
+BloodmoonActive = function()
+    local B = (type(Grid) == "table") and Grid.Bloodmoon or nil
+    if type(B) ~= "table" or type(B.Shared) ~= "function" then return false end
+    local ok, st = pcall(B.Shared, false)
+    return ok and type(st) == "table" and st.phase == "bloodmoon" and st.finished ~= true
+end
+-- 血月太阳特效路径：使用独立血月太阳纹理 sun_blood.png，按小/中/大档切换文件
+local function CelBloodFile(tier)
+    return "effects/mcf_night_sun_blood_" .. (tier or "m") .. ".lua"
+end
+-- 血月光晕特效路径：红日外圈红色泛光，按小/中/大档切换文件
+local function CelBloodGlowFile(tier)
+    return "effects/mcf_night_bloodglow_" .. (tier or "m") .. ".lua"
+end
 local function CelMoonFile(phase, tier)
     return string.format("effects/mcf_night_moon_%02d_%s.lua", phase, tier or "m")
 end
@@ -1590,6 +1890,30 @@ local function DawnDuskGlow(h)
     if k2 > k then k = k2 end
     if k < 0 then k = 0 elseif k > 1 then k = 1 end
     return k
+end
+-- 血月红色夜空：在天空底色之上叠一层红色渐变，只在血月阶段显示
+function N.UpdateBloodSky()
+    local blood = (BloodmoonActive ~= nil and BloodmoonActive() == true)
+    local frame = (type(data) == "table") and tonumber(data.mcfFrame) or nil
+    local alpha = (frame ~= nil) and N.AlphaFor(frame) or 0
+    if not blood or C.Enabled == false or alpha <= 0 then
+        if bloodSkyFx.id ~= nil then FxCancel(bloodSkyFx.id) end
+        bloodSkyFx.id, bloodSkyFx.cx, bloodSkyFx.cy = nil, nil, nil
+        return
+    end
+    local GG = (type(Grid) == "table") and Grid.Grid or nil
+    if type(GG) ~= "table" then return end
+    local cell = tonumber(GG.cellSize) or 0
+    local gx, gy = tonumber(GG.originX), tonumber(GG.originY)
+    local cols, rows = tonumber(GG.columns) or 0, tonumber(GG.rows) or 0
+    if cell <= 0 or gx == nil or gy == nil or cols < 1 or rows < 1 then return end
+    local cx, cy = gx + cols * cell * 0.5, gy + rows * cell * 0.5
+    if bloodSkyFx.id ~= nil and bloodSkyFx.cx == cx and bloodSkyFx.cy == cy then return end
+    local id = FxSpawn(BLOOD_SKY_FILE, cx, cy)
+    if id ~= nil then
+        FxCancel(bloodSkyFx.id)
+        bloodSkyFx.id, bloodSkyFx.cx, bloodSkyFx.cy = id, cx, cy
+    end
 end
 -- 显示帧：按当前小时 / 相机视野 / 月相摆放太阳、月亮与晨昏霞光
 function N.UpdateCelestials(frame)
@@ -1640,33 +1964,67 @@ function N.UpdateCelestials(frame)
         local y = horizonY - arcH * math.sin(math.pi * u)
         return x, y
     end
-    -- 太阳：06:00 升起，18:00 落下；清晨 / 傍晚换暖橙贴图
-    if h >= 6 and h <= 18 then
-        local sx, sy = ArcPoint((h - 6) / 12)
-        local warm = (h < 7.0) or (h > 17.0)
-        CelShow(sunFx, CelSunFile(warm, tier), sx, sy)
-    else
+    -- 血月阶段：使用独立血月太阳纹理 sun_blood.png，沿当前太阳/月亮弧线位置显示并隐藏月亮
+    local blood = (CelOpt("BloodSun") ~= false) and BloodmoonActive()
+    if blood then
+        local u
+        if h >= 6 and h <= 18 then
+            u = (h - 6) / 12
+        elseif h >= 18 then
+            u = (h - 18) / 12
+        else
+            u = (h + 6) / 12
+        end
+        local bx, by = ArcPoint(u)
+        local maskZ = Num("LayerZ", DEFAULTS.LayerZ) -- 黑幕深度
+        local sunZ = tonumber(CelOpt("BloodLayerZ")) or (maskZ - 2)
+        if sunZ >= maskZ then sunZ = maskZ - 2 end
+        local glowZ = tonumber(CelOpt("BloodGlowLayerZ")) or (maskZ - 1)
+        if glowZ >= maskZ or glowZ <= sunZ then glowZ = sunZ + 1 end
+        local glowScale = tonumber(CelOpt("BloodGlowScale")) or CEL_DEFAULTS.BloodGlowScale
+        if glowScale < 1 then glowScale = 1 end
+        -- 血日只走控件层：先清掉任何残留特效，避免控件与特效各画一个太阳
         CancelRec(sunFx)
-    end
-    -- 月亮：18:00 升起，06:00 落下；按当天随机月相换圆缺贴图
-    if h >= 18 or h < 6 then
-        local u = (h >= 18) and ((h - 18) / 12) or ((h + 6) / 12)
-        local mx, my = ArcPoint(u)
-        local phase = N.MoonPhaseFor(frame)
-        CelShow(moonFx, CelMoonFile(phase, tier), mx, my)
-    else
         CancelRec(moonFx)
-    end
-    -- 晨昏霞光：随霞光强度切烘焙透明度档
-    local gk = DawnDuskGlow(h)
-    if gk > 0.12 then
-        local levels = math.floor(tonumber(CelOpt("GlowLevels")) or CEL_DEFAULTS.GlowLevels)
-        if levels < 1 then levels = 1 elseif levels > 5 then levels = 5 end
-        local lv = math.ceil(gk * levels)
-        if lv < 1 then lv = 1 elseif lv > levels then lv = levels end
-        CelShow(glowFx, string.format(GLOW_FX_FMT, lv), v.cx, horizonY)
+        CancelRec(bloodGlowFx)
+        CtlShow(bloodSunCtl, sunSize, bx, by, sunZ)
+        CtlShow(bloodGlowCtl, sunSize * glowScale, bx, by, glowZ)
     else
+        CtlHide(bloodSunCtl)
+        CtlHide(bloodGlowCtl)
+        CancelRec(bloodGlowFx)
+        -- 太阳：06:00 升起，18:00 落下；清晨 / 傍晚换暖橙贴图
+        if h >= 6 and h <= 18 then
+            local sx, sy = ArcPoint((h - 6) / 12)
+            local warm = (h < 7.0) or (h > 17.0)
+            CelShow(sunFx, CelSunFile(warm, tier), sx, sy)
+        else
+            CancelRec(sunFx)
+        end
+        -- 月亮：18:00 升起，06:00 落下；按当天随机月相换圆缺贴图
+        if h >= 18 or h < 6 then
+            local u = (h >= 18) and ((h - 18) / 12) or ((h + 6) / 12)
+            local mx, my = ArcPoint(u)
+            local phase = N.MoonPhaseFor(frame)
+            CelShow(moonFx, CelMoonFile(phase, tier), mx, my)
+        else
+            CancelRec(moonFx)
+        end
+    end
+    -- 晨昏霞光：血月阶段隐藏（避免和血日光晕叠成第二个红月）
+    if blood then
         CancelRec(glowFx)
+    else
+        local gk = DawnDuskGlow(h)
+        if gk > 0.12 then
+            local levels = math.floor(tonumber(CelOpt("GlowLevels")) or CEL_DEFAULTS.GlowLevels)
+            if levels < 1 then levels = 1 elseif levels > 5 then levels = 5 end
+            local lv = math.ceil(gk * levels)
+            if lv < 1 then lv = 1 elseif lv > levels then lv = levels end
+            CelShow(glowFx, string.format(GLOW_FX_FMT, lv), v.cx, horizonY)
+        else
+            CancelRec(glowFx)
+        end
     end
 end
 -- 显示帧（本机渲染）：算透明度 → 画 / 更新黑幕矩形与调试光镂空
@@ -1711,5 +2069,6 @@ function N.OnDrawFrame(timeDelta)
     UpdateClock(frame)
 -- 天空盒 / 日月：每个显示帧按 24 小时相位、镜头视野与月相刷新（稳态零多余引擎调用）
     N.UpdateSky(frame, timeDelta)
+    N.UpdateBloodSky()
     N.UpdateCelestials(frame)
 end

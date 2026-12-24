@@ -57,7 +57,9 @@ KB.ORDER = {
     "jump", "crouch", "move_left", "move_right",
     "bag", "drop", "skin", "camlock", "dummy", "suicide", "wheel_mode",
     "mine", "place", "attack", "eat", "shield", "zoom", "hotbar", "sprint",
-    "run_mode",
+    "run_mode", "bloodmoon_shop",
+    "bm_debug_gold", "bm_debug_phase", "bm_debug_bloodmoon",
+    "bm_debug_clear", "bm_debug_boss", "bm_debug_max",
     "dim_cycle", "dim_overworld", "dim_nether", "dim_end",
     "dim_obs_prev", "dim_obs_next", "dim_obs_panel",
     "preset_survival", "preset_hunger", "preset_bedwars", "preset_bloodmoon",
@@ -161,6 +163,15 @@ Spec("sprint", "hotkeys_row_sprint", { mode = KB.MODE_APPEND, native = "left shi
 -- 奔跑模式切换（按下切换 / 按住奔跑）：独立动作，不走 sprint 的追加键。
 -- sprint 那行在 AltActionOf 里要求"没按 ctrl / alt"，组合键绑上去永远不命中。
 Spec("run_mode", "hotkeys_row_run_mode", { default = "alt+b" })
+-- 血月筑城补给站：角色存活时打开 / 关闭；阵亡或对局结束后不响应
+Spec("bloodmoon_shop", "hotkeys_row_bloodmoon_shop", { default = "b" })
+-- 血月筑城调试快捷键：仅调试权限生效，默认 Ctrl+Alt+1..6
+Spec("bm_debug_gold", "hotkeys_row_bm_debug_gold", { default = "ctrl+alt+1" })
+Spec("bm_debug_phase", "hotkeys_row_bm_debug_phase", { default = "ctrl+alt+2" })
+Spec("bm_debug_bloodmoon", "hotkeys_row_bm_debug_bloodmoon", { default = "ctrl+alt+3" })
+Spec("bm_debug_clear", "hotkeys_row_bm_debug_clear", { default = "ctrl+alt+4" })
+Spec("bm_debug_boss", "hotkeys_row_bm_debug_boss", { default = "ctrl+alt+5" })
+Spec("bm_debug_max", "hotkeys_row_bm_debug_max", { default = "ctrl+alt+6" })
 -- 维度切换：只发一个共享事件，真正的视图切换由框架在下一个物理帧执行
 -- 轮转默认 Ctrl+A（主世界 → 下界 → 末地 → 主世界）；Alt+0/1/2 可直达单个维度
 Spec("dim_cycle", "hotkeys_row_dim_cycle", { default = "ctrl+a" })

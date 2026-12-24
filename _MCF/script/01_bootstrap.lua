@@ -182,6 +182,8 @@ __MCF_SCOPE.SID.Load("scripts/mode/bloodmoon/07_block_ops.lua")
 __MCF_SCOPE.SID.Load("scripts/mode/bloodmoon/09_revive_hud.lua")
 __MCF_SCOPE.SID.Load("scripts/mode/bloodmoon/10_starter_base.lua")
 __MCF_SCOPE.SID.Load("scripts/mode/bloodmoon/08_tick.lua")
+__MCF_SCOPE.SID.Load("scripts/mode/bloodmoon/11_shop_ui.lua")
+__MCF_SCOPE.SID.Load("scripts/mode/bloodmoon/12_debug.lua")
 __MCF_SCOPE.SID.Load("scripts/terrain/draw.lua")  -- 地形轮廓绘制（顶点 + 地表线）
 -- 弓箭射弹系统：注册表 / 对象 / 物理 / 命中 / 绘制 / 结算 / 同步
 __MCF_SCOPE.SID.Load("scripts/ranged.lua")
@@ -215,7 +217,7 @@ __MCF_SCOPE.SID.Load("scripts/rules/init.lua")  -- 规则模块（原 _MCF_rules
 MCF = {}
 MCF.Path = __MCF_SCOPE.SID.ModPath
 MCF.Name = "Forts Minecraft Beta"
-MCF.Version = "0.8.8"
+MCF.Version = "0.8.9"
 -- 开局标题：每局只显示一次（依赖 3806137280 的 DynamicUI）
 MCF.titleShown = false
 MCF.titleTryFrame = nil
@@ -364,6 +366,40 @@ function mcf_api_NatureScale()
     if scale < 0 then scale = 0 end
     if scale > 1 then scale = 1 end
     return { ok = true, scale = scale }
+end
+-- 自然结构禁建区：血月筑城把两座（合作 1 座）基地占用的列区间交出去，
+-- 群系模组建"自然结构计划"时先把这些段当成已占用，村庄 / 遗迹 / 矿井就不会
+-- 压在房子和围墙上（实测 village_house 在 f=49 把 f=40 建好的基地整段顶掉）。
+-- 只返回几何（数组 {lo, hi}），不带基地状态：计划阶段基地还没铺。
+-- disable = true 时群系模组整局不刷自然结构（BM.StarterBase.NaturalStructures = false 的默认行为），
+-- 这是最硬的保险：不管计划 / 落地哪个环节出岔子，基地都不会被压。
+function mcf_api_NaturalKeepOut()
+    local mode = "survival"
+    if type(Grid) == "table" and type(Grid.Mode) == "table"
+        and type(Grid.Mode.Current) == "function" then
+        local ok, got = MCF_Invoke(Grid.Mode.Current)
+        if ok and got ~= nil then mode = tostring(got) end
+    end
+    local ranges = {}
+    local disable = false
+    if mode == "bloodmoon" and type(Grid) == "table"
+        and type(Grid.Bloodmoon) == "table"
+        and type(Grid.Bloodmoon.KeepOutRanges) == "function" then
+        local margin = 4
+        local allowNatural = false
+        if type(Grid.Bloodmoon.Config) == "function" then
+            local cfgOk, cfg = MCF_Invoke(Grid.Bloodmoon.Config)
+            if cfgOk and type(cfg) == "table" and type(cfg.StarterBase) == "table" then
+                if cfg.StarterBase.NaturalStructures == true then allowNatural = true end
+                local v = tonumber(cfg.StarterBase.NaturalKeepOutMargin)
+                if v ~= nil and v >= 0 then margin = math.floor(v) end
+            end
+        end
+        disable = not allowNatural
+        local ok, got = MCF_Invoke(Grid.Bloodmoon.KeepOutRanges, margin)
+        if ok and type(got) == "table" then ranges = got end
+    end
+    return { ok = true, mode = mode, disable = disable, count = #ranges, ranges = ranges }
 end
 -- 地图方块总数上限（0 = 不封顶）：饥饿游戏固定 9000
 function mcf_api_MapBlockLimit()

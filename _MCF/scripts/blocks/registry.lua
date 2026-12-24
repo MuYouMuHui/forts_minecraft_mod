@@ -827,6 +827,24 @@ if Blocks.byName["torch"] == nil then
         drop = "torch",
     })
 end
+-- 梯子：可穿透的攀爬方块。solid = false 不挡路，玩家脚本按方块名识别后允许向上爬
+-- （scripts/rig/control.lua 的梯子段）；原版硬度 0.4、斧类最快、掉自身
+-- ★ 放在注册表末尾：AutoRegister 按调用顺序排号，插在中间会让后面所有自动分配的
+--   方块 id 整体后移，旧存档里的方块会被读成别的方块。
+if Blocks.byName["ladder"] == nil then
+    Blocks.AutoRegister({
+        name = "ladder",
+        sprite = "MCF_BLOCK_LADDER",
+        hardness = 0.4,
+        resistance = 0.4,
+        material = "wood",
+        category = "functional",
+        tool = "axe",
+        tier = 0,
+        solid = false,
+        drop = "ladder",
+    })
+end
 -- 接线到统一注册器 ----------------------------------------------------------
 -- 外部模组写 mcf_register_block{ id="mymod:marble", hardness=2.5 } 之后，
 -- 内容落到这里，变成一个真正的方块类型（自动分配数字 id，同名幂等）。

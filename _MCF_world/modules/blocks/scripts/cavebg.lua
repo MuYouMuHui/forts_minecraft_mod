@@ -25,7 +25,8 @@ CG.MIN_SPAWNS = 24         -- 每帧至少处理的格子数（时间接口分�
 CG.MAX_EFFECTS = 6000      -- 背景精灵实例上限
 CG.MARGIN = 2              -- 视野外扩格数：镜头小幅平移不触发挪动
 CG.ROW_SCALE = 4096        -- 行编码基数，按实际地图高度扩展
-CG.enabled = true          -- 总开关
+CG.enabled = true          -- 总开关（画质档位）
+CG.allowed = true          -- 模式开关：框架布局下发，起床战争禁用背景方块生成
 CG.CELLS = {}              -- 格子键 -> 当前亮度档位（0..MAX_BIN）
 CG.have = {}               -- 格子键 -> 特效 id
 CG.family = {}             -- 格子键 -> 贴图族
@@ -210,6 +211,21 @@ function CG.Clear()
     CG.stat.cleared = CG.stat.cleared + #ids
     return #ids
 end
+-- 模式开关：false 时立刻取消已生成的背景精灵并停止后续生成；nil / true 表示允许
+function CG.SetAllowed(flag)
+    local want = (flag ~= false)
+    if CG.allowed == want then return false end
+    CG.allowed = want
+    if not want then
+        if CG.count > 0 or CG.viewKey ~= nil then CG.Clear() end
+        CG.want = {}
+        CG.lightBin = {}
+        CG.queue = {}
+        CG.head = 1
+        CG.viewKey = nil
+    end
+    return true
+end
 -- 重新计算视野内需要背景的格子并与现有精灵对账：离开视野的进空闲池，新进视野的排队。返回排队数
 function CG.Replan(c1, c2, r1, r2)
     local RK = MCFBlocks.Rock
@@ -376,6 +392,16 @@ function CG.Frame(colFrom, colTo, rowFrom, rowTo)
         if batching ~= nil and type(batching.ClearCave) == "function" then batching.ClearCave() end
     end
     CG.batchActive = false
+-- 模式禁用（起床战争）：不生成任何背景方块精灵，已有精灵立即清掉
+    if CG.allowed ~= true then
+        if CG.count > 0 or CG.viewKey ~= nil then CG.Clear() end
+        CG.want = {}
+        CG.lightBin = {}
+        CG.queue = {}
+        CG.head = 1
+        CG.viewKey = nil
+        return 0
+    end
     if type(ZL) == "table" and ZL.caveBgOff == true then
         if CG.lodOff ~= true then
             CG.lodOff = true

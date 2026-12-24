@@ -830,6 +830,12 @@ function Control.Step(actor, dt, cfg, ignoreInput)
             moveSpeed = moveSpeed * buffScale
         end
     end
+-- 血月筑城「疾行靴」：人物脚本侧接收的移速倍率
+    local bmState = (type(MCFPlayers) == "table" and type(MCFPlayers.Internal) == "table")
+        and MCFPlayers.Internal.State or nil
+    local bmBuffs = (type(bmState) == "table") and bmState.bloodmoonBuffs or nil
+    local bmSpeed = (type(bmBuffs) == "table" and tonumber(bmBuffs.move_speed)) or 0
+    if bmSpeed > 0 then moveSpeed = moveSpeed * (1 + bmSpeed) end
 -- 蜘蛛网的水平衰减必须放在最后：上面 drawActive（拉弓）/ 举盾 / BUFF 都会**覆盖**
 -- 或再乘 moveSpeed，早乘会被冲掉。这里是 moveSpeed 的最后一个读者。
     if inCobweb then
@@ -859,6 +865,8 @@ function Control.Step(actor, dt, cfg, ignoreInput)
     end
     local halfW = cfg.bodyHalfWidth or 0.16
     local height = cfg.bodyHeight or 1.75
+-- 梯子：身体盒是否压在 ladder 格上（方块 solid = false，不能用 SolidHeight 判断）
+    local inLadder = BodyOverlapsBlock(actor.x, actor.y, halfW, height, "ladder")
 -- 这一帧水平方向到底有没有真的挪动（撞墙 / 被卡住都不算"在走"）
     local movedHoriz = false
     -- [Codex 2026-11-20] Count only player-driven sprint displacement, not knockback.
@@ -927,7 +935,7 @@ function Control.Step(actor, dt, cfg, ignoreInput)
             ms.vy = sup * (tonumber(cfg.liquidRiseSpeed) or 2.4) * u
         end
         actor.jumping = false
-    elseif jumpHeld and ms.grounded and not (inCobweb and webBlockJump) then
+    elseif jumpHeld and ms.grounded and not inLadder and not (inCobweb and webBlockJump) then
 -- BUFF 的跳跃乘子（迅捷 + / 缓慢 −）：改的是起跳初速度
         local jumpScale = 1
         if type(MCFActors) == "table" and type(MCFActors.Buffs) == "table"
@@ -946,6 +954,27 @@ function Control.Step(actor, dt, cfg, ignoreInput)
                 MCF_Target("_mcf_players"), true)
         end
     end
+-- 3c) 梯子：身体盒压在 ladder 格上时按攀爬速度走竖向，不再交给重力
+-- 按住跳跃键上爬 / 按住蹲键下滑 / 都不按就停在原处（横移照常，可以直接走开）
+    local climbingNow = false
+    if inLadder and not ignoreInput then
+        local climbUp = tonumber(cfg.ladderClimbUpSpeed) or 2.4
+        local climbDown = tonumber(cfg.ladderClimbDownSpeed) or 3.2
+        if jumpHeld then
+            ms.vy = sup * climbUp * u
+            ms.grounded = false
+            actor.jumping = false
+            climbingNow = true
+        elseif sinkHeld then
+            ms.vy = -sup * climbDown * u
+            ms.grounded = false
+            actor.jumping = false
+            climbingNow = true
+        elseif not ms.grounded then
+            ms.vy = 0
+            climbingNow = true
+        end
+    end
 -- 3b) 击退的上抛 / 下砸：按目标高度反推初速度（v = sqrt(2*g*h)）
 -- kbLift > 0 = 炸/打上天；kbDrop > 0 = 爆心在头顶、被往下砸（360° 径向口径）
     local drop = tonumber(ms.kbDrop) or 0
@@ -956,6 +985,8 @@ function Control.Step(actor, dt, cfg, ignoreInput)
         ms.vy = sup * math.sqrt(2 * g * h) * u
         ms.grounded = false
         actor.jumping = true
+-- 击退优先：这一帧不再按梯子的匀速走，交给下面的重力管线
+        climbingNow = false
         KBLog(string.format("STEP consume lift=%.2f vy=%.1f grounded=%s",
             h, ms.vy / u, tostring(ms.grounded)))
     elseif drop > 0 then
@@ -964,10 +995,32 @@ function Control.Step(actor, dt, cfg, ignoreInput)
         ms.vy = -sup * math.sqrt(2 * g * drop) * u
         ms.grounded = false
         actor.jumping = false
+        climbingNow = false
         KBLog(string.format("STEP consume drop=%.2f vy=%.1f", drop, ms.vy / u))
     end
 -- 4) 垂直 + 下坡吸附
-    if not ms.grounded then
+    if climbingNow then
+-- 梯子：按攀爬速度匀速上下，不加重力；上升撞到方块就停，下降踩到地面就落地
+        local nextY = actor.y + ms.vy * dt
+        if not Control.HasTerrain() then
+            actor.y = nextY
+        elseif (ms.vy * sup) > 0 then
+            if BoxBlocked(actor.x, nextY, halfW, height) then
+                ms.vy = 0
+            else
+                actor.y = nextY
+            end
+        else
+            local top = SupportTop(actor.x, actor.y, halfW, 1)
+            if top ~= nil and (top - nextY) * sup >= 0 then
+                actor.y = top
+                ms.vy = 0
+                ms.grounded = true
+            else
+                actor.y = nextY
+            end
+        end
+    elseif not ms.grounded then
         if actor.inWater == true then
 -- 液体里：重力被浮力抵消大半，速度向目标值靠拢（指数混合，帧率无关）。
 -- 按住 W / 空格 主动上浮（liquidRiseSpeed）；

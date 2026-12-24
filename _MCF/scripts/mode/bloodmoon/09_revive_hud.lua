@@ -2,26 +2,40 @@
 Grid = Grid or {}
 Grid.Bloodmoon = Grid.Bloodmoon or {}
 local B = Grid.Bloodmoon
--- 日出复活：结算端扫共同玩家记录，把 dead 的玩家用既有共同复活事件拉起来。
--- 事件载荷 "pid|seq"，seq 必须大于记录里的 reviveSeq（V.OnRevive 靠它去重）。
+-- 强制复活单个阵亡玩家（绕过 NoRespawn/MayRevive 的常规入口，由共同事件在各端落地）
+function B.RevivePlayer(pid)
+    if not B.IsAuthority() then return false end
+    local pidN = tonumber(pid)
+    if pidN == nil or pidN <= 0 then return false end
+    local rec = B.PlayerRecord(pidN)
+    local v = type(rec) == "table" and type(rec.vitals) == "table" and rec.vitals or nil
+    if v == nil or v.dead ~= true then return false end
+    local seq = (tonumber(v.reviveSeq) or 0) + 1
+    local payload = string.format("%d|%d", pidN, seq)
+    return B.SendActorEvent("MCF_BmDawnRevive", payload)
+end
+
+-- 日出全队复活：结算端按玩家编号升序逐个发强制复活共同事件。
+-- 载荷 "pid|seq"，seq 必须大于记录里的 reviveSeq（V.OnBloodmoonRevive 靠它去重）。
 function B.BroadcastReviveAll()
     if not B.IsAuthority() then return 0 end
     if type(data) ~= "table" or type(data.mcfPlayers) ~= "table" then return 0 end
     local byId = data.mcfPlayers.byId
     if type(byId) ~= "table" then return 0 end
-    if type(SendScriptEvent) ~= "function" then return 0 end
-    local revived = 0
+    local ids = {}
     for pid, rec in pairs(byId) do
-        if type(rec) == "table" and type(rec.vitals) == "table" then
-            local v = rec.vitals
-            if v.dead == true then
-                local seq = (tonumber(v.reviveSeq) or 0) + 1
-                local payload = string.format("%s|%d", tostring(pid), seq)
-                local ok = pcall(SendScriptEvent, "MCF_PlayerVitalsRevive",
-                    string.format("%q", payload), MCF_Target("_mcf_players"), true)
-                if ok then revived = revived + 1 end
-            end
+        if type(rec) == "table" and type(rec.vitals) == "table" and rec.vitals.dead == true
+            and rec.retired ~= true and rec.online ~= false and rec.isTestDummy ~= true then
+            ids[#ids + 1] = { key = pid, num = tonumber(rec.id) or tonumber(pid) or 0 }
         end
+    end
+    table.sort(ids, function(a, b)
+        if a.num ~= b.num then return a.num < b.num end
+        return tostring(a.key) < tostring(b.key)
+    end)
+    local revived = 0
+    for i = 1, #ids do
+        if B.RevivePlayer(ids[i].num) then revived = revived + 1 end
     end
     if revived > 0 then B.Log("dawn revive requested n=" .. tostring(revived)) end
     return revived
@@ -99,6 +113,10 @@ local function BuildHudText(st)
         parts[#parts + 1] = string.format(EnText("bm_hud_boss", "Bloodmoon Commander %d%%"),
             B.BossPercent() or 0)
     end
+    if tonumber(st.winnerTeam) ~= nil then
+        parts[#parts + 1] = string.format(EnText("bm_hud_winner", "Team %d wins"),
+            tonumber(st.winnerTeam))
+    end
     return table.concat(parts, "  |  ")
 end
 -- 宽串 HUD（中文 / 俄文），片段来自 lang/dui.lua
@@ -125,6 +143,11 @@ local function BuildWideHud(st, sec)
         local boss = JoinWide(DuiWide("bm_hud_w_boss"), WideAscii(B.BossPercent() or 0), DuiWide("bm_hud_w_pct"))
         if boss == nil then return nil end
         parts[#parts + 1] = boss
+    end
+    if tonumber(st.winnerTeam) ~= nil then
+        local winner = JoinWide(DuiWide("bm_hud_w_winner"), WideAscii(tonumber(st.winnerTeam)))
+        if winner == nil then return nil end
+        parts[#parts + 1] = winner
     end
     local out = parts[1]
     for i = 2, #parts do
@@ -188,11 +211,14 @@ function B.PhaseToast()
         local fallback = string.format(EnText("bm_hud_stage", "Night %d · %s"), tonumber(st.night) or 1, name)
         pcall(MCF_DuiToast, key, "mcf_bm_phase", fallback, 2.5)
     end
-    if st.phase == "dawn" then
+    if st.phase == "dawn" and st.finished ~= true then
         B.BroadcastReviveAll()
     end
 end
 function B.ResetHud()
+    if hudId ~= nil and type(MCF_DynamicUI_Kill) == "function" then
+        pcall(MCF_DynamicUI_Kill, hudId)
+    end
     hudId = nil
     hudSig = nil
     hudWide = false

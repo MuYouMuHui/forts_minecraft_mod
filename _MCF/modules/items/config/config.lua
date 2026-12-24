@@ -491,6 +491,12 @@ MCFItems.Config = {
             sprite = "MCF_ICON_TORCH",
             description = "放置后照亮周围黑暗，不阻挡移动，空手即可挖下。",
         },
+-- 梯子：可穿透的攀爬方块物品
+        ladder = {
+            label = "梯子", maxStack = 64, category = "item",
+            sprite = "MCF_ICON_LADDER",
+            description = "可以穿过去、也能沿着它爬：按住跳跃键上爬，按住蹲键下滑，松开就停在原处。",
+        },
 -- 普通书（原版材料）：附魔书与书架的基础
         book = {
             label = "书", maxStack = 64, category = "item",

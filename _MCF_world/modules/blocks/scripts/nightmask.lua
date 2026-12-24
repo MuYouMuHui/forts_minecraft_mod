@@ -46,6 +46,8 @@ NM.state = {
     tileCells = 64,
     maxRects = 192,
     sprite = "MCF_GRID_TEX",
+    tint = nil,               -- 黑幕颜色（nil = 纯黑）
+    skyTop = nil,             -- 血月红色夜空占视野顶部的比例（nil = 不露出天空）
     lights = {},
     blockLight = nil,
     cave = nil,
@@ -84,18 +86,27 @@ local function Clamp(v, lo, hi)
     if v > hi then return hi end
     return v
 end
-local BLACK_CACHE = {} -- 纯黑色对象缓存（按透明度字节复用，刷色不再逐个新建）
-local function MakeBlack(alphaByte)
+local MASK_CACHE = {} -- 黑幕颜色对象缓存（按 tint + 透明度字节复用，刷色不再逐个新建）
+-- 生成黑幕颜色：默认纯黑，血月阶段按 NM.state.tint 生成暗红遮罩
+local function MaskColour(alphaByte)
     local a = math.floor(Clamp(alphaByte, 0, 255) + 0.5)
-    local cached = BLACK_CACHE[a]
+    local tint = NM.state.tint -- 当前黑幕色调（nil = 纯黑）
+    local r, g, b = 0, 0, 0 -- 颜色分量
+    if type(tint) == "table" then
+        r = math.floor(Clamp(tonumber(tint.r) or 0, 0, 255))
+        g = math.floor(Clamp(tonumber(tint.g) or 0, 0, 255))
+        b = math.floor(Clamp(tonumber(tint.b) or 0, 0, 255))
+    end
+    local key = r .. "," .. g .. "," .. b .. "," .. a -- 缓存键
+    local cached = MASK_CACHE[key]
     if cached ~= nil then return cached end
-    local col = nil -- 新建的黑色对象
+    local col = nil -- 新建的颜色对象
     if type(Colour) == "function" then
-        local ok, made = MCF_Invoke(Colour, 0, 0, 0, a)
+        local ok, made = MCF_Invoke(Colour, r, g, b, a)
         if ok and made ~= nil then col = made end
     end
-    if col == nil then col = { r = 0, g = 0, b = 0, a = a } end
-    BLACK_CACHE[a] = col
+    if col == nil then col = { r = r, g = g, b = b, a = a } end
+    MASK_CACHE[key] = col
     return col
 end
 local function ReadRect(src)
@@ -163,6 +174,20 @@ function NM.SetState(st)
         if type(st.sprite) == "string" and st.sprite ~= "" then
             S.sprite = st.sprite
         end
+        -- 黑幕色调：主脚本只在血月阶段下发；默认 0,0,0 时不染色（纯黑）
+        local tint = nil -- 新色调
+        if type(st.tint) == "table" then
+            local tr = math.floor(Clamp(tonumber(st.tint.r or st.tint[1]) or 0, 0, 255))
+            local tg = math.floor(Clamp(tonumber(st.tint.g or st.tint[2]) or 0, 0, 255))
+            local tb = math.floor(Clamp(tonumber(st.tint.b or st.tint[3]) or 0, 0, 255))
+            if tr > 0 or tg > 0 or tb > 0 then tint = { r = tr, g = tg, b = tb } end
+        end
+        local oldTint = S.tint -- 上一帧色调
+        if tint == nil then
+            S.tint = nil
+        elseif oldTint == nil or oldTint.r ~= tint.r or oldTint.g ~= tint.g or oldTint.b ~= tint.b then
+            S.tint = tint
+        end
         local lights = {}
         if type(st.lights) == "table" then
             local i
@@ -175,6 +200,13 @@ function NM.SetState(st)
             end
         end
         S.lights = SameRects(S.lights, lights) and S.lights or lights
+-- 血月红色夜空：视野顶部这条比例带不盖黑幕，让红色夜空透出来
+        local skyTop = nil
+        if st.skyTop ~= nil then
+            local sv = tonumber(st.skyTop) or 0
+            if sv > 0 then skyTop = Clamp(sv, 0, 1) end
+        end
+        S.skyTop = skyTop
 -- 矿洞加深层参数：alpha = 岩层深处目标透明度，step = 每档递增量，cells = 天光延伸格数，
 -- ref = 递增比例的基准透明度
         local cv = st.cave
@@ -231,6 +263,8 @@ function NM.SetState(st)
         end
     else
         S.lights = {}
+        S.skyTop = nil
+        S.tint = nil
         S.blockLight = nil
         S.cave = nil
         BL.enabled = false
@@ -274,10 +308,11 @@ local function HideRect(r)
     if r == nil or r.exists ~= true then return end
     if type(ShowControl) == "function" then MCF_Invoke(ShowControl, "", r.name, false) end
     if type(SetControlColour) == "function" then
-        MCF_Invoke(SetControlColour, "", r.name, MakeBlack(0))
+        MCF_Invoke(SetControlColour, "", r.name, MaskColour(0))
     end
     r.shown = false
     r.alpha = 0
+    r.colKey = nil
 end
 -- 删除一个池项；引擎没删掉就隐藏后放进 retired 逐帧重试（隐藏与删除在同一帧内完成，不会出现双倍黑幕）
 local function RemoveOrRetire(r)
@@ -362,7 +397,7 @@ end
 function NM.HideAll(skipTint)
     if NM.lastAlpha ~= 0 or NM.activeCount > 0 then
         if #NM.pool > 0 and type(SetControlColour) == "function" then
-            local colour = MakeBlack(0)
+            local colour = MaskColour(0)
             WithFrame(function()
                 local i
                 for i = 1, #NM.pool do
@@ -370,6 +405,7 @@ function NM.HideAll(skipTint)
                     if r and r.exists == true and r.shown == true and r.alpha ~= 0 then
                         MCF_Invoke(SetControlColour, "", r.name, colour)
                         r.alpha = 0
+                        r.colKey = nil
                     end
                 end
             end)
@@ -457,7 +493,12 @@ local function ApplyAlphas(items)
     local pool = NM.pool
     local cave = S.cave -- 矿洞透明度的全部数值输入
     local state = NM.colourState -- 上轮成功写入的参数
-    if state and state.items == items and state.alpha == S.alpha and state.deep == (cave and cave.alpha)
+    local tint = S.tint -- 当前黑幕色调
+    local tintKey = "0,0,0" -- 色调签名
+    if type(tint) == "table" then
+        tintKey = tostring(tint.r) .. "," .. tostring(tint.g) .. "," .. tostring(tint.b)
+    end
+    if state and state.items == items and state.alpha == S.alpha and state.tint == tintKey and state.deep == (cave and cave.alpha)
         and state.step == (cave and cave.step) and state.cells == (cave and cave.cells)
         and state.ref == (cave and cave.ref) then return 0 end
     local complete = true -- 引擎拒绝写色则保留重试机会
@@ -469,10 +510,12 @@ local function ApplyAlphas(items)
             local item = items[i]
             if r ~= nil and r ~= false and r.exists == true and r.shown == true and item ~= nil then
                 local want = ItemAlpha(item, S.alpha, S.cave)
-                if r.alpha ~= want then
-                    local colour = MakeBlack(want)
+                local wantKey = tintKey .. ":" .. tostring(want) -- 颜色与透明度的完整签名
+                if r.alpha ~= want or r.colKey ~= wantKey then
+                    local colour = MaskColour(want)
                     if MCF_Invoke(SetControlColour, "", r.name, colour) then
                         r.alpha = want
+                        r.colKey = wantKey
                         changed = changed + 1
                     else
                         complete = false
@@ -481,7 +524,7 @@ local function ApplyAlphas(items)
             end
         end
     end)
-    NM.colourState = complete and { items = items, alpha = S.alpha, deep = cave and cave.alpha,
+    NM.colourState = complete and { items = items, alpha = S.alpha, tint = tintKey, deep = cave and cave.alpha,
         step = cave and cave.step, cells = cave and cave.cells, ref = cave and cave.ref } or nil
     return changed
 end
@@ -840,6 +883,12 @@ local function CollectHoles(vx1, vy1, vx2, vy2)
     local i -- 矩形索引
     local lights = NM.state.lights
     for i = 1, #lights do add(lights[i]) end
+-- 血月红天开洞：按相机视野顶部比例挖黑幕，只挖几何，不参与方块着色
+    local top = NM.state.skyTop
+    if type(top) == "number" and top > 0 then
+        local h = (vy2 - vy1) * top
+        if h > 0.5 then add({ x1 = vx1, y1 = vy2 - h, x2 = vx2, y2 = vy2 }) end
+    end
     if BL.enabled then
         local br = BL.holeRects or {}
         for i = 1, #br do add(br[i]) end
@@ -1263,7 +1312,8 @@ function NM.Frame(mode, vx1, vy1, vx2, vy2, span)
     local geo = NM.geo
     local same = (geo ~= nil and geo.vx1 == vx1 and geo.vy1 == vy1 and geo.vx2 == vx2 and geo.vy2 == vy2
         and geo.sprite == S.sprite and geo.z == S.layerZ and geo.tile == tileCells and geo.max == S.maxRects
-        and geo.lights == S.lights and geo.holes == holesTable and geo.caveOn == caveOn and geo.caveCells == caveCells
+        and geo.lights == S.lights and geo.holes == holesTable and geo.skyTop == S.skyTop
+        and geo.caveOn == caveOn and geo.caveCells == caveCells
         and geo.mode == mode)
     if not same then
         local holes = CollectHoles(vx1, vy1, vx2, vy2)
@@ -1307,7 +1357,7 @@ function NM.Frame(mode, vx1, vy1, vx2, vy2, span)
             parts[i] = string.format("%.0f,%.0f,%.0f,%.0f,%s", q.x, q.y, q.w, q.h, tostring(q.cls))
         end
         geo = { vx1 = vx1, vy1 = vy1, vx2 = vx2, vy2 = vy2, sprite = S.sprite, z = S.layerZ,
-            tile = tileCells, max = S.maxRects, lights = S.lights, holes = holesTable, caveOn = caveOn,
+            tile = tileCells, max = S.maxRects, lights = S.lights, holes = holesTable, skyTop = S.skyTop, caveOn = caveOn,
             mode = mode, caveCells = caveCells, holesInView = #holes, rects = rects, caveRects = caveRects,
             sig = tostring(S.layerZ) .. "|" .. table.concat(parts, ";") }
         NM.geo = geo

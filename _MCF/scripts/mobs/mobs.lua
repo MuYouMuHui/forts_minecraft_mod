@@ -1968,10 +1968,20 @@ end
 --  能不能被玩家 / 射弹打到：动物 + 怪物。
 --  村民之类的交互实体保持无敌（不然商店村民会被顺手砍掉），
 --  所以这里必须用白名单，不能写成 tag ~= "villager"。
-local function IsHittable(rec)
+-- 血月怪保留 bm_ 前缀 tag 供模式结算，靠 hostile 标记纳入玩家可击打目标；fromMob 表示怪物射出的箭
+function M.IsHittable(rec, fromMob)
     if type(rec) ~= "table" or rec.alive ~= true then return false end
     local tag = rec.tag
-    return tag == "animal" or tag == "monster"
+    if tag == "animal" then return true end
+    if tag == "monster" then return fromMob ~= true end
+    if fromMob ~= true and rec.hostile == true and type(tag) == "string"
+        and string.sub(tag, 1, 3) == "bm_" then
+        return true
+    end
+    return false
+end
+local function IsHittable(rec)
+    return M.IsHittable(rec, false)
 end
 function M.HitCandidates(ax, ay, reach, face, unit, opts)
     local box = Shared(false)

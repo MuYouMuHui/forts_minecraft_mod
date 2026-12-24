@@ -414,7 +414,7 @@ function N.Install()
         N.NormalizeWool(frame)  -- 每 25 帧：本机背包非队伍色羊毛 -> 队伍色（随 Pump 提交）
         N.Pump(frame)
     end
-    local handlers = { "MCF_PlayerVitalsHit", "MCF_PlayerVitalsEat", "MCF_PlayerVitalsRevive", "MCF_PlayerAnnounce", "MCF_PlayerPark", "MCF_PlayerGone", "MCF_PlayerRetire" }  -- 需要共同玩家存储的同步事件
+    local handlers = { "MCF_PlayerVitalsHit", "MCF_PlayerVitalsEat", "MCF_PlayerVitalsRevive", "MCF_BmDawnRevive", "MCF_BmHeal", "MCF_PlayerAnnounce", "MCF_PlayerPark", "MCF_PlayerGone", "MCF_PlayerRetire" }  -- 需要共同玩家存储的同步事件
     for index = 1, #handlers do  -- 为每个既有同步事件建立独立闭包
         local name = handlers[index]  -- 当前事件名称
         local original = _G[name]  -- 当前事件的原实现

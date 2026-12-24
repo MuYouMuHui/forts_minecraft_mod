@@ -83,6 +83,58 @@ function B.Log(...)
     end
 end
 
+-- 本脚本内的共同事件出口：所有端（含发起者）都在回调里执行同一段确定性逻辑。
+-- 不提供"发送失败就本地直接结算"旁路，否则网络包丢/延迟时各端会分叉。
+function B.SendCommon(eventName, payload)
+    if type(Grid.Api) ~= "table" or type(Grid.Api.SendEventLater) ~= "function" then return false end
+    local ok, sent = MCF_Invoke(Grid.Api.SendEventLater, eventName, payload, MCF_Target("_mcf"))
+    if not ok or sent ~= true then
+        B.Log("send failed event=" .. tostring(eventName))
+        return false
+    end
+    return true
+end
+
+-- 发给人物脚本（_MCF_actors）的共同事件；载荷仍按 SendScriptEvent 的 Lua 字面量要求 %q。
+function B.SendActorEvent(eventName, payload)
+    if type(SendScriptEvent) ~= "function" then return false end
+    local ok, sent = pcall(SendScriptEvent, eventName, string.format("%q", tostring(payload or "")),
+        MCF_Target("_mcf_players"), true)
+    if not ok or sent == false then
+        B.Log("actor event failed event=" .. tostring(eventName))
+        return false
+    end
+    return true
+end
+
+-- 本机客户端槽号 / 本机主人物编号（只读共同花名册）
+function B.LocalClientIndex()
+    if type(GetLocalClientIndex) == "function" then
+        local ok, v = MCF_Invoke(GetLocalClientIndex)
+        if ok and type(v) == "number" then return math.floor(v) end
+    end
+    return 0
+end
+function B.LocalPid()
+    local owner = B.LocalClientIndex()
+    local players = (type(data) == "table") and data.mcfPlayers or nil
+    local mapped = players and type(players.primaryByOwner) == "table"
+        and players.primaryByOwner[tostring(owner)] or nil
+    if tonumber(mapped) ~= nil then return math.floor(tonumber(mapped)) end
+    return owner * 10000 + 1
+end
+function B.PlayerRecord(pid)
+    local players = (type(data) == "table") and data.mcfPlayers or nil
+    local byId = players and players.byId or nil
+    if type(byId) ~= "table" then return nil end
+    return byId[tostring(pid)] or byId[pid]
+end
+function B.IsNightPhase(phase)
+    local st = B.Shared(false)
+    local p = phase or (st ~= nil and st.phase) or ""
+    return p == "night" or p == "bloodmoon"
+end
+
 -- 网格尺寸
 function B.Cols()
     return tonumber(GridGrid and GridGrid.columns) or 160
@@ -118,6 +170,18 @@ end
 function B.IsSolid(col, row)
     local name = B.BlockNameAt(col, row)
     return name ~= "" and name ~= "air"
+end
+-- 某格"顶面之上"的世界坐标（脚底口径）：刷怪落点 / 垫方块校验都用它
+-- 旧版直接用 WorldOf(格中心) 会把怪刷在地面方块里面（脚底陷半格），
+-- 于是脚格取整落到脚下那块实心地面上，AI 会把自己脚下的地板当成挡路方块来拆。
+function B.StandPoint(col, row, lift)
+    local unit = B.Unit()
+    local up = (type(B.UpSign) == "function") and B.UpSign() or -1
+    local x, cy = B.WorldOf(col, row)
+    if x == nil then return nil, nil end
+    local top = cy + up * unit * 0.5
+    local offset = (tonumber(lift) or 0.05) * unit
+    return x, top + up * offset
 end
 -- 地形源保存的地表顶行（血月筑城用 siege runs）
 function B.SurfaceRow(col)

@@ -68,7 +68,6 @@ Mode.config = {
             thumb = "MCFV_THUMB_MODE_BLOODMOON",
             terrain = "siege",
             layout = "bloodmoon_command",
-            disabled = true, -- 临时禁用：卡片置灰显示未完成；恢复时删除本行
         },
     },
 -- 第二轮：详情分组
@@ -318,8 +317,10 @@ Mode.config = {
                 },
             },
         },
--- 血月筑城：详情轮 6 组 —— 对局形态 / 目标波次 / 血月周期 / 备战时长 / 世界群系 / 难度。
+-- 血月筑城：详情轮 5 组 —— 对局形态 / 目标波次 / 血月周期 / 备战时长 / 难度。
 -- options[1] 都是默认档（无人投票 / 平票时取第一个）。
+-- 世界群系组已整组移除（2026-12-24：选什么都不影响生成，纯摆设）；
+-- DefaultWorld 仍留在下面兜底，B.DetailString 读不到 key 时会回落到它。
         bloodmoon = {
             {
                 id = "formation",
@@ -373,20 +374,6 @@ Mode.config = {
                       thumb = "MCFV_THUMB_OPT_PREP3", value = 180 },
                     { id = "prep5", label_key = "detail_opt_prep5", desc_key = "detail_opt_prep5_desc",
                       thumb = "MCFV_THUMB_OPT_PREP5", value = 300 },
-                },
-            },
-            {
-                id = "world",
-                label_key = "detail_group_world",
-                hint_key = "detail_group_world_hint",
-                thumb = "MCFV_THUMB_GROUP_WORLD",
-                options = {
-                    { id = "world_random", label_key = "detail_opt_world_random", desc_key = "detail_opt_world_random_desc",
-                      thumb = "MCFV_THUMB_OPT_WORLD_RANDOM", value = "random" },
-                    { id = "world_classic", label_key = "detail_opt_world_classic", desc_key = "detail_opt_world_classic_desc",
-                      thumb = "MCFV_THUMB_OPT_WORLD_CLASSIC", value = "classic" },
-                    { id = "world_chaos", label_key = "detail_opt_world_chaos", desc_key = "detail_opt_world_chaos_desc",
-                      thumb = "MCFV_THUMB_OPT_WORLD_CHAOS", value = "chaos" },
                 },
             },
             {

@@ -23,6 +23,9 @@ S.liquidSinkSpeed = 1.2
     S.liquidSinkFast = 3.5
 -- 液体里按住 W / 空格 的上浮速度（格/秒）
     S.liquidRiseSpeed = 2.4
+-- 梯子：身体盒压在 ladder 格上时，按住跳跃键上爬 / 按住蹲键下滑的速度（格/秒）
+    S.ladderClimbUpSpeed = 2.4
+    S.ladderClimbDownSpeed = 3.2
 -- 液体里水平移动速度倍率
     S.liquidMoveScale = 0.5
 -- 空格也当跳跃键用（液体里是上浮键）

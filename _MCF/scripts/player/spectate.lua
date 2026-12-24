@@ -319,6 +319,10 @@ function SP.Update(controlled, frame, localPid)
     local timeText
     if left > 0 then
         timeText = string.format(Txt("复活倒计时 %s", "respawn in %s"), FormatClock(left))
+    elseif type(MCFPlayers) == "table" and type(MCFPlayers.Internal) == "table"
+        and type(MCFPlayers.Internal.State) == "table"
+        and MCFPlayers.Internal.State.bloodmoonHold == true then
+        timeText = Txt("等待黎明复活", "waiting for dawn revive")
     else
         timeText = Txt("已阵亡 · 不会复活", "eliminated - no respawn")
     end

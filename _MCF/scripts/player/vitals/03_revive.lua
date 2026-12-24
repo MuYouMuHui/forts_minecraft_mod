@@ -372,6 +372,36 @@ function __MCF_SCOPE.V.OnRevive(params, frame)
     __MCF_SCOPE.Revive(rec, v, frame)
     __MCF_SCOPE.SubLog("revive pid=" .. tostring(pid) .. " seq=" .. tostring(seq))
 end
+-- 血月筑城强制复活（日出全队复活 / 战地复苏商品）：绕过 NoRespawn 与普通复活资格检查
+function __MCF_SCOPE.V.OnBloodmoonRevive(params, frame)
+    if type(params) ~= "string" then return false end
+    local pid, seq = params:match("^([^|]*)|([^|]*)$")
+    pid, seq = tonumber(pid), tonumber(seq)
+    if pid == nil or seq == nil or seq < 1 then return false end
+    local rec = __MCF_SCOPE.P.Record(pid)
+    if type(rec) ~= "table" then return false end
+    local v = __MCF_SCOPE.V.Normalize(rec)
+    if seq <= (tonumber(v.reviveSeq) or 0) then return false end
+    v.reviveSeq = seq
+    if v.dead ~= true then return false end
+    __MCF_SCOPE.Revive(rec, v, frame)
+    v.hp = tonumber(v.hpMax) or v.hp
+    if v.hungerMax ~= nil then v.hunger = tonumber(v.hungerMax) else v.hunger = nil end
+    __MCF_SCOPE.SubLog("bloodmoon revive pid=" .. tostring(pid) .. " seq=" .. tostring(seq))
+    return true
+end
+-- 血月筑城战地口粮 / 复活后回满：只在共同事件处理里写记录
+function __MCF_SCOPE.V.OnBloodmoonHeal(params, frame)
+    local pid = tonumber(tostring(params or ""))
+    if pid == nil or pid <= 0 then return false end
+    local rec = __MCF_SCOPE.P.Record(pid)
+    if type(rec) ~= "table" then return false end
+    local v = __MCF_SCOPE.V.Normalize(rec)
+    if v.dead == true then return false end
+    v.hp = tonumber(v.hpMax) or v.hp
+    __MCF_SCOPE.SubLog("bloodmoon heal pid=" .. tostring(pid))
+    return true
+end
 -- 重进对局：把记录里的“倒地”状态就地复活
 function __MCF_SCOPE.V.ReviveOnRestore(actor, frame) -- 退出重进保留共同死亡状态与复活倒计时
     return false

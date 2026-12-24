@@ -668,6 +668,12 @@ function __MCF_SCOPE.V.HitMob(actor, mob, damage, frame, face, kind, maceSmash, 
     if type(actor) ~= "table" or type(mob) ~= "table" then return false end
     local dmg = math.floor(tonumber(damage) or 0)
     if dmg < 1 then dmg = 1 end
+    -- 血月筑城「淬火刀锋」：近战打生物伤害按增益倍率放大
+    local bmState = (type(MCFPlayers) == "table" and type(MCFPlayers.Internal) == "table")
+        and MCFPlayers.Internal.State or nil
+    local bmBuffs = (type(bmState) == "table") and bmState.bloodmoonBuffs or nil
+    local meleeBuff = (type(bmBuffs) == "table" and tonumber(bmBuffs.melee_dmg)) or 0
+    if meleeBuff > 0 then dmg = math.floor(dmg * (1 + meleeBuff) + 0.5) end
     local dir = (tonumber(face) == -1) and -1 or 1
     local fire = math.floor(tonumber(fireLv) or 0)
     if fire < 0 then fire = 0 elseif fire > 2 then fire = 2 end

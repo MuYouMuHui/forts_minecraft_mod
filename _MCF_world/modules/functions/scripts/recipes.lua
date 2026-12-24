@@ -206,6 +206,14 @@ function R.RegisterDefaults()
         key = { C = { tag = "coal_any" }, S = { item = "stick" } },
         category = "functional",
     })
+-- 2.56) 梯子：7 根木棍摆成 H 形 -> 3 个（和原版一致，3x3 工作台可合）
+    AddCraft({
+        id = "craft_ladder",
+        output = { item = "ladder", count = 3 },
+        pattern = { "S S", "SSS", "S S" },
+        key = { S = { item = "stick" } },
+        category = "functional",
+    })
 -- 2.6) 下界合金锭：4 个下界合金碎片 + 4 个金锭（无序）
     AddCraft({
         id = "craft_netherite_ingot",

@@ -19,4 +19,5 @@ MCFMobSpawnConfig = {
     },
     MaxBatchPerTick = 10,        -- 单次补刷新最多尝试生成的怪物数 / max spawn attempts per interval
     MaxCredit = 10.0,            -- 小数权重的累积上限，避免长时间卡上限后一次爆发 / max stored credit
+    BloodmoonSurvivalSpawn = false, -- 血月筑城是否叠加普通生存怪物的自然刷怪（false = 只刷血月导演刷的怪）/ survival spawner in bloodmoon
 }

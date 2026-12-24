@@ -10,14 +10,28 @@ Grid.config.Night = {
     DisabledDims = {
         nether = true,
     },
+    -- 不盖夜晚黑幕与矿洞加深层的模式（模式 id -> true）：临时调试关闭黑幕用，恢复改成 false
+    MaskDisabledModes = {
+        bloodmoon = true,
+    },
     HoursPerDay = 24,        -- 一天的小时数 / hours per day
     HourFrames = 500,         -- 1 小时时长（帧）：25 帧=1 秒=3 游戏分钟，500 帧=20 秒 / frames per hour
     StartHour = 8,           -- 锚点时刻显示的小时（0-23）：开局从 08:00 开始 / hour at anchor frame
     Alpha = 205,             -- 新月深夜黑幕透明度上限（0-255）/ max darkness alpha
     LayerZ = -215,           -- 黑幕世界层深度：世界层控件 z 数值越小越靠前，需小于方块(-210)与密闭遮罩(-206) / world layer z
     Sprite = "MCF_GRID_TEX", -- 黑色图层用的纯白贴图（乘黑色 = 纯黑）/ white sprite for black rects
+    BloodMaskTint = { 0, 0, 0 }, -- 血月阶段的夜间黑幕色调（RGB 0-255）：0,0,0 = 纯黑遮罩 / bloodmoon mask tint
+    BloodSkyTop = 0.44,      -- 血月红色夜空占视野顶部的比例：此线以上不盖黑幕，露出红天 / red sky band from view top
     LightRadiusCells = 2,    -- 调试光半径（格）：2 = 以玩家所在格为中心 5x5 格 / debug light radius in cells
     MaxLights = 8,           -- 同时参与镂空的最多调试光数量（性能上限）/ max lights rendered
+    -- 血月夜晚玩家随身光：走方块光照传播，墙体和实心方块挡光
+    BloodmoonPlayerLight = {
+        Enabled = true,      -- 开关 / switch
+        Level = 100,         -- 基础亮度（0-255，按 BlockLight.Falloff 衰减）/ base level
+        PerVision = 40,      -- 夜灯每级 vision_radius 增加的亮度 / level per vision point
+        MaxPlayers = 8,      -- 最多参与的玩家数 / max players
+        HeadOffset = 1.65,   -- 光源取头部所在格：脚底向上偏移格数 / head offset in cells
+    },
     MaxRects = 256,          -- 黑色矩形控件池上限（基础层 + 矿洞加深层共用）/ max black rects pool
     TileCells = 64,          -- 黑幕单块最大边长（格）：默认 64 格 = 8192 世界单位，越大黑幕控件越少，可按实测调整
     WorldMarginCells = 8,    -- 调试光裁剪用的世界框在网格四周外扩格数 / world bound margin cells
@@ -70,6 +84,10 @@ Grid.config.Night = {
         ArcHorizon = 0.44,       -- 日出 / 日落地平线距视野顶部比例 / horizon fraction from view top
         MoveEpsilon = 0.5,       -- 特效移动最小世界距离（避免静止时每帧无意义 setter）/ min move distance
         GlowLevels = 5,          -- 霞光透明度档数 / baked glow alpha levels
+        BloodSun = true,         -- 血月阶段用独立血日纹理替代日月（ui/sun_blood.png）/ bloodmoon red sun texture switch
+        BloodLayerZ = -217,      -- 血日控件层深度：小于黑幕(-215)，画在黑幕之上 / blood sun control z (in front of mask)
+        BloodGlowLayerZ = -216,  -- 血日光晕控件层深度：在血日后面、黑幕前面 / blood glow control z
+        BloodGlowScale = 2.6,    -- 血日光晕直径相对太阳直径的倍数 / blood glow diameter scale
     },
     -- 方块光源（以光源格为圆心的圆形光照：亮度按欧氏直线距离衰减，实心方块挡光但自身可被照亮）
     BlockLight = {

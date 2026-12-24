@@ -2256,6 +2256,8 @@ function MON.Update(frame)
             (type(box.pending) == "table") and #box.pending or 0))
     end
     if modeId == "bedwars" then return end
+    if modeId == "bloodmoon" and (type(MCFMobSpawnConfig) ~= "table"
+        or MCFMobSpawnConfig.BloodmoonSurvivalSpawn ~= true) then return end
     local alive = MON.Count()
     if alive >= MON.CAP then
         box.credit = 0
