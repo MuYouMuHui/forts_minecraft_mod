@@ -13,13 +13,13 @@ B.AICfg = AICfg
 -- 每种怪的属性（从 config/bloodmoon.lua 读，乘当前难度）
 -- 带 _axe 后缀的是"手持斧头"的僵尸变体：面板同普通僵尸，只是近战伤害乘暴击倍率
 local function KindCfg(tag)
-    local cfg,mul=B.Config(),B.DiffMul() -- 模式参数和当前难度
+    local cfg,mul,scale=B.Config(),B.DiffMul(),B.MobScale() -- 模式参数、当前难度与全局怪物倍率
     local key=tostring(tag or "bm_zombie") -- 含工具的类型
     local base=key:gsub("_axe$","") -- 基础兵种
     local c=cfg[cfg.Roster[base] or "Zombie"] -- 兵种面板
-    local dmg=c.dmg*mul.dmg -- 当前近战伤害
+    local dmg=c.dmg*mul.dmg*scale.Dmg -- 当前近战伤害（含全局倍率）
     if key~=base then dmg=dmg*cfg.AI.Tool.CritMul end
-    return {hp=math.floor(c.hp*mul.hp+0.5),speed=c.speed*mul.speed,dmg=dmg,range=c.attackRange,
+    return {hp=math.floor(c.hp*mul.hp*scale.Hp+0.5),speed=c.speed*mul.speed,dmg=dmg,range=c.attackRange,
         interval=c.attackInterval,armor=c.armor,digMul=c.digMul or 1}
 end
 B.KindCfg = KindCfg
@@ -75,12 +75,14 @@ end
 function B.RegisterMobDefs()
     if type(MCFMob) ~= "table" or type(MCFMob.RegisterHostile) ~= "function" then return false end
     local ai = AICfg()
+    local scale = B.MobScale() -- 全局血量 / 伤害倍率
+    local scaleKey = tostring(scale.Hp) .. "/" .. tostring(scale.Dmg) -- 倍率变化签名
     local fall = (type(ai.Fall) == "table") and ai.Fall or {}
     local stepDown = math.max(1, math.floor(tonumber(fall.StepDownCells) or 3))
     local tags = { "bm_zombie", "bm_zombie_axe", "bm_sapper", "bm_scout", "bm_golem", "bm_boss" } -- 行为注册顺序
     for i = 1, #tags do
         local tag = tags[i]
-        if not MCFMob.Def(tag) or B.registeredDiff~=B.DiffMul() then
+        if not MCFMob.Def(tag) or B.registeredDiff~=B.DiffMul() or B.registeredScale~=scaleKey then
             local kc = KindCfg(tag)
             MCFMob.RegisterHostile(tag, {
                 name = tag, armor=kc.armor,
@@ -108,6 +110,7 @@ function B.RegisterMobDefs()
         end
     end
     B.registeredDiff=B.DiffMul()
+    B.registeredScale=scaleKey
     return true
 end
 -- 清理失败动作并短暂绕开同一首步，移动或换目标后立即解禁。
@@ -215,7 +218,7 @@ function B.ZombieBehavior(rec,def,env)
         rec.target=pid
         if MCFMob.Attack(rec,def,env,tx) then
             rec.bmVictim=pid
-            rec.bmStrike=rec.bmCharging and B.Config().Boss.chargeDamage*B.DiffMul().dmg or kc.dmg
+            rec.bmStrike=rec.bmCharging and B.Config().Boss.chargeDamage*B.DiffMul().dmg*B.MobScale().Dmg or kc.dmg
         end
         if gap<spacing*0.8 or math.abs(dx)>unit*0.39 then Walk(tx) end
         return

@@ -38,6 +38,8 @@ BM.StarterBase = {
     Stations={"crafting_table","chest","furnace"},
 }
 -- 近战按玩家满血 20 校准，护具走通用材质槽。
+-- 全局怪物倍率：血月筑城模式下所有怪物血量与攻击伤害按此缩放（0.5 = 减半）
+BM.MobScale = { Hp = 0.5, Dmg = 0.5 }
 BM.Zombie={hp=23,dmg=4,speed=1.68,attackInterval=1.04,attackRange=1.28,bloodmoonHpMul=1.32,bloodmoonSpeedMul=1.12,goldDrop=3,digMul=1}
 BM.Sapper={hp=27,dmg=3,speed=1.40,attackInterval=1.16,attackRange=1.25,goldDrop=6,digMul=1.75,dirt=6,tool="pickaxe",armor={head="gold"}}
 BM.Scout={hp=15,dmg=3,speed=2.78,attackInterval=0.88,attackRange=1.18,goldDrop=4,digMul=0.62,dirt=1,armor={feet="leather"}}

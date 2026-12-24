@@ -225,6 +225,13 @@ function B.DiffMul()
     local table_ = cfg.Difficulty or {}
     return table_[diff] or table_.normal or { hp = 1, dmg = 1, speed = 1, reward = 1, count = 1 }
 end
+-- 全局怪物倍率（config 的 BM.MobScale；缺项按 1 = 不缩放）
+function B.MobScale()
+    local cfg = B.Config()
+    local s = (type(cfg) == "table" and type(cfg.MobScale) == "table") and cfg.MobScale or nil -- 模式配置里的倍率表
+    if s == nil then return { Hp = 1, Dmg = 1 } end
+    return { Hp = tonumber(s.Hp) or 1, Dmg = tonumber(s.Dmg) or 1 }
+end
 -- 目标波次（0 = 无尽）
 function B.TargetWaves()
     local w = B.DetailNumber("waves", "DefaultWaves", 10)
