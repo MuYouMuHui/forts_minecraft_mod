@@ -1,4 +1,6 @@
--- 开放营地：平整地基、内嵌工坊、双坡棚顶和路灯。
+-- scripts/mode/bloodmoon/10_starter_base.lua —— 血月筑城：坡顶工坊营地、石围墙、梯子与自然结构禁建区
+-- 工坊外墙外留 WallGap 格院子，两侧立 stone 石墙；内壁贴梯子供玩家翻墙进出。
+-- 全部在生成期确定性铺设；禁建区与 BuildOne 共用同一套列公式，供自然结构提前避让。
 Grid = Grid or {}
 Grid.Bloodmoon = Grid.Bloodmoon or {}
 local B = Grid.Bloodmoon
@@ -21,12 +23,12 @@ end
 -- 取有效方块 id，缺失时退回兜底材料
 local function PickId(name, fallbackName)
     local id = IdOf(name)
-    if id <= 0 then id = IdOf(fallbackName or "cobblestone") end
+    if id <= 0 then id = IdOf(fallbackName or "stone") end
     return id
 end
 -- 配置数值：缺项 / 非法值退回默认
 local function CfgNum(tbl, key, fallback)
-    local v = tonumber(tbl[key])
+    local v = type(tbl) == "table" and tonumber(tbl[key]) or nil
     if v == nil or v ~= v then return fallback end
     return v
 end
@@ -39,10 +41,46 @@ local function CfgInt(tbl, key, fallback, lo, hi)
 end
 -- 配置开关：没写用默认；只有明确写 false / 0 才算关
 local function CfgBool(tbl, key, fallback)
-    local v = tbl[key]
+    local v = type(tbl) == "table" and tbl[key] or nil
     if v == nil then return fallback end
     if v == false or v == 0 then return false end
     return true
+end
+-- 基地几何：BuildOne 与 KeepOutRanges 的唯一公式来源（不含随机数）
+local function BaseLayout(cols)
+    local sb = B.Config().StarterBase or {}
+    local width = CfgInt(sb, "HouseWidth", 9, 7, 15)
+    local half = math.floor(width / 2)
+    local gap = CfgInt(sb, "WallGap", 6, 1, 20)
+    local thick = CfgInt(sb, "WallThickness", 2, 1, 6)
+    local edge = CfgInt(sb, "EdgeMargin", 3, 0, 16)
+    local both = CfgBool(sb, "WallBothSides", true)
+    local span = half + gap + thick
+    local centers
+    if B.Formation() == "versus" then
+        centers = { edge + span, cols - 1 - edge - span }
+    else
+        centers = { math.floor(cols / 2) }
+    end
+    local out = {}
+    for i = 1, #centers do
+        local center = centers[i]
+        local left, right = center - half, center + half
+        local innerLeft = left - gap - 1
+        local innerRight = right + gap + 1
+        local wallL, wallR = innerLeft - thick + 1, innerRight + thick - 1
+        local buildL = (B.Formation() ~= "versus") or both or (i == 2)
+        local buildR = (B.Formation() ~= "versus") or both or (i == 1)
+        local lo = buildL and wallL or left
+        local hi = buildR and wallR or right
+        out[#out + 1] = {
+            slot = i, col = center, left = left, right = right, half = half,
+            innerLeft = innerLeft, innerRight = innerRight,
+            wallL = wallL, wallR = wallR, buildL = buildL, buildR = buildR,
+            outerLeft = lo, outerRight = hi, span = span,
+        }
+    end
+    return out, thick, gap
 end
 -- 清除一格方块（静默，不掉落）
 local function ClearCell(col, row)
@@ -88,7 +126,6 @@ local function Flatten(fpL, fpR, floorRow, up)
             if ClearCell(c, floorRow + up * hu) then cleared = cleared + 1 end
         end
         if top ~= nil then
-            -- h < 0：原地面在基准面下方，从原地面补到基准面上一格
             local h = math.floor((top - floorRow) * up)
             for hu = h, -1 do
                 if PutCell(c, floorRow + up * hu, dirtId) then filled = filled + 1 end
@@ -97,100 +134,118 @@ local function Flatten(fpL, fpR, floorRow, up)
     end
     return cleared, filled
 end
--- 双坡顶和两侧攀梯，地面预留通道。
-local function BuildOne(slot,center)
-    local sb=B.Config().StarterBase -- 营地规格
-    local up=UpSign() -- 天空方向
-    local half=math.floor(CfgInt(sb,"HouseWidth",9,7,15)/2) -- 棚宽的一半
-    local gap=CfgInt(sb,"Gap",2,1,6) -- 两边施工带
-    local extent=half+gap -- 营地半宽
-    local lo,hi=center-extent,center+extent -- 平整边界
-    if lo<1 or hi>=B.Cols()-1 then return nil end
-    local floorRow=MedianFloor(lo,hi) -- 公共地坪
-    local eave=CfgInt(sb,"HouseWallHeight",3,3,6) -- 通行净高
-    local ridge=eave+1+math.floor(half/2) -- 屋脊高度
-    if not floorRow or floorRow+up*(ridge+1)<0 or floorRow+up*(ridge+1)>=B.Rows() then return nil end
-    local cleared,filled=Flatten(lo,hi,floorRow,up) -- 削坡及填方
-    local placed=0 -- 铺设计数
-    local ladder=half+1 -- 屋檐外的登顶梯
-    local side=(slot==2 and -1 or 1) -- 对抗模式镜像
-    -- 按营地相对坐标铺设，所有功能块使用真实注册名。
-    local function Put(x,h,material)
-        local id=IdOf(material) -- 已登记的建材
-        if id>0 and PutCell(center+x*side,floorRow+up*h,id) then placed=placed+1 end
-    end
-    for x=-extent,extent do
-        Put(x,0,math.abs(x)<=half and sb.Floor or sb.Footing)
-        if math.abs(x)<=half then
-            local h=eave+1+math.floor((half-math.abs(x))/2) -- 双坡屋顶
-            Put(x,h,math.abs(x)==half and sb.Trim or sb.Roof)
-            if (half-math.abs(x))%2==0 then Put(x,h-1,sb.Trim) end
+-- 建一侧石围墙：innerCol 起沿 dir 铺 thick 列、wallH 格高 stone，外侧墙顶插火把，内侧贴梯子到墙顶上方一格
+local function BuildWallSide(innerCol, dir, floorRow, up, thick, wallH, stoneId, torchId, ladderId)
+    local placed = 0
+    for k = 0, thick - 1 do
+        local c = innerCol + dir * k
+        for hh = 1, wallH do
+            if PutCell(c, floorRow + up * hh, stoneId) then placed = placed + 1 end
         end
     end
-    for i=1,#sb.Stations do Put((i-2)*2,0,sb.Stations[i]) end
-    for h=1,eave+2 do Put(ladder,h,"ladder");Put(-ladder,h,"ladder") end
-    if sb.WallTorch then
-        Put(-extent,1,"torch")
-        Put(extent,1,"torch")
-        Put(0,ridge+1,"torch")
+    if torchId > 0 then
+        local outerCol = innerCol + dir * (thick - 1)
+        if PutCell(outerCol, floorRow + up * (wallH + 1), torchId) then placed = placed + 1 end
     end
-    return {slot=slot,col=center,floorRow=floorRow,left=center-half,right=center+half,outerLeft=lo,outerRight=hi,
-        width=half*2+1,roofTop=ridge,placed=placed,cleared=cleared,filled=filled,wallThickness=0,wallHeight=0}
+    if ladderId > 0 then
+        local ladderCol = innerCol - dir
+        for hh = 1, wallH + 1 do
+            if PutCell(ladderCol, floorRow + up * hh, ladderId) then placed = placed + 1 end
+        end
+    end
+    return placed
 end
--- 天然结构避开营地及外沿。
+-- 生成单座基地：坡顶工坊 + 两侧石围墙 + 内壁梯子
+local function BuildOne(slot, layout, wallGap, thick)
+    local sb = B.Config().StarterBase or {}
+    local rows = B.Rows()
+    local up = UpSign()
+    local center, half = layout.col, layout.half
+    local left, right = layout.left, layout.right
+    local lo, hi = layout.outerLeft, layout.outerRight
+    if lo < 0 or hi > B.Cols() - 1 then return nil end
+    local eave = CfgInt(sb, "HouseWallHeight", 3, 3, 6)
+    local ridge = eave + 1 + math.floor(half / 2)
+    local wallH = CfgInt(sb, "WallHeight", 8, 3, 24)
+    local torchId = 0
+    if CfgBool(sb, "WallTorch", true) then torchId = IdOf("torch") end
+    local ladderId = CfgBool(sb, "WallLadder", true) and IdOf("ladder") or 0
+    local stoneId = PickId(sb.WallBlock or "stone", "cobblestone")
+    local floorRow = MedianFloor(lo, hi)
+    if floorRow == nil then return nil end
+    local reach = math.max(ridge, wallH + 1) + 2
+    if floorRow + up * reach < 0 or floorRow + up * reach >= rows
+        or floorRow - up * 12 < 0 or floorRow - up * 12 >= rows then return nil end
+    local cleared, filled = Flatten(lo, hi, floorRow, up)
+    local placed = 0
+    local function Put(rel, h, material)
+        local id = IdOf(material)
+        if id > 0 and PutCell(center + rel, floorRow + up * h, id) then placed = placed + 1 end
+    end
+    for x = -half, half do
+        Put(x, 0, sb.Floor or "oak_planks")
+        local h = eave + 1 + math.floor((half - math.abs(x)) / 2)
+        Put(x, h, math.abs(x) == half and (sb.Trim or "birch_planks") or (sb.Roof or "spruce_planks"))
+        if (half - math.abs(x)) % 2 == 0 then Put(x, h - 1, sb.Trim or "birch_planks") end
+    end
+    local stations = type(sb.Stations) == "table" and sb.Stations or {}
+    for i = 1, #stations do Put((i - 2) * 2, 0, stations[i]) end
+    local eaveLadder = half + 1
+    for h = 1, eave + 2 do
+        Put(-eaveLadder, h, "ladder")
+        Put(eaveLadder, h, "ladder")
+    end
+    for c = lo, hi do
+        if c < left or c > right then Put(c - center, 0, "dirt") end
+    end
+    if layout.buildL then
+        placed = placed + BuildWallSide(layout.innerLeft, -1, floorRow, up, thick, wallH, stoneId, torchId, ladderId)
+    end
+    if layout.buildR then
+        placed = placed + BuildWallSide(layout.innerRight, 1, floorRow, up, thick, wallH, stoneId, torchId, ladderId)
+    end
+    if torchId > 0 then
+        Put(-half, 1, "torch")
+        Put(half, 1, "torch")
+        Put(0, ridge + 1, "torch")
+    end
+    return {
+        slot = slot, col = center, floorRow = floorRow,
+        left = left, right = right, outerLeft = lo, outerRight = hi,
+        width = half * 2 + 1, roofTop = ridge, placed = placed,
+        cleared = cleared, filled = filled,
+        wallThickness = (layout.buildL or layout.buildR) and thick or 0,
+        wallHeight = wallH, gap = wallGap,
+        buildL = layout.buildL, buildR = layout.buildR,
+        wallSide = (layout.buildL and layout.buildR) and 0 or (layout.buildR and 1 or -1),
+    }
+end
+-- 天然结构避开营地（含围墙、内壁梯子与两侧外扩 margin）
 function B.KeepOutRanges(margin)
     local cols = B.Cols()
     if cols == nil or cols < 8 then return {} end
-    local cfg = B.Config() or {}
-    local sb = cfg.StarterBase or {}
-    local width = CfgInt(sb, "HouseWidth", 9, 7, 15) -- 棚顶宽度
-    local gap = CfgInt(sb, "Gap", 2, 1, 6) -- 两侧预留空间
-    local thick = 0 -- 开放边缘
-    local edge = CfgInt(sb, "EdgeMargin", 2, 0, 16)
-    local half = math.floor((width - 1) / 2)
+    local layouts = BaseLayout(cols)
     margin = math.max(0, math.floor(tonumber(margin) or 0))
-    local centers
-    if B.Formation() == "versus" then
-        centers = { edge + half + gap, cols - 1 - edge - half - gap }
-    else
-        centers = { math.floor(cols / 2) }
-    end
     local out = {}
-    for i = 1, #centers do
-        local left = centers[i] - half
-        local right = left + width - 1
-        local lo = left - gap - thick - margin
-        local hi = right + gap + thick + margin
-        if lo < 0 then lo = 0 end
-        if hi > cols - 1 then hi = cols - 1 end
-        -- ★ 用命名键 {lo=, hi=} 而不是数组：跨脚本返回时数组的数字键可能被序列化成字符串键，
---   对面 #ranges 直接是 0，禁建区就静默失效（f=65 计划、f=92 村庄照样压基地就是这么来的）。
-        if hi > lo then out[#out + 1] = { lo = lo, hi = hi } end
+    for i = 1, #layouts do
+        local it = layouts[i]
+        local lo = math.max(0, it.outerLeft - margin)
+        local hi = math.min(cols - 1, it.outerRight + margin)
+        if hi >= lo then out[#out + 1] = { lo, hi } end
     end
     local parts = {}
     for i = 1, #out do parts[#parts + 1] = tostring(out[i].lo) .. "-" .. tostring(out[i].hi) end
     B.Log("natural keep-out " .. table.concat(parts, ","))
     return out
 end
--- 开局生成基地列表（合作 1 座居中，对抗左右各 1 座贴边）
+-- 开局生成基地列表（合作 1 座居中，对抗左右各 1 座）
 function B.BuildStarterBases(st)
     if st == nil then return 0 end
     local cols = B.Cols()
-    local cfg = B.Config() or {}
-    local sb = cfg.StarterBase or {}
-    local margin = CfgInt(sb, "EdgeMargin", 2, 0, 16)
-    local width = CfgInt(sb, "HouseWidth", 9, 7, 15) -- 棚顶宽度
-    local half = math.floor((width - 1) / 2)
-    local centers = {}
-    if B.Formation() == "versus" then
-        local span=half+CfgInt(sb,"Gap",2,1,6) -- 含施工带的半宽
-        centers = { margin+span, cols-1-margin-span }
-    else
-        centers = { math.floor(cols / 2) }
-    end
+    local layouts, thick, gap = BaseLayout(cols)
     local bases = {}
-    for i = 1, #centers do
-        local base = BuildOne(i, centers[i])
+    for i = 1, #layouts do
+        local base = BuildOne(layouts[i].slot, layouts[i], gap, thick)
         if base ~= nil then bases[#bases + 1] = base end
     end
     st.bases = bases
@@ -272,7 +327,6 @@ function B.SpawnVentFor(seq)
             local maxCol = tonumber(zone.maxCol) or minCol
             if maxCol < minCol then maxCol = minCol end
             local span = maxCol - minCol + 1
-            -- 刷新点按序号均匀铺开，不取随机数
             local col = minCol + ((seq - 1) * 7) % span
             local cols = B.Cols()
             if col < 1 then col = 1 end
@@ -298,7 +352,7 @@ function B.BaseFor(teamId)
     end
     return nil
 end
--- 基地内的出生点坐标：站在基地统一地板面上方 0.7 格
+-- 基地内的出生点坐标：站在基地统一地板面上方 0.04 格
 function B.StarterSpawnPoint(base, col)
     if type(base) ~= "table" then return nil end
     local floorRow = tonumber(base.floorRow)

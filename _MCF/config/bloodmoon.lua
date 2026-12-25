@@ -29,12 +29,14 @@ BM.Director = {
     MaxAlive=14, RaidWarning=5, RaidAt=0.50, RaidSize=2, GolemNight=3,
     EngineerEvery=5, ScoutEvery=4, GolemEvery=9, SpawnScan=10,
 }
--- 营地屋檐与路灯，工坊嵌入地面。
+-- 坡顶工坊 + 外墙外 6 格院子 + 两侧石围墙（内壁贴梯子）。
 BM.StarterBase = {
-    HouseWidth=9, HouseWallHeight=3, Gap=2,
-    WallTorch=true, EdgeMargin=3, SpawnRangeGap=12,
-    NaturalStructures=false, NaturalKeepOutMargin=4,
-    Roof="spruce_planks", Trim="birch_planks", Floor="oak_planks", Footing="cobblestone",
+    HouseWidth=9, HouseWallHeight=3,
+    WallGap=6, WallBlock="stone", WallThickness=2, WallHeight=8,
+    WallTorch=true, WallLadder=true, WallBothSides=true,
+    EdgeMargin=3, SpawnRangeGap=12,
+    NaturalStructures=true, NaturalKeepOutMargin=6,
+    Roof="spruce_planks", Trim="birch_planks", Floor="oak_planks",
     Stations={"crafting_table","chest","furnace"},
 }
 -- 近战按玩家满血 20 校准，护具走通用材质槽。
@@ -56,19 +58,19 @@ BM.Roster={bm_zombie="Zombie",bm_sapper="Sapper",bm_scout="Scout",bm_golem="Gole
 BM.Economy={StartingGold=60,WaveClearBonus=14,WaveClearBonusPerWave=3,BloodmoonClearBonus=32,MaxGold=9999,PriceStep=0.30,ReviveCostBase=36}
 -- 建材整包入袋，永久升级按等级计价，应急品各自冷却。
 BM.Shop={
-    {id="timber",item="oak_planks",count=24,cost=8,kind="supply"},
-    {id="masonry",item="cobblestone",count=20,cost=12,kind="supply"},
-    {id="rungs",item="ladder",count=10,cost=5,kind="supply"},
-    {id="windows",item="glass",count=12,cost=6,kind="supply"},
-    {id="lights",item="torch",count=10,cost=5,kind="supply"},
-    {id="snares",item="cobweb",count=4,cost=15,kind="supply"},
-    {id="iron_wall",cost=32,kind="buff",effect="wall_hp",value=0.30,max_level=3},
-    {id="sharp_blade",cost=38,kind="buff",effect="melee_dmg",value=0.18,max_level=3},
-    {id="swift_boots",cost=30,kind="buff",effect="move_speed",value=0.10,max_level=3},
-    {id="night_lamp",cost=19,kind="buff",effect="vision_radius",value=2,max_level=2},
-    {id="field_ration",cost=16,kind="item",effect="heal_full",cooldown=10},
-    {id="ember_charge",cost=26,kind="item",effect="ember_strike",value=36,cooldown=16},
-    {id="field_revive",cost=BM.Economy.ReviveCostBase,kind="item",effect="revive_ally",max_level=1},
+    {id="timber",item="oak_planks",count=24,cost=8,kind="supply",icon="MCF_ICON_OAK_PLANKS"},
+    {id="masonry",item="cobblestone",count=20,cost=12,kind="supply",icon="MCF_ICON_COBBLESTONE"},
+    {id="rungs",item="ladder",count=10,cost=5,kind="supply",icon="MCF_ICON_LADDER"},
+    {id="windows",item="glass",count=12,cost=6,kind="supply",icon="MCF_ICON_GLASS"},
+    {id="lights",item="torch",count=10,cost=5,kind="supply",icon="MCF_ICON_TORCH"},
+    {id="snares",item="cobweb",count=4,cost=15,kind="supply",icon="MCF_ICON_COBWEB"},
+    {id="iron_wall",cost=32,kind="buff",effect="wall_hp",value=0.30,max_level=3,icon="MCF_ICON_SHIELD"},
+    {id="sharp_blade",cost=38,kind="buff",effect="melee_dmg",value=0.18,max_level=3,icon="MCF_ICON_IRON_SWORD"},
+    {id="swift_boots",cost=30,kind="buff",effect="move_speed",value=0.10,max_level=3,icon="MCF_ICON_IRON_BOOTS"},
+    {id="night_lamp",cost=19,kind="buff",effect="vision_radius",value=2,max_level=2,icon="MCF_ICON_TORCH"},
+    {id="field_ration",cost=16,kind="item",effect="heal_full",cooldown=10,icon="MCF_ICON_BREAD"},
+    {id="ember_charge",cost=26,kind="item",effect="ember_strike",value=36,cooldown=16,icon="MCF_ICON_FIRE_CHARGE"},
+    {id="field_revive",cost=BM.Economy.ReviveCostBase,kind="item",effect="revive_ally",max_level=1,icon="MCF_ICON_TOTEM_OF_UNDYING"},
 }
 -- 统一翻译键。
 for i=1,#BM.Shop do
@@ -77,15 +79,29 @@ for i=1,#BM.Shop do
     entry.desc_key=entry.name_key.."_desc"
 end
 BM.EmberStrike={Radius=10,MaxTargets=6}
--- 屏幕逻辑单位，紧凑布局单独设置行高和边距。
+-- 村民商店样式：6×6 自绘网格，31/36 绿色羊毛翻页槽，悬停提示框，背包联动摆位。
 BM.ShopUI={
-    Tabs={"supply","buff","item"},Frame=0,Width=584,Margin=6,Compact=470,
-    Rows=3,Head=42,Tab=32,Row=56,Foot=36,Pad=14,Buy=116,Icon=28,
-    Small={Head=32,Tab=26,Row=44,Foot=30,Pad=7,Buy=79,Icon=20},
-    Refresh=5,Probe=50,Style="Fine",TitleStyle="Normal",
-    Panel={19,23,32,249},RowA={36,43,55,255},RowB={30,37,49,255},
-    Gold={255,200,113,255},Main={239,242,247,255},Muted={175,194,215,255},
-    Good={121,230,181,255},Denied={247,151,137,255},Accent={198,69,58,255},
+    PageCategories={"supply","buff","item"}, -- 页序对应的商品类别，同类超过 34 件自动续页
+    Cols=6, Rows=6, ItemSlots=34, PrevPos=31, NextPos=36, SlotCount=36,
+    x=18, y=75, cell=48, icon=44,
+    padX=14, padY=14, titleH=58, footerH=32,
+    followInventory=true, inventoryGap=16, screenMargin=12,
+    scale=2, zBase=14,
+    PageIcon="MCF_ICON_GREEN_WOOL", PageIconFallback="MCFP_JEI_SLOT",
+    SlotSprite="MCFP_JEI_SLOT",
+    BgSprite="MCFP_TIP_SOLID", BgFallback="MCFP_JEI_SLOT",
+    HoverSprite="MCFP_HOVER_2", HoverFallback="MCFP_HOVER_BORDER",
+    TextStyle="Normal", TitleStyle="Normal",
+    BgColour={20,22,28,242}, BorderColour={86,74,92,255},
+    SlotTint={176,180,192,255}, DisabledTint={96,96,104,255},
+    White={255,255,255,255}, Text={232,234,240,255}, Muted={168,172,182,255},
+    Count={226,226,232,255}, Red={255,96,96,255}, Green={130,220,150,255},
+    Gold={255,200,113,255}, Accent={255,142,96,255},
+    TipBg={8,8,10,235}, TipPadX=9, TipPadY=7, TipLineH=16,
+    TipMinW=128, TipMaxW=300, TipMaxLines=16,
+    StatusHoldFrames=180, RetryGapFrames=30, AliveCheckFrames=20, ScreenTtlFrames=30,
+    CloseSize=24, HintLangKey="bm_shop_villager_hint",
+    PrevLangKey="bm_shop_prev_page", NextLangKey="bm_shop_next_page",
 }
 -- ── 调试快捷键参数（仅调试权限生效） ─────────────────────────
 BM.Debug = {

@@ -323,7 +323,7 @@ function B.ShopOptions()
         local reason = B.PurchaseBlockReason(def.id, buyer)
         out[i] = {
             id = def.id, name_key = def.name_key, desc_key = def.desc_key,
-            effect=def.effect,kind=def.kind,count=def.count,item=def.item,
+            effect=def.effect,kind=def.kind,count=def.count,item=def.item,icon=def.icon,
             cooldown=math.max(0,math.ceil(((st.cooldowns and st.cooldowns[def.id] or 0)-(data.mcfFrame or 0))/B.FPS)),
             level = lv, max_level = maxLv, price = B.ShopPrice(st, def),
             sold_out = def.max_level~=nil and lv>=maxLv,

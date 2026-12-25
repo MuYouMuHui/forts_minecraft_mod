@@ -223,6 +223,12 @@ function OnKey(key, down)
         local okDim, hit = MCF_Invoke(Grid.Api.DimKey, key, down)
         if okDim and hit == true then return true end
     end
+-- 血月筑城商店：打开时 B / E / Esc 先由商店面板认领，避免背包开关与商店状态错位
+    if type(Grid) == "table" and type(Grid.BloodmoonShop) == "table"
+        and type(Grid.BloodmoonShop.OnKey) == "function" then
+        local okShopKey, claimedShopKey = MCF_Invoke(Grid.BloodmoonShop.OnKey, key, down)
+        if okShopKey and claimedShopKey == true then return true end
+    end
 -- 观察者不再把按键转给死亡观战（观战只在死亡后激活，见 player/spectate.lua），
 -- 观察者走和普通玩家一样的按键路径，镜头交给引擎原生观察者模式。
     local handled = Call(actors.OnKey, key, down) -- 玩家先处理背包和操控

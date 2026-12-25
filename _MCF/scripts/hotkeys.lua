@@ -895,6 +895,13 @@ function HK.CloseGamePanels()
     if MCFPlayers == nil then return false end
     local closed = false
     local UI = MCFPlayers.UI
+    if type(Grid) == "table" and type(Grid.BloodmoonShop) == "table"
+        and type(Grid.BloodmoonShop.IsVisible) == "function"
+        and Grid.BloodmoonShop.IsVisible() == true
+        and type(Grid.BloodmoonShop.Close) == "function" then
+        MCF_Invoke(Grid.BloodmoonShop.Close, "game-panels")
+        closed = true
+    end
     if type(UI) == "table" and UI.visible == true then
         MCF_Invoke(UI.Close)
         closed = true

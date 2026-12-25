@@ -500,12 +500,7 @@ function OnKey(key, down)
         end
         return false
     end
--- 血月筑城补给站：B 开关 / Esc 关闭（在普通按键翻译之前认领）
-    if type(Grid.BloodmoonShop) == "table"
-        and type(Grid.BloodmoonShop.OnKey) == "function" then
-        local okShopKey, claimedKey = MCF_Invoke(Grid.BloodmoonShop.OnKey, key, down)
-        if okShopKey and claimedKey == true then return true end
-    end
+-- 血月筑城商店键位统一由人物输入链 MCFActors.OnKey 先处理（背包/挥剑之前），此处不再重复派发
     return Grid.Api.OnKey(key, down)
 end
 -- 控件被点击（加载界面的隐藏按钮 / 投票卡片 / 翻页按钮都走这里）

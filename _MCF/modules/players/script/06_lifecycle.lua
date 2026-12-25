@@ -407,6 +407,13 @@ function MCFActors.OnKey(key, down)
                 __MCF_SCOPE.State.shiftDown == true)
             if okTrade and tradeHandled == true then return true end
         end
+-- 血月筑城商店面板：模态优先（与床战商店同一位置，背包开着时也能点击商品）
+        if type(Grid) == "table" and type(Grid.BloodmoonShop) == "table"
+            and type(Grid.BloodmoonShop.HandleMouse) == "function" then
+            local okBmShop, bmShopHandled = MCF_Invoke(Grid.BloodmoonShop.HandleMouse, key, down,
+                __MCF_SCOPE.State.shiftDown == true)
+            if okBmShop and bmShopHandled == true then return true end
+        end
 -- 起床战争商店面板：模态优先（先于 JEI / station / 背包 / 攻击）
 -- 只在鼠标命中面板并消费了这次输入时吞键；面板外一律放行，不改原有分支顺序。
         if MCFPlayers ~= nil and MCFPlayers.Shop ~= nil
@@ -675,6 +682,12 @@ function MCFActors.OnKey(key, down)
             local okTradeW, tradeWheel = MCF_Invoke(MCFVillagers.HandleWheel, down == true)
             if okTradeW and tradeWheel == true then return true end
         end
+-- 血月筑城商店滚轮翻页：命中面板才消费，否则放行给镜头 / 快捷栏
+        if type(Grid) == "table" and type(Grid.BloodmoonShop) == "table"
+            and type(Grid.BloodmoonShop.HandleWheel) == "function" then
+            local okBmW, bmWheel = MCF_Invoke(Grid.BloodmoonShop.HandleWheel, down == true)
+            if okBmW and bmWheel == true then return true end
+        end
 -- 商店面板滚轮翻页：命中面板才消费，否则放行给镜头 / 快捷栏
         if MCFPlayers ~= nil and MCFPlayers.Shop ~= nil
             and type(MCFPlayers.Shop.HandleWheel) == "function" then
@@ -838,6 +851,17 @@ function MCFActors.OnKey(key, down)
                     if okPid and pid ~= nil then
                         MCF_Invoke(MCFVillagers.RequestClosePanel, pid)
                     end
+                end
+                return true
+            end
+        end
+-- 血月筑城商店打开时同样 E = 关闭商店与随它打开的背包
+        if type(Grid) == "table" and type(Grid.BloodmoonShop) == "table"
+            and type(Grid.BloodmoonShop.IsVisible) == "function" then
+            local okBmVis, bmVisible = MCF_Invoke(Grid.BloodmoonShop.IsVisible)
+            if okBmVis and bmVisible == true then
+                if down == true and type(Grid.BloodmoonShop.Close) == "function" then
+                    MCF_Invoke(Grid.BloodmoonShop.Close, "key-inventory")
                 end
                 return true
             end
