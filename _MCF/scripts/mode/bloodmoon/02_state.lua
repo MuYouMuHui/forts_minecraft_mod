@@ -168,7 +168,8 @@ local function NightCount(st, waveNo)
     local dir = cfg.Director or {}
     local base = tonumber(dir.BaseCount) or 4
     local per = tonumber(dir.PerWaveCount) or 2.2
-    local mul = (B.DiffMul().count) or 1
+    local mul = (type(B.PlayerDifficultyScale) == "function" and B.PlayerDifficultyScale()) or (B.DiffMul().count) or 1
+    st.nightScale = mul
     local total = base + per * waveNo
     -- 首夜兵力系数。
     if waveNo <= 1 then total = total * (tonumber(dir.FirstNightMul) or 1) end

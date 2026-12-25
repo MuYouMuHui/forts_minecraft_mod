@@ -31,7 +31,7 @@ local ANCHOR_BR = (type(ANCHOR_BOTTOM_RIGHT) == "number") and ANCHOR_BOTTOM_RIGH
 local UTF8_CHAR = "[%z\1-\127\194-\244][\128-\191]*"
 local parentMemo = {}
 local DEFAULTS = {
-    PageCategories = { "supply", "buff", "item" },
+    PageCategories = { "supply", "buff", "gear", "food", "item" },
     Cols = 6, Rows = 6, ItemSlots = 34, PrevPos = 31, NextPos = 36, SlotCount = 36,
     x = 18, y = 75, cell = 48, icon = 44,
     padX = 14, padY = 14, titleH = 58, footerH = 32,
@@ -736,6 +736,8 @@ local function ReasonText(sku)
         full = { "bm_full", "背包满" },
         healthy = { "bm_healthy", "满血" },
         no_ally = { "bm_msg_no_ally", "没有可复活的阵亡队友" },
+        empty = { "bm_empty", "附近没有可作用目标" },
+        item = { "bm_shop_bad_item", "商品不可用" },
         dead = { "bm_msg_dead", "等待黎明复活" },
         finished = { "bm_msg_finished", "对局已结束" },
         no_player = { "bm_msg_no_player", "不可用" },

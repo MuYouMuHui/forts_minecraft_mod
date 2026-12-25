@@ -84,9 +84,8 @@ Grid.config.Night = {
         ArcHorizon = 0.44,       -- 日出 / 日落地平线距视野顶部比例 / horizon fraction from view top
         MoveEpsilon = 0.5,       -- 特效移动最小世界距离（避免静止时每帧无意义 setter）/ min move distance
         GlowLevels = 5,          -- 霞光透明度档数 / baked glow alpha levels
-        BloodSun = true,         -- 血月阶段用独立血日纹理替代日月（ui/sun_blood.png）/ bloodmoon red sun texture switch
-        BloodLayerZ = -217,      -- 血日控件层深度：小于黑幕(-215)，画在黑幕之上 / blood sun control z (in front of mask)
-        BloodGlowLayerZ = -216,  -- 血日光晕控件层深度：在血日后面、黑幕前面 / blood glow control z
+        BloodSun = true,         -- 血月阶段用血月特效替换当晚月亮（ui/sun_blood.png）/ bloodmoon moon replacement switch
+        BloodLayerZ = -960,      -- 血月特效层深度：与太阳(-960)/月亮(-962)同层，位于方块之后 / bloodmoon fx z
         BloodGlowScale = 2.6,    -- 血日光晕直径相对太阳直径的倍数 / blood glow diameter scale
     },
     -- 方块光源（以光源格为圆心的圆形光照：亮度按欧氏直线距离衰减，实心方块挡光但自身可被照亮）

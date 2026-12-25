@@ -1964,31 +1964,31 @@ function N.UpdateCelestials(frame)
         local y = horizonY - arcH * math.sin(math.pi * u)
         return x, y
     end
-    -- 血月阶段：使用独立血月太阳纹理 sun_blood.png，沿当前太阳/月亮弧线位置显示并隐藏月亮
+    -- 血月阶段：用血月特效替换当晚月亮，走与日月一致的特效层（-960），不再盖在方块上
     local blood = (CelOpt("BloodSun") ~= false) and BloodmoonActive()
     if blood then
-        local u
-        if h >= 6 and h <= 18 then
-            u = (h - 6) / 12
-        elseif h >= 18 then
-            u = (h - 18) / 12
+        CtlHide(bloodSunCtl)
+        CtlHide(bloodGlowCtl)
+        local nightArc = (h >= 18 or h < 6)
+        if nightArc then
+            local u = (h >= 18) and ((h - 18) / 12) or ((h + 6) / 12)
+            local bx, by = ArcPoint(u)
+            CancelRec(moonFx)
+            CancelRec(sunFx)
+            CelShow(moonFx, CelBloodFile(tier), bx, by)
+            CancelRec(bloodGlowFx)
+            CelShow(bloodGlowFx, CelBloodGlowFile(tier), bx, by)
         else
-            u = (h + 6) / 12
+            CancelRec(moonFx)
+            CancelRec(bloodGlowFx)
+            if h >= 6 and h <= 18 then
+                local sx, sy = ArcPoint((h - 6) / 12)
+                local warm = (h < 7.0) or (h > 17.0)
+                CelShow(sunFx, CelSunFile(warm, tier), sx, sy)
+            else
+                CancelRec(sunFx)
+            end
         end
-        local bx, by = ArcPoint(u)
-        local maskZ = Num("LayerZ", DEFAULTS.LayerZ) -- 黑幕深度
-        local sunZ = tonumber(CelOpt("BloodLayerZ")) or (maskZ - 2)
-        if sunZ >= maskZ then sunZ = maskZ - 2 end
-        local glowZ = tonumber(CelOpt("BloodGlowLayerZ")) or (maskZ - 1)
-        if glowZ >= maskZ or glowZ <= sunZ then glowZ = sunZ + 1 end
-        local glowScale = tonumber(CelOpt("BloodGlowScale")) or CEL_DEFAULTS.BloodGlowScale
-        if glowScale < 1 then glowScale = 1 end
-        -- 血日只走控件层：先清掉任何残留特效，避免控件与特效各画一个太阳
-        CancelRec(sunFx)
-        CancelRec(moonFx)
-        CancelRec(bloodGlowFx)
-        CtlShow(bloodSunCtl, sunSize, bx, by, sunZ)
-        CtlShow(bloodGlowCtl, sunSize * glowScale, bx, by, glowZ)
     else
         CtlHide(bloodSunCtl)
         CtlHide(bloodGlowCtl)

@@ -12,14 +12,16 @@ end
 B.AICfg = AICfg
 -- 每种怪的属性（从 config/bloodmoon.lua 读，乘当前难度）
 -- 带 _axe 后缀的是"手持斧头"的僵尸变体：面板同普通僵尸，只是近战伤害乘暴击倍率
-local function KindCfg(tag)
+local function KindCfg(tag, scaleMul)
     local cfg,mul,scale=B.Config(),B.DiffMul(),B.MobScale() -- 模式参数、当前难度与全局怪物倍率
     local key=tostring(tag or "bm_zombie") -- 含工具的类型
     local base=key:gsub("_axe$","") -- 基础兵种
     local c=cfg[cfg.Roster[base] or "Zombie"] -- 兵种面板
-    local dmg=c.dmg*mul.dmg*scale.Dmg -- 当前近战伤害（含全局倍率）
+    local mobMul=(scaleMul or 1)*scale.Dmg -- 人数×难度系数 × 全局怪物伤害倍率
+    local dmg=c.dmg*mobMul -- 当前近战伤害
     if key~=base then dmg=dmg*cfg.AI.Tool.CritMul end
-    return {hp=math.floor(c.hp*mul.hp*scale.Hp+0.5),speed=c.speed*mul.speed,dmg=dmg,range=c.attackRange,
+    local hpMul=(scaleMul or 1)*scale.Hp -- 人数×难度系数 × 全局怪物血量倍率
+    return {hp=math.floor(c.hp*hpMul+0.5),speed=c.speed*mul.speed,dmg=dmg,range=c.attackRange,
         interval=c.attackInterval,armor=c.armor,digMul=c.digMul or 1}
 end
 B.KindCfg = KindCfg
@@ -163,7 +165,8 @@ end
 function B.ZombieBehavior(rec,def,env)
     B.BindNav()
     local f,unit=env.frame,env.unit -- 共同帧与格宽
-    local ai,kc=AICfg(),KindCfg(rec.tag) -- 攻城规则与兵种属性
+    local mobScale=math.max(0.5,tonumber(rec.bmScale) or 1) -- 本怪生成时的 人数×难度 倍率
+    local ai,kc=AICfg(),KindCfg(rec.tag,mobScale) -- 攻城规则与兵种属性
     local st=StateOf(rec,f) -- 按怪物编号保存的进度
     local pid,tx,ty=env.nearest() -- 目标及其脚底
     local up=B.UpSign() -- 天空方向
@@ -179,12 +182,19 @@ function B.ZombieBehavior(rec,def,env)
     local dx=tx-rec.x -- 与目标的水平距离
     local dir=dx>=0 and 1 or -1 -- 追击方向
     local speed=kc.speed -- 格每秒
+    local slowed = tonumber(rec.bmSlowUntil) ~= nil and tonumber(rec.bmSlowUntil) > f
+    if slowed then speed = speed * 0.2 end
     if rec.bmTag=="bm_zombie" and B.Shared(false).phase=="bloodmoon" then speed=speed*B.Config().Zombie.bloodmoonSpeedMul end
     local boss=B.Shared(false).boss -- 蓄力期间保持预警位置
     if rec.bmTag=="bm_boss" and boss and (boss.chargeAt or boss.slamAt) then rec.anim=def.anims.attack;return end
     if rec.bmCharging then speed=B.Config().Boss.chargeSpeed end
     if B.BlockNameAt(c,r)=="cobweb" or B.BlockNameAt(c,r+up)=="cobweb" then speed=speed*ai.WebSpeed end
     rec.facing,rec.bmDmg,rec.bmTargetPid=dir,kc.dmg,pid
+    if slowed then
+        rec.wantX = rec.x
+        if math.abs(dx) > unit * 0.5 then Walk(tx) end
+        return
+    end
     if st.pid~=pid then
         Invalidate(rec,st)
         st.avoid,st.airX,st.noBuildUntil,st.pid=nil,nil,nil,pid
@@ -218,7 +228,7 @@ function B.ZombieBehavior(rec,def,env)
         rec.target=pid
         if MCFMob.Attack(rec,def,env,tx) then
             rec.bmVictim=pid
-            rec.bmStrike=rec.bmCharging and B.Config().Boss.chargeDamage*B.DiffMul().dmg*B.MobScale().Dmg or kc.dmg
+            rec.bmStrike=rec.bmCharging and B.Config().Boss.chargeDamage*mobScale*B.MobScale().Dmg or kc.dmg
         end
         if gap<spacing*0.8 or math.abs(dx)>unit*0.39 then Walk(tx) end
         return
@@ -363,7 +373,8 @@ function B.OnSpawnEvent(packet)
     tool=spec.tool or tool
     local defTag = tag
     if tag == "bm_zombie" and tool == "axe" then defTag = "bm_zombie_axe" end
-    local kc = KindCfg(tag)
+    local scaleMul = math.max(0.5, (st ~= nil and tonumber(st.nightScale)) or 1)
+    local kc = KindCfg(tag, scaleMul)
     local hpMul = math.max(0.1, (tonumber(hpMilli) or 1000) / 1000)
     local st = B.Shared(false)
     local waveNo = math.max(1, math.floor(tonumber(wave) or 1))
@@ -385,6 +396,7 @@ function B.OnSpawnEvent(packet)
         return false
     end
     rec.bmWave = waveNo
+    rec.bmScale = scaleMul
     rec.bmTag = tag
     rec.bmTool = tool
     rec.bmDirt = dirt

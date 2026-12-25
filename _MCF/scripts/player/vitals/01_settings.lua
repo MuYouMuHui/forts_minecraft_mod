@@ -639,6 +639,9 @@ function __MCF_SCOPE.V.Armor(actorOrId)
             end
         end
     end
+    local bmState = (type(MCFPlayers) == "table" and type(MCFPlayers.Internal) == "table") and MCFPlayers.Internal.State or nil
+    local bmBuffs = (type(bmState) == "table" and type(bmState.bloodmoonBuffs) == "table") and bmState.bloodmoonBuffs or nil
+    if bmBuffs ~= nil then total = total + (tonumber(bmBuffs.armor) or 0) end
     if total < 0 then total = 0 end
 -- 不再钳到 armorMax：原版公式自带 min(20, ...) 的 80% 减免
 -- 封顶，护甲点数可以超过 20（未来 buff 加点）；armorMax 只管 HUD 条显示。

@@ -218,6 +218,27 @@ function B.Unit()
     end
     return 1
 end
+-- 在线参战玩家数（至少 1）：与胜负判定同一口径（排除观察者 / 测试假人 / 已退出）
+function B.PlayerCount()
+    local byTeam, total = B.PlayerStatus()
+    total = math.floor(tonumber(total) or 0)
+    if total < 1 then return 1 end
+    return total
+end
+-- 人数 × 难度系数综合倍率：人数 N × DifficultyFactors[难度]，夹到 [MinScale, MaxScale]
+function B.PlayerDifficultyScale()
+    local cfg = B.Config()
+    local pc = type(cfg) == "table" and cfg.PlayerScale or nil
+    local minS = type(pc) == "table" and tonumber(pc.MinScale) or 0.5
+    local maxS = type(pc) == "table" and tonumber(pc.MaxScale) or 25
+    local factors = type(pc) == "table" and pc.DifficultyFactors or nil
+    local diff = B.DetailString("difficulty", "DefaultDifficulty", "normal")
+    local factor = (type(factors) == "table" and tonumber(factors[diff])) or 1
+    local scale = B.PlayerCount() * factor
+    if minS ~= nil and scale < minS then scale = minS end
+    if maxS ~= nil and scale > maxS then scale = maxS end
+    return scale
+end
 -- 难度倍率
 function B.DiffMul()
     local cfg = B.Config()

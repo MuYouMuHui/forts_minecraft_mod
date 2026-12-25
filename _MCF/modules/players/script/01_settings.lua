@@ -623,16 +623,20 @@ end
 -- 跨模组入口：血月筑城增益（近战/移速加成 + 是否处于等待黎明复活状态）
 -- 可接收 { melee, speed, hold } 或按位置展开为三个参数
 function mcf_players_set_bloodmoon_buffs(a, b, c)
-    local melee, speed, hold = a, b, c
+    local melee, speed, hold, armor, tough = a, b, c, 0, 0
     if type(a) == "table" then
         melee = a[1] or a.melee_dmg or a.melee
         speed = a[2] or a.move_speed or a.speed
         hold = a[3]
         if hold == nil then hold = a.hold end
+        armor = a[4] or a.armor or 0
+        tough = a[5] or a.toughness or 0
     end
     melee = math.max(0, math.min(5, tonumber(melee) or 0))
     speed = math.max(0, math.min(5, tonumber(speed) or 0))
-    __MCF_SCOPE.State.bloodmoonBuffs = { melee_dmg = melee, move_speed = speed }
+    armor = math.max(0, math.min(40, tonumber(armor) or 0))
+    tough = math.max(0, math.min(20, tonumber(tough) or 0))
+    __MCF_SCOPE.State.bloodmoonBuffs = { melee_dmg = melee, move_speed = speed, armor = armor, toughness = tough }
     __MCF_SCOPE.State.bloodmoonHold = (tonumber(hold) == 1 or hold == true)
     return 1
 end

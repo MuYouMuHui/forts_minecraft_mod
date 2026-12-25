@@ -166,6 +166,9 @@ function __MCF_SCOPE.V.Toughness(actorOrId)  -- 韧性总和（worn 现算）
             end
         end
     end
+    local bmState = (type(MCFPlayers) == "table" and type(MCFPlayers.Internal) == "table") and MCFPlayers.Internal.State or nil
+    local bmBuffs = (type(bmState) == "table" and type(bmState.bloodmoonBuffs) == "table") and bmState.bloodmoonBuffs or nil
+    if bmBuffs ~= nil then total = total + (tonumber(bmBuffs.toughness) or 0) end
     if total < 0 then total = 0 end
     return total
 end

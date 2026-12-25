@@ -13,7 +13,13 @@ BM.Phases = {
     Bloodmoon = 120, -- 血月之夜：高压波 + 血月指挥官（Boss）
     Victory = 25,    -- 胜利演出：守住最后一波后的收尾
 }
--- 难度依次调整耐久、攻击、移速、收益和兵力。
+-- 人数 × 难度系数综合倍率：同时作用于每夜出兵数量、怪物血量与怪物攻击伤害（1 人普通 = 1 倍）。
+-- 难度系数按 0.5 递增：简单 0.5、普通(中等) 1.0、困难 1.5、极难 2.0、末日 2.5。
+BM.PlayerScale = {
+    DifficultyFactors = { easy = 0.5, normal = 1.0, hard = 1.5, extreme = 2.0, doom = 2.5 },
+    MinScale = 0.5, MaxScale = 25,
+}
+-- 难度依次调整移速、收益和基础数值（数量/血量/伤害由上方 PlayerScale 接管）。
 BM.Difficulty = {
     easy={hp=0.80,dmg=0.76,speed=0.91,reward=1.15,count=0.78,label_key="detail_opt_diff_easy"},
     normal={hp=1,dmg=1,speed=1,reward=1,count=1,label_key="detail_opt_diff_normal"},
@@ -57,6 +63,7 @@ BM.Boss={
 BM.Roster={bm_zombie="Zombie",bm_sapper="Sapper",bm_scout="Scout",bm_golem="Golem",bm_boss="Boss"}
 BM.Economy={StartingGold=60,WaveClearBonus=14,WaveClearBonusPerWave=3,BloodmoonClearBonus=32,MaxGold=9999,PriceStep=0.30,ReviveCostBase=36}
 -- 建材整包入袋，永久升级按等级计价，应急品各自冷却。
+-- 商品配置：kind = supply 建材 / buff 强化 / gear 装备 / food 补给 / item 应急
 BM.Shop={
     {id="timber",item="oak_planks",count=24,cost=8,kind="supply",icon="MCF_ICON_OAK_PLANKS"},
     {id="masonry",item="cobblestone",count=20,cost=12,kind="supply",icon="MCF_ICON_COBBLESTONE"},
@@ -64,13 +71,47 @@ BM.Shop={
     {id="windows",item="glass",count=12,cost=6,kind="supply",icon="MCF_ICON_GLASS"},
     {id="lights",item="torch",count=10,cost=5,kind="supply",icon="MCF_ICON_TORCH"},
     {id="snares",item="cobweb",count=4,cost=15,kind="supply",icon="MCF_ICON_COBWEB"},
+    {id="spruce",item="spruce_planks",count=24,cost=8,kind="supply",icon="MCF_ICON_SPRUCE_PLANKS"},
+    {id="birch",item="birch_planks",count=24,cost=8,kind="supply",icon="MCF_ICON_BIRCH_PLANKS"},
+    {id="dirt_pack",item="dirt",count=32,cost=6,kind="supply",icon="MCF_ICON_DIRT"},
+    {id="sand_pack",item="sand",count=16,cost=10,kind="supply",icon="MCF_ICON_SAND"},
+    {id="mossy_pack",item="mossy_cobblestone",count=16,cost=11,kind="supply",icon="MCF_ICON_MOSSY_COBBLESTONE"},
+    {id="endstone_pack",item="end_stone",count=12,cost=22,kind="supply",icon="MCF_ICON_END_STONE"},
+    {id="obsidian_pack",item="obsidian",count=4,cost=32,kind="supply",icon="MCF_ICON_OBSIDIAN"},
+    {id="iron_block_pack",item="iron_block",count=4,cost=38,kind="supply",icon="MCF_ICON_IRON_BLOCK"},
+    {id="tnt_pack",item="tnt",count=2,cost=24,kind="supply",icon="MCF_ICON_TNT"},
     {id="iron_wall",cost=32,kind="buff",effect="wall_hp",value=0.30,max_level=3,icon="MCF_ICON_SHIELD"},
     {id="sharp_blade",cost=38,kind="buff",effect="melee_dmg",value=0.18,max_level=3,icon="MCF_ICON_IRON_SWORD"},
     {id="swift_boots",cost=30,kind="buff",effect="move_speed",value=0.10,max_level=3,icon="MCF_ICON_IRON_BOOTS"},
     {id="night_lamp",cost=19,kind="buff",effect="vision_radius",value=2,max_level=2,icon="MCF_ICON_TORCH"},
+    {id="plate_guard",cost=34,kind="buff",effect="armor",value=3,max_level=4,icon="MCF_ICON_IRON_CHESTPLATE"},
+    {id="tough_hide",cost=36,kind="buff",effect="toughness",value=2,max_level=3,icon="MCF_ICON_DIAMOND_CHESTPLATE"},
+    {id="bastion_wall",cost=42,kind="buff",effect="wall_hp",value=0.25,max_level=3,icon="MCF_ICON_IRON_BLOCK"},
+    {id="berserk",cost=48,kind="buff",effect="melee_dmg",value=0.25,max_level=2,icon="MCF_ICON_DIAMOND_SWORD"},
+    {id="iron_sword_buy",item="iron_sword",count=1,cost=28,kind="gear",icon="MCF_ICON_IRON_SWORD"},
+    {id="diamond_sword_buy",item="diamond_sword",count=1,cost=62,kind="gear",icon="MCF_ICON_DIAMOND_SWORD"},
+    {id="bow_buy",item="bow",count=1,cost=26,kind="gear",icon="MCF_ICON_BOW"},
+    {id="arrow_pack",item="arrow",count=32,cost=14,kind="gear",icon="MCF_ICON_ARROW"},
+    {id="iron_pickaxe_buy",item="iron_pickaxe",count=1,cost=24,kind="gear",icon="MCF_ICON_IRON_PICKAXE"},
+    {id="diamond_pickaxe_buy",item="diamond_pickaxe",count=1,cost=54,kind="gear",icon="MCF_ICON_DIAMOND_PICKAXE"},
+    {id="shield_buy",item="shield",count=1,cost=22,kind="gear",icon="MCF_ICON_SHIELD"},
+    {id="iron_helmet_buy",item="iron_helmet",count=1,cost=24,kind="gear",icon="MCF_ICON_IRON_HELMET"},
+    {id="iron_chest_buy",item="iron_chestplate",count=1,cost=32,kind="gear",icon="MCF_ICON_IRON_CHESTPLATE"},
+    {id="diamond_chest_buy",item="diamond_chestplate",count=1,cost=70,kind="gear",icon="MCF_ICON_DIAMOND_CHESTPLATE"},
+    {id="iron_armor_set",kind="gear",gear_pack={"iron_helmet","iron_chestplate","iron_leggings","iron_boots"},icon="MCF_ICON_IRON_HELMET",cost=88},
+    {id="diamond_armor_set",kind="gear",gear_pack={"diamond_helmet","diamond_chestplate","diamond_leggings","diamond_boots"},icon="MCF_ICON_DIAMOND_CHESTPLATE",cost=190},
+    {id="bread_pack",item="bread",count=8,cost=14,kind="food",icon="MCF_ICON_BREAD"},
+    {id="beef_pack",item="cooked_beef",count=6,cost=18,kind="food",icon="MCF_ICON_COOKED_BEEF"},
+    {id="golden_apple_pack",item="golden_apple",count=3,cost=36,kind="food",icon="MCF_ICON_GOLDEN_APPLE"},
+    {id="heal_potion_pack",item="potion_instant_health",count=2,cost=24,kind="food",icon="MCF_ICON_POTION_INSTANT_HEALTH"},
+    {id="swift_potion_pack",item="potion_swiftness",count=2,cost=20,kind="food",icon="MCF_ICON_POTION_SWIFTNESS"},
+    {id="strength_potion_pack",item="potion_strength",count=1,cost=24,kind="food",icon="MCF_ICON_POTION_STRENGTH"},
     {id="field_ration",cost=16,kind="item",effect="heal_full",cooldown=10,icon="MCF_ICON_BREAD"},
     {id="ember_charge",cost=26,kind="item",effect="ember_strike",value=36,cooldown=16,icon="MCF_ICON_FIRE_CHARGE"},
     {id="field_revive",cost=BM.Economy.ReviveCostBase,kind="item",effect="revive_ally",max_level=1,icon="MCF_ICON_TOTEM_OF_UNDYING"},
+    {id="team_mend",cost=68,kind="item",effect="team_heal",cooldown=40,icon="MCF_ICON_POTION_INSTANT_HEALTH"},
+    {id="frost_nova",cost=52,kind="item",effect="frost_slow",value=6,seconds=5,cooldown=25,icon="MCF_ICON_GLASS"},
+    {id="mega_blast",cost=64,kind="item",effect="mega_strike",value=90,cooldown=32,icon="MCF_ICON_FIRE_CHARGE"},
 }
 -- 统一翻译键。
 for i=1,#BM.Shop do
@@ -78,10 +119,12 @@ for i=1,#BM.Shop do
     entry.name_key="bm_shop_"..entry.id
     entry.desc_key=entry.name_key.."_desc"
 end
+BM.MegaStrike={Radius=18,MaxTargets=20}
+BM.FrostNova={Radius=14}
 BM.EmberStrike={Radius=10,MaxTargets=6}
 -- 村民商店样式：6×6 自绘网格，31/36 绿色羊毛翻页槽，悬停提示框，背包联动摆位。
 BM.ShopUI={
-    PageCategories={"supply","buff","item"}, -- 页序对应的商品类别，同类超过 34 件自动续页
+    PageCategories={"supply","buff","gear","food","item"}, -- 页序对应的商品类别，同类超过 34 件自动续页
     Cols=6, Rows=6, ItemSlots=34, PrevPos=31, NextPos=36, SlotCount=36,
     x=18, y=75, cell=48, icon=44,
     padX=14, padY=14, titleH=58, footerH=32,
@@ -110,6 +153,7 @@ BM.Debug = {
 -- ── 怪物 AI：寻路 / 挖穿 / 垫方块 / 搭高 / 随身工具 ─────────
 -- 代价是"格"口径的整数权重：平走 10 ≈ 一格路；挖一格 = DigBaseCost + 方块血/DigHpDiv；
 -- 垫一格 = PlaceCost；搭高一格 = TowerCost。place / tower 各消耗一块随身泥土。
+BM.Cracks = { ResetIdleSeconds = 1.0 } -- 僵尸停手 / 换目标 / 死亡超过该秒数后，墙血重置并清除裂纹
 BM.AI = {
     WebSpeed=0.35, -- 蛛网内的水平速度比例
     Lava={Damage=4,Interval=20,BurnFrames=75,BurnDamage=1,BurnInterval=25}, -- 接触和余火

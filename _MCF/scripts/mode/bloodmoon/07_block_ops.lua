@@ -19,7 +19,10 @@ function B.BlockMaxHp(col, row,raw)
     local name = B.BlockNameAt(col, row)
     if name ~= "" then
         -- 名称里带 hard / stone / cobble 的略硬；矿石最硬
-        if string.find(name, "deepslate") or string.find(name, "bedrock") then base = 60
+        if string.find(name, "obsidian") then base = 120
+        elseif string.find(name, "iron_block") then base = 80
+        elseif string.find(name, "end_stone") then base = 45
+        elseif string.find(name, "deepslate") or string.find(name, "bedrock") then base = 60
         elseif string.find(name, "stone") or string.find(name, "cobble") then base = 30
         elseif string.find(name, "ore") then base = 36
         elseif string.find(name, "plank") or string.find(name, "log") then base = 22
@@ -78,11 +81,85 @@ function B.PaintCrack(col, row, stage)
     end
     return true
 end
--- 伤痕要一直挂在墙上：远程裂纹有 3 秒 TTL，这里每秒重刷一遍
--- （阶段没变只续 TTL，不重建控件；结算端 / 非结算端都跑，纯本机表现）
-function B.RefreshCracks(frame)
+-- 停手 / 换目标 / 死亡后超过 ResetIdleSeconds 秒的格子：墙血恢复满（清空 wallHp）并立即擦掉裂纹
+local function IdleResetFrames()
+    local cfg = B.Config() or {}
+    local sec = tonumber((type(cfg.Cracks) == "table" and cfg.Cracks.ResetIdleSeconds) or 1.0) or 1.0
+    if sec < 0.2 then sec = 0.2 end
+    return math.max(1, math.floor(sec * (B.FPS or 25)))
+end
+-- 共同状态内确定性扫描：无活跃挖掘者的墙格重置墙血，本端同步擦除裂纹控件
+function B.SweepIdleCracks(frame)
     local st = B.Shared(false)
-    if st == nil or type(st.wallHp) ~= "table" then return 0 end
+    local idleFrames = IdleResetFrames()
+    if st == nil or B.IsBlockProtected() then
+        if type(st) == "table" and st.wallHp ~= nil and next(st.wallHp) ~= nil then
+            st.wallHp = {}
+            st.wallStamp = {}
+            st.wallHitFrame = {}
+            st.wallDiggers = {}
+        end
+        local cleared = B.ClearCracks()
+        return cleared
+    end
+    local f = math.floor(tonumber(frame) or tonumber(data and data.mcfFrame) or 0)
+    local list = (type(data) == "table" and type(data.mcfMobs) == "table") and data.mcfMobs.list or nil
+    local function MobActive(mobId, lastT)
+        if f - lastT > idleFrames then return false end
+        if type(list) == "table" and type(list[mobId]) == "table" and list[mobId].alive ~= true then return false end
+        return true
+    end
+    local dirty = {}
+    for key in pairs(st.wallHitFrame or {}) do
+        dirty[key] = st.wallHitFrame[key]
+    end
+    for key in pairs(st.wallHp or {}) do
+        dirty[key] = st.wallHitFrame and st.wallHitFrame[key] or 0
+    end
+    local resetKeys = {}
+    for key, lastT in pairs(dirty) do
+        local lastFrame = tonumber(lastT) or 0
+        local diggers = st.wallDiggers and st.wallDiggers[key] or nil
+        local anyActive = false
+        if type(diggers) == "table" then
+            for mobId, mt in pairs(diggers) do
+                if not MobActive(mobId, tonumber(mt) or 0) then
+                    diggers[mobId] = nil
+                else
+                    anyActive = true
+                end
+            end
+        end
+        if not anyActive or (f - lastFrame > idleFrames) then
+            local sCol, sRow = string.match(tostring(key), "^(%-?%d+),(%-?%d+)$")
+            local col, row = tonumber(sCol), tonumber(sRow)
+            if st.wallHp ~= nil then st.wallHp[key] = nil end
+            if st.wallStamp ~= nil then st.wallStamp[key] = nil end
+            if st.wallHitFrame ~= nil then st.wallHitFrame[key] = nil end
+            if st.wallDiggers ~= nil then st.wallDiggers[key] = nil end
+            if col ~= nil and row ~= nil then
+                if B.PaintCrack(col, row, -1) then resetKeys[#resetKeys + 1] = key end
+            end
+        end
+    end
+    -- 补墙后或方块已被拆/换的残留裂纹：凡是不在有效墙血表里的本端裂纹，立即删掉
+    local stale = {}
+    for key in pairs(B.crackCells or {}) do
+        if st.wallHp == nil or st.wallHp[key] == nil then stale[#stale + 1] = key end
+    end
+    for i = 1, #stale do
+        local key = stale[i]
+        local sCol, sRow = string.match(tostring(key), "^(%-?%d+),(%-?%d+)$")
+        if sCol ~= nil then B.PaintCrack(tonumber(sCol), tonumber(sRow), -1) end
+    end
+    if next(st.wallHp or {}) == nil and next(B.crackCells or {}) ~= nil then B.ClearCracks() end
+    return #resetKeys
+end
+-- 伤痕：每秒对仍在活跃挖掘中的墙格续一次 TTL（纯本机表现）
+function B.RefreshCracks(frame)
+    B.SweepIdleCracks(frame)
+    local st = B.Shared(false)
+    if st == nil or type(st.wallHp) ~= "table" or B.IsBlockProtected() then return 0 end
     local f = math.floor(tonumber(frame) or 0)
     local last = tonumber(B.crackRefreshFrame)
     if last ~= nil and f >= last and (f - last) < (tonumber(B.FPS) or 25) then return 0 end
@@ -108,6 +185,14 @@ function B.ClearCracks()
         if col ~= nil and row ~= nil and B.PaintCrack(col, row, -1) then n = n + 1 end
     end
     B.crackCells = {}
+    local miningScope = type(MCFModules) == "table" and MCFModules.blocks_mining or nil
+    if type(miningScope) == "table" and type(miningScope.ClearRemoteOverlays) == "function" then
+        pcall(miningScope.ClearRemoteOverlays)
+    end
+    if type(Blocks) == "table" and type(Blocks.Mining) == "table"
+        and type(Blocks.Mining.DeleteOverlay) == "function" then
+        pcall(Blocks.Mining.DeleteOverlay, true)
+    end
     return n
 end
 -- 共同事件内立即移除一格方块：全端在同一帧直接改权威方块表并记重进账本；
@@ -160,11 +245,19 @@ function B.ApplyBlockDamage(col, row, dmg, mobId, allowBreak, allowMobDig)
         hp = hp - math.max(0, tonumber(dmg) or 0)
         if hp > 0 then
             st.wallHp[key] = hp
+            local frameNow = math.floor(tonumber(data and data.mcfFrame) or 0)
+            st.wallHitFrame = st.wallHitFrame or {}
+            st.wallDiggers = st.wallDiggers or {}
+            st.wallHitFrame[key] = frameNow
+            st.wallDiggers[key] = st.wallDiggers[key] or {}
+            st.wallDiggers[key][tostring(mobId or "")] = frameNow
             -- 每挨一下就把裂纹推进一格（不够裂开也先把 0 阶段挂上，玩家能看出这面墙在被啃）
             B.PaintCrack(col, row, B.CrackStage(col, row, hp))
             return false
         end
         st.wallHp[key],st.wallStamp[key] = nil,nil
+        if type(st.wallHitFrame) == "table" then st.wallHitFrame[key] = nil end
+        if type(st.wallDiggers) == "table" then st.wallDiggers[key] = nil end
         B.PaintCrack(col, row, -1)
         if allowBreak ~= true then return false end
         local frame = math.floor(tonumber(data and data.mcfFrame) or 0)
