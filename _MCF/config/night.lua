@@ -85,8 +85,10 @@ Grid.config.Night = {
         MoveEpsilon = 0.5,       -- 特效移动最小世界距离（避免静止时每帧无意义 setter）/ min move distance
         GlowLevels = 5,          -- 霞光透明度档数 / baked glow alpha levels
         BloodSun = true,         -- 血月阶段用血月特效替换当晚月亮（ui/sun_blood.png）/ bloodmoon moon replacement switch
-        BloodLayerZ = -960,      -- 血月特效层深度：与太阳(-960)/月亮(-962)同层，位于方块之后 / bloodmoon fx z
-        BloodGlowScale = 2.6,    -- 血日光晕直径相对太阳直径的倍数 / blood glow diameter scale
+        BloodLayerZ = -962,      -- 红月特效 z：与月亮同层(-962)，在红天背景(-901)之前、方块之后 / blood moon fx z
+        BloodGlowLayerZ = -960,  -- 红月光晕特效 z：紧贴红月后方 / blood glow fx z
+        BloodGlowScale = 1.8,    -- 血月光晕直径相对血月直径的倍数 / blood moon glow scale
+        BloodMoonPhase = 4,      -- 血月月相 0-7（4 = 满月；0 新月几乎全暗）/ blood moon phase 0-7
     },
     -- 方块光源（以光源格为圆心的圆形光照：亮度按欧氏直线距离衰减，实心方块挡光但自身可被照亮）
     BlockLight = {

@@ -1560,3 +1560,43 @@ Anim.villager_walk = {
     },
     events = {{t = 0, n = "step"}, {t = 20, n = "step"}}
 }
+
+-- climb —— 爬梯（上下移动中）：双手上举交替抓梯、双腿交替蹬梯，躯干略微前倾
+Anim.climb = {
+    n = "climb",
+    T = 28,
+    lp = true,
+    keys = {
+        {t = 0, p = "armL", r = 148, e = "in_out"},
+        {t = 14, p = "armL", r = 118, e = "in_out"},
+        {t = 28, p = "armL", r = 148, e = "in_out"},
+        {t = 0, p = "armR", r = 118, e = "in_out"},
+        {t = 14, p = "armR", r = 148, e = "in_out"},
+        {t = 28, p = "armR", r = 118, e = "in_out"},
+        {t = 0, p = "legL", r = 38, e = "in_out"},
+        {t = 14, p = "legL", r = 12, e = "in_out"},
+        {t = 28, p = "legL", r = 38, e = "in_out"},
+        {t = 0, p = "legR", r = 12, e = "in_out"},
+        {t = 14, p = "legR", r = 38, e = "in_out"},
+        {t = 28, p = "legR", r = 12, e = "in_out"},
+        {t = 0, p = "body", r = 4, x = 0, y = 0},
+        {t = 14, p = "body", r = 4, x = 0, y = 0.015},
+        {t = 28, p = "body", r = 4, x = 0, y = 0},
+        {t = 0, p = "head", r = -8},
+        {t = 28, p = "head", r = -8}
+    }
+}
+-- climb_idle —— 停在梯子上：双手抓稳梯子、一脚踩在横档上定住（不播走步）
+Anim.climb_idle = {
+    n = "climb_idle",
+    T = 40,
+    lp = true,
+    keys = {
+        {t = 0, p = "armL", r = 135}, {t = 40, p = "armL", r = 135},
+        {t = 0, p = "armR", r = 135}, {t = 40, p = "armR", r = 135},
+        {t = 0, p = "legL", r = 26}, {t = 40, p = "legL", r = 26},
+        {t = 0, p = "legR", r = 8}, {t = 40, p = "legR", r = 8},
+        {t = 0, p = "body", r = 3, x = 0, y = 0}, {t = 40, p = "body", r = 3, x = 0, y = 0},
+        {t = 0, p = "head", r = -6}, {t = 40, p = "head", r = -6}
+    }
+}

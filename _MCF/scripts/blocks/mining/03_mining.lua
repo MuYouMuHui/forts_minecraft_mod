@@ -39,6 +39,13 @@ function Blocks.Mining.Frame(timeDelta)
         if Blocks.Mining.control ~= nil then DeleteOverlay() end
         return
     end
+    if Blocks.Mining.combatHold == true then
+        Blocks.Mining.progress = 0
+        Blocks.Mining.startedAt = nil
+        Blocks.Mining.stage = -1
+        if Blocks.Mining.control ~= nil then DeleteOverlay() end
+        return
+    end
 -- 手持方块 / 工具 / 等级变了：作废当前进度。
 -- 必须在算进度之前清，保证换工具后的第一个显示帧从 0 重新计时；
 -- 否则旧进度会被新工具的倍率放大，表现为"切一下就瞬挖"。

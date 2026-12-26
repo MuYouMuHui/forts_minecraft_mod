@@ -558,6 +558,7 @@ local function QueueSapling(col, row, def, frame, source, dim)
     if State.saplingAt[key] == row then return false end
     local grow = U.IntRange(col, row, 19 + (State.genSeed or State.seed),
         def.growMin * FPS, def.growMax * FPS)
+    if CurrentGameMode(frame) == "bloodmoon" then grow = grow * 2 end
     local due = frame + grow
     State.saplings[#State.saplings + 1] = {
         col = col,
@@ -864,6 +865,7 @@ local function TickSaplingSpawn(frame)
                             total = total + 1
                             local grow = U.RandRange(
                                 def.growMin * FPS, def.growMax * FPS)
+                            if CurrentGameMode(frame) == "bloodmoon" then grow = grow * 2 end
                             State.saplings[#State.saplings + 1] = {
                                 col = col,
                                 row = saplingRow,
@@ -888,7 +890,8 @@ end
 local TrackLeaf
 local function TickGrow(frame)
     if #State.saplings == 0 then return end
-    if frame - State.lastGrowCheck < 5 then return end
+    local growInterval = (CurrentGameMode(frame) == "bloodmoon") and 10 or 5
+    if frame - State.lastGrowCheck < growInterval then return end
     State.lastGrowCheck = frame
     local keep = {}
     local grownOne = false

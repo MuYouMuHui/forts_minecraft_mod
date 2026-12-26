@@ -305,6 +305,9 @@ local function ApplyBlockAction(params)  -- 所有实例共同验证生命代数
             MCF_Invoke(Grid.Sound.Block, "place", id, col, row)
         end
         if Grid.BiomeBridge and Grid.BiomeBridge.NotifyBlockPlaced then Grid.BiomeBridge.NotifyBlockPlaced(col, row, name, Blocks.viewDim) end
+        if (name == "iron_block" or name == "pumpkin") and type(MCFGolem) == "table" and type(MCFGolem.TryBuildAt) == "function" then
+            MCF_Invoke(MCFGolem.TryBuildAt, col, row, dim)
+        end
 -- 放置即点燃：放的是 TNT 且当前模式开了 place 引爆 → 各端在同一共同事件里
 -- 各自 Prime（本体移除 + 闪烁 + 引信），时序天然一致，不需要额外广播。
 -- ★ E.Prime 里那次本体移除自带共同上下文（Actions.shared），所以移除结果会

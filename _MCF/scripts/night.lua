@@ -247,6 +247,27 @@ local function ClockHourFloat(frame)
     if t < 0 then t = t + period end
     local start = tonumber(Num("StartHour", DEFAULTS.StartHour)) or 0
     local shift = tonumber(N.debugHourOffset) or 0
+    -- 血月高压阶段：视觉时钟走 18:00 -> 次日 06:00 弧线（红月从升起落到下坠），不改共享时钟数据，
+    -- 保证血月红天空、黑幕、星星与红月特效不依赖血月阶段开始时的自然时刻（防落在白天导致红月消失）。
+    if BloodmoonActive ~= nil then
+        local okB, active = pcall(BloodmoonActive)
+        if okB and active == true then
+            local prog = 0
+            local B = (type(Grid) == "table") and Grid.Bloodmoon or nil
+            if type(B) == "table" and type(B.Shared) == "function" then
+                local okS, st = pcall(B.Shared, false)
+                if okS and type(st) == "table" then
+                    local total = tonumber(st.phaseTotal) or 0
+                    local left = tonumber(st.phaseLeft) or 0
+                    if total > 0 then
+                        prog = (total - left) / total
+                        if prog < 0 then prog = 0 elseif prog > 1 then prog = 1 end
+                    end
+                end
+            end
+            return (18 + prog * 12) % 24
+        end
+    end
     local h = (start + t / hourFrames + shift) % hours
     if h < 0 then h = h + hours end
     return h
@@ -1635,9 +1656,10 @@ local CEL_DEFAULTS = {
     ArcHorizon = 0.44,
     MoveEpsilon = 0.5,
     GlowLevels = 5,
-    BloodLayerZ = -217,
-    BloodGlowLayerZ = -216,
-    BloodGlowScale = 2.6,
+    BloodLayerZ = -962,
+    BloodGlowLayerZ = -960,
+    BloodGlowScale = 1.8,
+    BloodMoonPhase = 4,
 }
 local GLOW_FX_FMT = "effects/mcf_night_glow_%02d.lua"
 -- 日/月按小(s)/中(m)/大(l)三档预烘焙特效（太阳 2 种配色 + 月亮 8 相 = 10 种贴图 × 3 档 = 30 个文件），
@@ -1646,96 +1668,6 @@ local sunFx = { id = nil, file = nil, x = nil, y = nil }
 local moonFx = { id = nil, file = nil, x = nil, y = nil }
 local glowFx = { id = nil, file = nil, x = nil, y = nil }
 local bloodGlowFx = { id = nil, file = nil, x = nil, y = nil } -- 血月光晕（红日外圈泛光）
--- 血日与光晕控件：控件层画在黑幕之上，避免被夜间黑幕压暗
-local bloodSunCtl = { name = "mcf_night_bloodsun", sprite = "MCF_SUN_BLOOD", exists = false, shown = false, failed = false, tries = 0, x = nil, y = nil, z = nil, size = nil }
-local bloodGlowCtl = { name = "mcf_night_bloodglow", sprite = "MCF_BLOOD_GLOW", exists = false, shown = false, failed = false, tries = 0, x = nil, y = nil, z = nil, size = nil }
--- 在当前控制帧内执行控件操作
-local function WithCtlFrame(fn)
-    if type(Util) == "table" and type(Util.WithControlFrame) == "function" then
-        Util.WithControlFrame(1, fn)
-    else
-        fn()
-    end
-end
--- 控件是否仍存在：以本脚本记录为准。世界层控件的 ControlExists 查询在部分版本会返回 false，
--- 若据此每帧 Delete+Add，会因删除延迟导致重名创建失败，血日反而停在首次位置。
-local function CtlExists(rec)
-    return rec.exists == true
-end
--- 创建 / 移动 / 缩放血日控件；返回是否可见
-local function CtlShow(rec, size, x, y, z)
-    if rec.failed then
-        -- 失败后每 2 秒重试一次，避免一次瞬时失败让血日永久停在旧位置
-        local now = os.clock()
-        if now < (rec.retryAt or 0) then return false end
-        rec.failed, rec.tries = false, 0
-    end
-    if type(AddSpriteControl) ~= "function" then rec.failed = true; return false end
-    local ok = false -- 控件是否可用
-    WithCtlFrame(function()
-        if not CtlExists(rec) then
-            local anchor = (type(ANCHOR_CENTER_CENTER) == "number") and ANCHOR_CENTER_CENTER or 0
-            if type(DeleteControl) == "function" then MCF_Invoke(DeleteControl, "", rec.name) end
-            local made, res = MCF_Invoke(AddSpriteControl, "", rec.name, rec.sprite, anchor,
-                { x = size, y = size, z = 0 }, { x = x, y = y, z = z }, true)
-            if not made or res == false then return end
-            rec.exists, rec.shown = true, true
-            rec.tries, rec.miss = 0, 0
-            rec.x, rec.y, rec.z, rec.size = x, y, z, size
-            if type(SetSpriteAdditive) == "function" then MCF_Invoke(SetSpriteAdditive, "", rec.name, true) end
-            if type(SetControlColour) == "function" and type(Colour) == "function" then
-                local okCol, col = MCF_Invoke(Colour, 255, 255, 255, 255)
-                if okCol and col ~= nil then MCF_Invoke(SetControlColour, "", rec.name, col) end
-            end
-            ok = true
-            return
-        end
-        if rec.size ~= size and type(SetControlSize) == "function" then
-            if MCF_Invoke(SetControlSize, "", rec.name, { x = size, y = size }) ~= false then rec.size = size end
-        end
-        -- 世界层控件移动用 SetControlRelativePos；SetControlAbsolutePos 对 worldRelative 控件可能只改屏幕坐标。
-        -- 每帧都写一次（和 control_framework 的世界控件一致），避免引擎重建/缩放后位置停在旧值。
-        local moved = false
-        if type(SetControlRelativePos) == "function" then
-            moved = MCF_Invoke(SetControlRelativePos, "", rec.name, { x = x, y = y, z = z }) ~= false
-        end
-        if not moved and type(SetControlAbsolutePos) == "function" then
-            moved = MCF_Invoke(SetControlAbsolutePos, "", rec.name, { x = x, y = y, z = z }) ~= false
-        end
-        if moved then
-            rec.x, rec.y, rec.z = x, y, z
-            rec.miss = 0
-        else
-            -- 连续写位置失败：多半是控件被外部删了，标记重建
-            rec.miss = (rec.miss or 0) + 1
-            if rec.miss >= 3 then rec.exists, rec.miss = false, 0 end
-        end
-        if rec.shown ~= true and type(ShowControl) == "function" then
-            MCF_Invoke(ShowControl, "", rec.name, true)
-            rec.shown = true
-        end
-        ok = true
-    end)
-    if not ok then
-        rec.tries = (rec.tries or 0) + 1
-        if rec.tries >= 3 then rec.failed = true; rec.retryAt = os.clock() + 2 end
-    else
-        rec.tries = 0
-    end
-    return ok
-end
--- 隐藏并删除血日控件
-local function CtlHide(rec)
-    if rec.exists == true then
-        WithCtlFrame(function()
-            if type(ShowControl) == "function" then MCF_Invoke(ShowControl, "", rec.name, false) end
-            if type(DeleteControl) == "function" then MCF_Invoke(DeleteControl, "", rec.name) end
-        end)
-    end
-    rec.exists, rec.shown, rec.failed = false, false, false
-    rec.tries, rec.retryAt, rec.miss = 0, nil, 0
-    rec.x, rec.y, rec.z, rec.size = nil, nil, nil, nil
-end
 -- 当前选中的日月大小档位（"s" / "m" / "l"），带滞回防抖
 local celSizeTier = nil
 -- 日月兜底亮区采样时的相机矩形
@@ -1789,8 +1721,6 @@ function N.HideCelestials()
     CancelRec(moonFx)
     CancelRec(glowFx)
     CancelRec(bloodGlowFx)
-    CtlHide(bloodSunCtl)
-    CtlHide(bloodGlowCtl)
     celSizeTier = nil
 end
 -- 换局 / 定位：取消日月特效缓存
@@ -1849,11 +1779,11 @@ BloodmoonActive = function()
     local ok, st = pcall(B.Shared, false)
     return ok and type(st) == "table" and st.phase == "bloodmoon" and st.finished ~= true
 end
--- 血月太阳特效路径：使用独立血月太阳纹理 sun_blood.png，按小/中/大档切换文件
-local function CelBloodFile(tier)
-    return "effects/mcf_night_sun_blood_" .. (tier or "m") .. ".lua"
+-- 血月月相特效路径：独立月相血月纹理 moon_blood_XX.png，按小/中/大档切换文件
+local function CelBloodMoonFile(phase, tier)
+    return string.format("effects/mcf_night_moon_blood_%02d_%s.lua", phase, tier or "m")
 end
--- 血月光晕特效路径：红日外圈红色泛光，按小/中/大档切换文件
+-- 血月光晕特效路径：红月外圈红色泛光，按小/中/大档切换文件
 local function CelBloodGlowFile(tier)
     return "effects/mcf_night_bloodglow_" .. (tier or "m") .. ".lua"
 end
@@ -1964,34 +1894,18 @@ function N.UpdateCelestials(frame)
         local y = horizonY - arcH * math.sin(math.pi * u)
         return x, y
     end
-    -- 血月阶段：用血月特效替换当晚月亮，走与日月一致的特效层（-960），不再盖在方块上
+    -- 血月高压阶段：用红色月相血月替换当晚月亮，走月亮特效层（月亮尺寸、夜间弧线起落）
     local blood = (CelOpt("BloodSun") ~= false) and BloodmoonActive()
     if blood then
-        CtlHide(bloodSunCtl)
-        CtlHide(bloodGlowCtl)
-        local nightArc = (h >= 18 or h < 6)
-        if nightArc then
-            local u = (h >= 18) and ((h - 18) / 12) or ((h + 6) / 12)
-            local bx, by = ArcPoint(u)
-            CancelRec(moonFx)
-            CancelRec(sunFx)
-            CelShow(moonFx, CelBloodFile(tier), bx, by)
-            CancelRec(bloodGlowFx)
-            CelShow(bloodGlowFx, CelBloodGlowFile(tier), bx, by)
-        else
-            CancelRec(moonFx)
-            CancelRec(bloodGlowFx)
-            if h >= 6 and h <= 18 then
-                local sx, sy = ArcPoint((h - 6) / 12)
-                local warm = (h < 7.0) or (h > 17.0)
-                CelShow(sunFx, CelSunFile(warm, tier), sx, sy)
-            else
-                CancelRec(sunFx)
-            end
-        end
+        CancelRec(sunFx)
+        CancelRec(glowFx)
+        local u = (h >= 18) and ((h - 18) / 12) or ((h + 6) / 12)
+        local bx, by = ArcPoint(u)
+        local bloodPhase = math.floor(tonumber(CelOpt("BloodMoonPhase")) or 4)
+        if bloodPhase < 0 or bloodPhase > 7 then bloodPhase = 4 end
+        CelShow(moonFx, CelBloodMoonFile(bloodPhase, tier), bx, by)
+        CelShow(bloodGlowFx, CelBloodGlowFile(tier), bx, by)
     else
-        CtlHide(bloodSunCtl)
-        CtlHide(bloodGlowCtl)
         CancelRec(bloodGlowFx)
         -- 太阳：06:00 升起，18:00 落下；清晨 / 傍晚换暖橙贴图
         if h >= 6 and h <= 18 then

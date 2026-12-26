@@ -1043,7 +1043,8 @@ function MON.SpawnAt(kind, x, y, opts)
     end
     if call.tag == nil then call.tag = "monster" end
     if call.dim == nil then call.dim = 0 end
-    if call.armor == nil then
+    local inBloodmoon = type(data) == "table" and data.mcfMode == "bloodmoon"
+    if call.armor == nil and not inBloodmoon then
         call.armor = MON.RollArmor(key, math.floor(x) + math.floor(y) * 31)
     end
     local ok, rec = MCF_Invoke(MCFMob.Spawn, "monster_" .. key, x, y, call)
@@ -1580,9 +1581,11 @@ function MON.ArcherBehavior(rec, def, env)
     local c = Cfg("skeleton") or {}
     local unit = tonumber(env.unit) or CellSize()
     local f = tonumber(env.frame) or 0
-    local pid, px, py = env.nearest()
-    rec.target = pid
-    if pid == nil or px == nil then
+    local find = env.nearestHostile or env.nearest
+    local pid, px, py = find()
+    rec.targetMob = (type(pid) == "string") and pid or nil
+    rec.target = (type(pid) == "number") and pid or nil
+    if px == nil then
         rec.drawStart, rec.drawProgress = nil, 0
         rec.anim = def.anims.idle
         return
@@ -1735,7 +1738,8 @@ function MON.CreeperBehavior(rec, def, env)
     -- ★ 玩家跑远 / 死了 / 换维度就熄灭引信（用户需求）：原版同样会在玩家逃开时取消。
     --   判"远"用水平差，竖直差在这里只代表台阶高低，不参与（同点火口径）。
     if rec.fuseStart ~= nil then
-        local pid2, px2 = env.nearest()
+        local find2 = env.nearestHostile or env.nearest
+        local pid2, px2 = find2()
         local defuse = Num(c.defuseRange, 6) * unit
         if pid2 == nil or px2 == nil then
             CreeperDefuse(rec, f, "no target")
@@ -1754,9 +1758,11 @@ function MON.CreeperBehavior(rec, def, env)
         end
         return
     end
-    local pid, px, py = env.nearest()
-    rec.target = pid
-    if pid == nil or px == nil then
+    local find = env.nearestHostile or env.nearest
+    local pid, px, py = find()
+    rec.targetMob = (type(pid) == "string") and pid or nil
+    rec.target = (type(pid) == "number") and pid or nil
+    if px == nil then
         rec.anim = def.anims.idle
         return
     end

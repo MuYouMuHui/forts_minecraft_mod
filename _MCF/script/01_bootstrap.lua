@@ -48,6 +48,8 @@ __MCF_SCOPE.SID.Load("config/monsters.lua")
 __MCF_SCOPE.SID.Load("config/night.lua")
 -- 自然刷新权重（昼夜 / 血月筑城）
 __MCF_SCOPE.SID.Load("config/mob_spawn.lua")
+__MCF_SCOPE.SID.Load("config/golem.lua")
+__MCF_SCOPE.SID.Load("config/melon_pumpkin.lua")
 -- 逻辑层：单向依赖，越靠前越底层
 __MCF_SCOPE.SID.Load("scripts/utils.lua")  -- 通用工具（无业务依赖）
 __MCF_SCOPE.SID.Load("scripts/rand_pool.lua")  -- 共享随机池（重进安全的中期随机源，Load 时抽满存 data）
@@ -153,6 +155,8 @@ __MCF_SCOPE.SID.Load("scripts/mobs/animals.lua")
 -- 与动物同一个套路：皮肤注册推迟到物理帧（人物模块的皮肤表装载更晚），
 -- 武器 / 射弹 / 爆炸模块也必须运行期懒取 —— 它们都排在更后面。
 __MCF_SCOPE.SID.Load("scripts/mobs/monsters.lua")
+__MCF_SCOPE.SID.Load("scripts/mobs/golem.lua")
+__MCF_SCOPE.SID.Load("scripts/mobs/melon_pumpkin.lua")
 -- 起床战争子系统：必须在 mode/bedwars.lua 之前装配（BW.Update 要调用它们）。
 __MCF_SCOPE.SID.Load("scripts/bedwars/villagers.lua")  -- 2D 村民：世界精灵 + 右键命中
 -- 商店目录编译器：必须在 shop.lua 之前装载 —— 装载期就要派生

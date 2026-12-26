@@ -644,7 +644,8 @@ local function TridentHitMob(rec, hit, frame)
                     burning = (okB and b == true)
                 end
                 MCF_Invoke(MCFMob.RequestHit, mob, dmg,
-                    ((tonumber(rec.vx) or 0) >= 0) and 1 or -1, false, burning)
+                    ((tonumber(rec.vx) or 0) >= 0) and 1 or -1, false, burning,
+                    (rec.mobShot == true) and -1 or tonumber(rec.owner))
                 TridentLog(string.format("hitmob id=%s mob=%s dmg=%d bounces=%d",
                     tostring(rec.id), tostring(mob), dmg,
                     math.floor(tonumber(rec.bounces) or 0)))

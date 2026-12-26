@@ -98,6 +98,7 @@ Grid.ExpConfig = {
         monster_creeper = { 2, 4 },
         monster_spider = { 2, 4 },
         monster_piglin = { 3, 6 },
+        iron_golem = { 3, 5 },
         animal_cow = { 1, 3 },
         animal_pig = { 1, 3 },
         animal_sheep = { 1, 3 },

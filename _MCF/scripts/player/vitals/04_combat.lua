@@ -642,14 +642,19 @@ function __MCF_SCOPE.V.SendMobHit(id, damage, dir, frame, fireCause)
     local dmg = math.floor(tonumber(damage) or 0)
     if dmg <= 0 then return false end
     local fire = (fireCause == true)
+    local srcPid = nil
+    if type(mcf_player_self_pid) == "function" then
+        local okP, resP = MCF_Invoke(mcf_player_self_pid)
+        if okP and type(resP) == "table" then srcPid = tonumber(resP.pid) end
+    end
 -- 结算主体统一在 MCFMob.RequestHit（近战 / 远程同一个出口），这里只做转发
     if type(MCFMob) == "table" and type(MCFMob.RequestHit) == "function" then
-        local okReq, done = MCF_Invoke(MCFMob.RequestHit, id, dmg, dir, false, fire)
+        local okReq, done = MCF_Invoke(MCFMob.RequestHit, id, dmg, dir, false, fire, srcPid)
         return okReq and done == true
     end
     local d = (tonumber(dir) == -1) and -1 or 1
     local payload = id .. "|" .. tostring(dmg) .. "|" .. tostring(d)
-        .. (fire and "|f" or "")
+        .. (fire and "|f" or "") .. "|" .. tostring(srcPid or -1)
     if type(Grid) == "table" and type(Grid.Api) == "table"
         and type(Grid.Api.SendEventLater) == "function"
         and type(MCF_Target) == "function" then
@@ -659,7 +664,7 @@ function __MCF_SCOPE.V.SendMobHit(id, damage, dir, frame, fireCause)
     end
 -- 事件层拿不到（极端情况）：本机直接结算，至少这一下打得到
     if type(MCFMob) == "table" and type(MCFMob.ApplyHit) == "function" then
-        local ok, applied = MCF_Invoke(MCFMob.ApplyHit, id, dmg, d, false, fire)
+        local ok, applied = MCF_Invoke(MCFMob.ApplyHit, id, dmg, d, false, fire, srcPid)
         return ok and applied == true
     end
     return false

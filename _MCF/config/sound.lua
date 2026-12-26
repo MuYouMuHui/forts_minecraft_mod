@@ -372,6 +372,8 @@ C.BlockTypes = {
     cherry_leaves = "leaves",
     -- 金属块
     iron_block = "metal",
+    pumpkin = "wood",
+    melon = "wood",
     gold_block = "metal",
     copper_block = "metal",
     coal_block = "metal",

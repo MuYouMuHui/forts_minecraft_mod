@@ -164,6 +164,12 @@ function Grid.Api.OnUpdate(frame)
             if type(MCFMonsters) == "table" and type(MCFMonsters.Update) == "function" then
                 MCF_Invoke(MCFMonsters.Update, frame)
             end
+            if type(MCFGolem) == "table" and type(MCFGolem.Update) == "function" then
+                MCF_Invoke(MCFGolem.Update, frame)
+            end
+            if type(MCFMelonPumpkin) == "table" and type(MCFMelonPumpkin.Update) == "function" then
+                MCF_Invoke(MCFMelonPumpkin.Update, frame)
+            end
             MCF_Invoke(MCFMob.Update, frame)
         end
     end

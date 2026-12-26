@@ -189,7 +189,7 @@ end
 -- 可被液体冲掉的格子：非固体、非液体、非传送门的方块（树苗/花草等装饰）
 local function Washable(def)
     return def ~= nil and def.liquid == nil and def.solid == false
-        and def.category ~= "portal"
+        and def.category ~= "portal" and def.name ~= "ladder"
 end
 -- 液体可以流经/流入的格子：空气（非伪装岩石）、同液体、可冲掉的植物
 local function Open(liq, col, row)

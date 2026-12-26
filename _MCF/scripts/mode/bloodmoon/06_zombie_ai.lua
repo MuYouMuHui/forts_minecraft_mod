@@ -169,6 +169,16 @@ function B.ZombieBehavior(rec,def,env)
     local ai,kc=AICfg(),KindCfg(rec.tag,mobScale) -- 攻城规则与兵种属性
     local st=StateOf(rec,f) -- 按怪物编号保存的进度
     local pid,tx,ty=env.nearest() -- 目标及其脚底
+    rec.targetMob = nil
+    local fh = env.nearestHostile
+    if type(fh) == "function" then
+        local hpid, htx, hty = fh()
+        if type(hpid) == "string" and htx ~= nil and hty ~= nil then
+            local dh = (htx - rec.x) * (htx - rec.x) + (hty - rec.y) * (hty - rec.y)
+            local dp = (tx ~= nil and ty ~= nil) and ((tx - rec.x) * (tx - rec.x) + (ty - rec.y) * (ty - rec.y)) or math.huge
+            if dh < dp * 0.5 then pid, tx, ty = hpid, htx, hty end
+        end
+    end
     local up=B.UpSign() -- 天空方向
     rec.target,rec.wantX,rec.anim=nil,rec.x,def.anims.idle
     local nav=B.Shared(false).nav -- 公平队列中的占位
@@ -225,9 +235,9 @@ function B.ZombieBehavior(rec,def,env)
     if math.abs(dx)<=kc.range*unit and math.abs(ty-rec.y)<=ai.Sight.AttackDy*unit and B.LineClear(c,r,tc,tr) then
         if nav.waiting then nav.waiting[rec.id]=nil end
         st.escapeStage,st.progFrame=0,f
-        rec.target=pid
+        if type(pid) == "string" then rec.targetMob = pid else rec.target=pid end
         if MCFMob.Attack(rec,def,env,tx) then
-            rec.bmVictim=pid
+            rec.bmVictim=(type(pid) == "number") and pid or nil
             rec.bmStrike=rec.bmCharging and B.Config().Boss.chargeDamage*mobScale*B.MobScale().Dmg or kc.dmg
         end
         if gap<spacing*0.8 or math.abs(dx)>unit*0.39 then Walk(tx) end
@@ -373,15 +383,14 @@ function B.OnSpawnEvent(packet)
     tool=spec.tool or tool
     local defTag = tag
     if tag == "bm_zombie" and tool == "axe" then defTag = "bm_zombie_axe" end
-    local scaleMul = math.max(0.5, (st ~= nil and tonumber(st.nightScale)) or 1)
+    local scaleMul = math.max(0.5, (stage ~= nil and tonumber(stage.nightScale)) or 1)
     local kc = KindCfg(tag, scaleMul)
     local hpMul = math.max(0.1, (tonumber(hpMilli) or 1000) / 1000)
-    local st = B.Shared(false)
     local waveNo = math.max(1, math.floor(tonumber(wave) or 1))
     local hp = math.floor(kc.hp * hpMul + 0.5)
     -- 血月夜僵尸加血（普通夜不变）
     local cfg = B.Config()
-    if st ~= nil and st.phase == "bloodmoon" then
+    if stage ~= nil and stage.phase == "bloodmoon" then
         local zc = cfg.Zombie or {}
         local bmMul = (tonumber(zc.bloodmoonHpMul) or 1.6)
         if tag == "bm_zombie" then hp = math.floor(hp * bmMul + 0.5) end

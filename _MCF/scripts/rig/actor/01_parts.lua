@@ -472,7 +472,9 @@ function __MCF_SCOPE.ActorMT:UpdateState(dt, nowSec)
     local speed = math.abs(self.speedX)
     local inLiquid = (self.inWater == true)
     local target
-    if inLiquid then
+    if self.inLadder == true then
+        target = "idle"
+    elseif inLiquid then
 -- 水里 / 岩浆里不再播 swim —— 只区分"站着"和"慢慢走"，
 -- 走的姿势用普通 walk（水平速度已由 Control.Step 按 liquidMoveScale 降过）。
 -- 水里 / 岩浆里按住 S（下蹲）播 crouch / crouch_walk —— 下蹲标志在
@@ -555,7 +557,13 @@ function __MCF_SCOPE.ActorMT:UpdateState(dt, nowSec)
     end
 -- 朝向 / 头部追鼠标（放在速度之后：判断"在移动"用的是本帧速度）
     self:UpdateFacing(dt)
-    self:ApplyAnimSpeed(moveKind, inLiquid, spearTarget, nowSec)
+    if target == "climb" then
+        local unit = self.unit or 128
+        local vy = math.abs(tonumber(self.ladderClimbVy) or 0) / unit
+        self.speed = math.max(0.3, math.min(2.5, vy / 2.4))
+    else
+        self:ApplyAnimSpeed(moveKind, inLiquid, spearTarget, nowSec)
+    end
 end
 -- 播放速度跟随移动速度（脚步和位移对上）。
 -- 玩家状态机与外部驱动（NPC）共用这一段，保证两边脚步节奏出自同一套公式。

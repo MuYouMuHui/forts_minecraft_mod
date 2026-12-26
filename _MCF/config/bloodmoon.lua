@@ -29,10 +29,10 @@ BM.Difficulty = {
 }
 -- 按夜分批出兵，预警后投放精锐。
 BM.Director = {
-    BaseCount=6, PerWaveCount=2.2, FirstNightMul=1,
-    BatchBase=2, BatchStepWave=3, BatchMax=5, BatchInterval=5, BatchIntervalMin=2.8,
-    SpawnEdgeMargin=12, BloodmoonCountMul=1.55, BloodmoonGolemCount=2,
-    MaxAlive=14, RaidWarning=5, RaidAt=0.50, RaidSize=2, GolemNight=3,
+    BaseCount=3, PerWaveCount=1.2, FirstNightMul=0.8,
+    BatchBase=1, BatchStepWave=4, BatchMax=2, BatchInterval=10, BatchIntervalMin=6,
+    SpawnEdgeMargin=12, BloodmoonCountMul=1.25, BloodmoonGolemCount=1,
+    MaxAlive=8, RaidWarning=5, RaidAt=0.50, RaidSize=1, GolemNight=3,
     EngineerEvery=5, ScoutEvery=4, GolemEvery=9, SpawnScan=10,
 }
 -- 坡顶工坊 + 外墙外 6 格院子 + 两侧石围墙（内壁贴梯子）。
@@ -47,8 +47,10 @@ BM.StarterBase = {
 }
 -- 近战按玩家满血 20 校准，护具走通用材质槽。
 -- 全局怪物倍率：血月筑城模式下所有怪物血量与攻击伤害按此缩放（0.5 = 减半）
-BM.MobScale = { Hp = 0.5, Dmg = 0.5 }
-BM.Zombie={hp=23,dmg=4,speed=1.68,attackInterval=1.04,attackRange=1.28,bloodmoonHpMul=1.32,bloodmoonSpeedMul=1.12,goldDrop=3,digMul=1}
+BM.MobScale = { Hp = 0.35, Dmg = 0.5 }
+-- 血月怪穿戴护具的减伤保留比例（0.25 = 只保留四分之一减伤）
+BM.Armor = { ReductionScale = 0.25 }
+BM.Zombie={hp=23,dmg=4,speed=1.68,attackInterval=1.04,attackRange=1.28,bloodmoonHpMul=1.1,bloodmoonSpeedMul=1.12,goldDrop=3,digMul=1}
 BM.Sapper={hp=27,dmg=3,speed=1.40,attackInterval=1.16,attackRange=1.25,goldDrop=6,digMul=1.75,dirt=6,tool="pickaxe",armor={head="gold"}}
 BM.Scout={hp=15,dmg=3,speed=2.78,attackInterval=0.88,attackRange=1.18,goldDrop=4,digMul=0.62,dirt=1,armor={feet="leather"}}
 BM.Golem={hp=82,dmg=7,speed=1.22,attackInterval=1.36,attackRange=1.65,goldDrop=13,digMul=1.6,dirt=2,armor={chest="iron",head="iron"}}
@@ -191,7 +193,7 @@ BM.AI = {
     },
     Dig = {
         Interval = 0.85,      -- 每下拍击间隔（秒）：总时长按"玩家空手挖这块"反推
-        SpeedMul = 1.18,       -- 挖方块整体快慢：1 = 与玩家空手同速，0.5 = 慢一倍
+        SpeedMul = 0.59,       -- 挖方块整体快慢：1 = 与玩家空手同速，0.5 = 慢一倍
         DamageMul = 1.2,      -- 查不到硬度时的兜底：伤害 = 近战 × 这个倍率
         ClaimFrames = 25,     -- 单格挖掘认领时长（帧）：已被队友认领的格先让队友挖，避免一窝蜂抢同一格
     },

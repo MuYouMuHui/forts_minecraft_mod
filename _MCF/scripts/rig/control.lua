@@ -1179,6 +1179,12 @@ function Control.Step(actor, dt, cfg, ignoreInput)
 -- 7) 交给状态机
     actor.grounded = ms.grounded
     actor.crouching = ms.crouching
+    actor.inLadder = (inLadder and not ignoreInput and pendingBounce == nil) or nil
+    if actor.inLadder then
+        actor.ladderClimbVy = (climbingNow and ms.vy or 0)
+    else
+        actor.ladderClimbVy = nil
+    end
 end
 -- 实体（生物 / NPC）竖直物理：水平位移由调用方先做完，这里只跑重力、落地与穿透纠正。
 -- 与 Step 共用同一套常量与解析函数（TOL / FALL_MAX / SCAN_DOWN / SupportTop /

@@ -690,8 +690,11 @@ function __MCF_SCOPE.V.MeleeTarget(actor)  -- 身前最近的可打击目标（�
 -- 动物也算"这一下是攻击"：点在动物身上时不能被当成挖脚下那块方块。
 -- 判定与打人同一套（身前 / reach / 视线），鼠标离谁近就算谁。
     if type(MCFMob) == "table" and type(MCFMob.HitCandidates) == "function" then
-        local okMob, mobList = MCF_Invoke(MCFMob.HitCandidates, ax, ay, reach, face, unit)
-        if okMob and type(mobList) == "table" then
+        local function PickMob(loose)
+            local opts = loose and { loose = true, aim = mx and my and { x = mx, y = my } or nil }
+                or { aim = mx and my and { x = mx, y = my } or nil }
+            local okMob, mobList = MCF_Invoke(MCFMob.HitCandidates, ax, ay, reach, face, unit, opts)
+            if not okMob or type(mobList) ~= "table" then return false end
             for i = 1, #mobList do
                 local c = mobList[i]
                 local blocked = nil
@@ -699,17 +702,20 @@ function __MCF_SCOPE.V.MeleeTarget(actor)  -- 身前最近的可打击目标（�
                     blocked = MCFPlayers.AttackBlocked(ax, ay, c.x, c.y)
                 end
                 if blocked == nil then
-                    local score = c.dist
-                    if mx ~= nil and my ~= nil then
+                    local score = c.aimDist2 or (c.dist * c.dist)
+                    if score == nil or (mx == nil and c.aimDist2 == nil) then
                         local tx, ty = c.x - mx, c.y - my
-                        score = tx * tx + ty * ty
+                        score = (mx ~= nil and my ~= nil) and (tx * tx + ty * ty) or c.dist
                     end
                     if bestScore == nil or score < bestScore then
                         best, bestScore = c.id, score
                     end
                 end
             end
+            return true
         end
+        PickMob(false)
+        if best == nil then PickMob(true) end
     end
     return best
 end

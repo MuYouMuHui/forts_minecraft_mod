@@ -117,10 +117,22 @@ local function NormalizeBlock(input)
     -- drop = {item=, count=} / {item=, min=, max=} 精确指定
     if type(spec.drop) == "string" then spec.drop = { item = spec.drop, count = 1 } end
     if type(spec.drop) == "table" then
+        local raw = spec.drop
+        spec.drop = {}
+        for k, v in pairs(raw) do spec.drop[k] = v end
         spec.drop.item = Str(spec.drop.item) or id
-        spec.drop.count = Num(spec.drop.count, 1, 0, 9999)
-        spec.drop.min = Num(spec.drop.min, spec.drop.count, 0, 9999)
-        spec.drop.max = Num(spec.drop.max, spec.drop.count, 0, 9999)
+        local rawCount = raw.count
+        if type(rawCount) == "table" then
+            local lo = math.floor(Num(rawCount[1], 1, 0, 9999))
+            local hi = math.floor(Num(rawCount[2], lo, lo, 9999))
+            spec.drop.count = lo
+            spec.drop.min = lo
+            spec.drop.max = hi
+        else
+            spec.drop.count = Num(rawCount, 1, 0, 9999)
+            spec.drop.min = Num(spec.drop.min, spec.drop.count, 0, 9999)
+            spec.drop.max = Num(spec.drop.max, spec.drop.count, 0, 9999)
+        end
     end
     spec.stats = Copy(spec.stats)
     spec.stats.light = Num(spec.stats.light, Num(spec.light, 0, 0, 15), 0, 15)

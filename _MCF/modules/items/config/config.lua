@@ -283,6 +283,16 @@ MCFItems.Config = {
             label = "铁块", maxStack = 64, category = "metal",
             description = "9 个铁锭压成一块，也能拆回 9 个铁锭。",
         },
+        pumpkin = {
+            label = "南瓜", maxStack = 64, category = "block",
+            sprite = "MCF_ICON_PUMPKIN", blockIcon = "MCF_ICON_PUMPKIN",
+            description = "草地上自然生长的方块。按 空-南瓜-空 / 铁块-铁块-铁块 / 空-铁块-空 摆成十字可召唤铁傀儡。",
+        },
+        melon = {
+            label = "西瓜", maxStack = 64, category = "block",
+            sprite = "MCF_ICON_MELON", blockIcon = "MCF_ICON_MELON",
+            description = "草地上自然生长与蔓延的绿色方块，普通挖掘掉落 3~7 个西瓜片，精准采集掉方块本身。",
+        },
         gold_block = {
             label = "金块", maxStack = 64, category = "metal",
             description = "9 个金锭压成一块，也能拆回 9 个金锭。",

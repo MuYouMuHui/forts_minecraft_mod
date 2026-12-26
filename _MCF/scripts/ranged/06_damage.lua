@@ -306,6 +306,9 @@ function DM.OnHitMob(rec, hit, frame)
     if (tonumber(rec.damage) or 0) <= 0 then return end
     local charge = tonumber(rec.charge) or 0
     local dmg = select(1, DM.DamageFor(rec, charge))
+    if rec.mobShot == true then
+        dmg = math.max(1, math.floor(tonumber(rec.damage) or 3))
+    end
     if dmg == nil or dmg < 1 then dmg = 1 end
     local dir = ((rec.vx or 0) >= 0) and 1 or -1
     local visualOk = ViewDimOk(rec)
@@ -329,7 +332,8 @@ function DM.OnHitMob(rec, hit, frame)
         local okB, b = MCF_Invoke(MCFMob.IsBurning, hit.mob, frame)
         burning = (okB and b == true)
     end
-    local ok, done = MCF_Invoke(MCFMob.RequestHit, hit.mob, dmg, dir, false, burning or flameLv > 0)
+    local srcPid = (rec.mobShot == true) and -1 or tonumber(rec.owner)
+    local ok, done = MCF_Invoke(MCFMob.RequestHit, hit.mob, dmg, dir, false, burning or flameLv > 0, srcPid)
     if not ok or done ~= true then
         PJ.Warn("mobhitfail", "RequestHit failed: " .. tostring(done))
         return

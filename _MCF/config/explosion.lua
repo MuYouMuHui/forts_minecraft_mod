@@ -202,7 +202,7 @@ MCFExplosion.config = {
     Ignite = {
         place = { bedwars = true, survival = false, hunger = false },
         flint = { bedwars = false, survival = true, hunger = false },
-        throw = { bedwars = false, survival = false, hunger = true },
+        throw = { bedwars = false, survival = false, hunger = true, bloodmoon = true },
         -- ★ 放置后延迟自动激活（秒）：0 = 不自动激活（只能打火石点）；
         -- 生存对抗：放置 6 秒后自动激活（需求：3 秒 → 6 秒）。
         PlaceFuse = { bedwars = 0, survival = 6.0, hunger = 0 },
@@ -210,5 +210,5 @@ MCFExplosion.config = {
 -- ★ TNT 能不能当方块放下去（按模式）。false = 手持 TNT 右键只会扔出去，
 -- 放置入口（本地右键改道 + 共同放置动作兜底）一律拒绝 —— 饥饿游戏口径；
 -- 没写进这张表的模式按 true（能放）。
-    PlaceBlock = { bedwars = true, survival = true, hunger = false },
+    PlaceBlock = { bedwars = true, survival = true, hunger = false, bloodmoon = false },
 }

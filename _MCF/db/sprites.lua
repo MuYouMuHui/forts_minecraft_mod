@@ -411,7 +411,7 @@ local ICON_BLOCKS = {
 -- （装载期会刷 "Error: loading texture MCF_ICON_COBWEB.jpg"）
     "sand", "glass", "cobweb", "slime_block", "brewing_stand",
 -- 冰：可放置方块，物品图标要等距立方体
-    "ice",
+    "ice", "pumpkin", "melon",
 -- 浅层矿
     "coal_ore", "copper_ore", "iron_ore", "gold_ore",
     "redstone_ore", "lapis_ore", "diamond_ore", "emerald_ore",
@@ -701,6 +701,8 @@ RegisterSprite("MCF_BLOCK_SLIME_BLOCK", "/ui/block/slime_block.png")
 RegisterSprite("MCF_BLOCK_BREWING_STAND", "/ui/block/brewing_stand.png")
 -- 梯子：可穿透的攀爬方块（世界贴图是整格梯子，物品图标走下面的 ITEM_SPRITES 平面图）
 RegisterSprite("MCF_BLOCK_LADDER", "/ui/block/ladder.png")
+RegisterSprite("MCF_BLOCK_PUMPKIN", "/ui/block/pumpkin.png")
+RegisterSprite("MCF_BLOCK_MELON", "/ui/block/melon.png")
 -- 沙子 / 玻璃：药水材料，同时也是可放置方块
 RegisterSprite("MCF_BLOCK_SAND", "/ui/block/sand.png")
 RegisterSprite("MCF_BLOCK_GLASS", "/ui/block/glass.png")

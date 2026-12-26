@@ -318,6 +318,9 @@ function CO.HitMob(rec, x0, y0, x1, y1)
             hittable = (m ~= nil) and m.alive == true
                 and (m.tag == "animal" or (m.tag == "monster" and not fromMob))
         end
+        if fromMob and m.id == rec.mobId then
+            hittable = false
+        end
         if hittable then
             local mDim = math.floor(tonumber(m.dim) or 0)
             if mDim == arrowDim then

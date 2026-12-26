@@ -209,7 +209,8 @@ function Blocks.Register(spec)
     Blocks.byId[id] = def
     Blocks.byName[name] = def
     if drop ~= nil then
-        Blocks.drops[name] = drop
+        local dc = drop.count
+        Blocks.drops[name] = { item = drop.item, count = type(dc) == "table" and { dc[1], dc[2] } or dc }
         Blocks.dropRevision = (Blocks.dropRevision or 0) + 1
     end
     return true
@@ -845,6 +846,36 @@ if Blocks.byName["ladder"] == nil then
         drop = "ladder",
     })
 end
+if Blocks.byName["pumpkin"] == nil then
+    Blocks.AutoRegister({
+        name = "pumpkin",
+        sprite = "MCF_BLOCK_PUMPKIN",
+        hardness = 1.0,
+        resistance = 1.0,
+        material = "wood",
+        category = "block",
+        tool = "axe",
+        tier = 0,
+        solid = true,
+        solidHeight = 1,
+        drop = "pumpkin",
+    })
+end
+if Blocks.byName["melon"] == nil then
+    Blocks.AutoRegister({
+        name = "melon",
+        sprite = "MCF_BLOCK_MELON",
+        hardness = 1.0,
+        resistance = 1.0,
+        material = "wood",
+        category = "block",
+        tool = "axe",
+        tier = 0,
+        solid = true,
+        solidHeight = 1,
+        drop = { item = "melon_slice", count = { 3, 7 } },
+    })
+end
 -- 接线到统一注册器 ----------------------------------------------------------
 -- 外部模组写 mcf_register_block{ id="mymod:marble", hardness=2.5 } 之后，
 -- 内容落到这里，变成一个真正的方块类型（自动分配数字 id，同名幂等）。
@@ -889,6 +920,8 @@ if type(MCFRegistry) == "table" and type(MCFRegistry.Internal) == "table"
     local i
     for i = 1, #Blocks.registry do
         local def = Blocks.registry[i]
+        local dc = def.drop and def.drop.count
+        local dropCopy = def.drop and { item = def.drop.item, count = type(dc) == "table" and { dc[1], dc[2] } or dc } or def.drop
         builtin[#builtin + 1] = {
             id = def.name, -- 注册器用名字当 id，数字 id 放在 blockId 里
             sprite = def.sprite,
@@ -905,7 +938,7 @@ if type(MCFRegistry) == "table" and type(MCFRegistry.Internal) == "table"
             category = def.category,
             tool = def.tool,
             tier = def.tier,
-            drop = def.drop,
+            drop = dropCopy,
             blockId = def.id,
         }
     end

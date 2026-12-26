@@ -523,7 +523,18 @@ function MCFActors.Update(frame)
     if ctl ~= nil then
         local st = __MCF_SCOPE.CallFramework("mcf_api_GetMiningState")
         if type(st) == "table" then
-            ctl.mineActive = (st.holding == true and st.hasTarget == true)
+            local attackNearbyMob = false
+            if ctl.mcfLeftMouseDown == true and MCFPlayers ~= nil and MCFPlayers.Vitals ~= nil
+                and type(MCFPlayers.Vitals.MeleeTarget) == "function" then
+                local okT, mobId = MCF_Invoke(MCFPlayers.Vitals.MeleeTarget, ctl)
+                if okT and mobId ~= nil then
+                    attackNearbyMob = true
+                    local fNow = __MCF_SCOPE.State.sharedFrame or 0
+                    MCF_Invoke(MCFPlayers.Vitals.Attack, ctl, fNow, now, true)
+                end
+            end
+            MCF_Invoke(__MCF_SCOPE.CallFramework, "mcf_api_SetCombatMiningHold", attackNearbyMob)
+            ctl.mineActive = (not attackNearbyMob) and (st.holding == true and st.hasTarget == true)
             local placeAt = tonumber(st.lastPlaceAt)
             if placeAt ~= nil and placeAt ~= ctl.lastPlaceSeen then
                 ctl.lastPlaceSeen = placeAt

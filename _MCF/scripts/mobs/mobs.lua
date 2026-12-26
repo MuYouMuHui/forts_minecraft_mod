@@ -441,10 +441,56 @@ local function NearestPlayer(rec, def, frame)
     return NearestPlayerOf(rec, def, false, frame)
 end
 M.NearestPlayer = NearestPlayer
+local function ApplyGolemMeleeHits()
+    local ids, box = M.Sorted()
+    for i = 1, #ids do
+        local rec = box.list[ids[i]]
+        if type(rec) == "table" and rec.alive == true and rec.targetMob ~= nil and rec.attackFrame ~= nil
+            and rec.lastGolemMeleeFrame ~= rec.attackFrame
+            and (rec.tag == "monster" or (type(rec.tag) == "string" and string.sub(rec.tag, 1, 3) == "bm_")) then
+            rec.lastGolemMeleeFrame = rec.attackFrame
+            local target = M.Get(rec.targetMob)
+            local def = M.Def(rec.def)
+            if type(target) == "table" and target.alive == true and target.def == "iron_golem"
+                and def ~= nil and tonumber(def.attackDamage) > 0 then
+                local unit = CellSize()
+                local dy = math.abs((tonumber(target.y) or rec.y) - rec.y)
+                local reach = (tonumber(def.attackRange) or 1.15) + 0.4
+                if math.abs(target.x - rec.x) <= reach * unit and dy <= unit * 2.2
+                    and (rec.facing == 1 and target.x >= rec.x - unit * 0.3 or rec.facing == -1 and target.x <= rec.x + unit * 0.3) then
+                    M.ApplyHit(target.id, math.max(1, math.floor(def.attackDamage)), rec.facing, false, false, -1)
+                end
+            end
+        end
+    end
+end
 local function NearestVisiblePlayer(rec, def, frame)
     return NearestPlayerOf(rec, def, false, frame, true)
 end
 M.NearestVisiblePlayer = NearestVisiblePlayer
+local function NearestHostileTarget(rec, def, frame)
+    local pid, px, py = NearestVisiblePlayer(rec, def, frame)
+    local bestX, bestY, bestId = px, py, pid
+    local bestD = (px ~= nil and py ~= nil) and ((px - rec.x) * (px - rec.x) + (py - rec.y) * (py - rec.y)) or math.huge
+    local range = (def ~= nil and tonumber(def.aggroRange) or 16) * CellSize()
+    if range <= 0 then range = 16 * CellSize() end
+    local ids, box = M.Sorted()
+    for i = 1, #ids do
+        local m = box.list[ids[i]]
+        if type(m) == "table" and m.alive == true and m.def == "iron_golem" and M.DimOf(m) == M.DimOf(rec) then
+            local mx, my = tonumber(m.x), tonumber(m.y)
+            if mx ~= nil and my ~= nil then
+                local dx, dy = mx - rec.x, my - rec.y
+                local d2 = dx * dx + dy * dy
+                if d2 <= bestD and d2 <= range * range and M.HasSight(rec, mx, my, CellSize()) then
+                    bestD, bestX, bestY, bestId = d2, mx, my, m.id
+                end
+            end
+        end
+    end
+    return bestId, bestX, bestY
+end
+M.NearestHostile = NearestHostileTarget
 --  不分队伍的最近玩家（村民转向用）
 function M.NearestAnyPlayer(rec, def, frame)
     return NearestPlayerOf(rec, def, true, frame)
@@ -859,10 +905,11 @@ function M.HostileBehavior(rec, def, env)
         rec.anim = def.anims.idle
         return
     end
-    local find = env.nearestSight or env.nearest
+    local find = env.nearestHostile or env.nearestSight or env.nearest
     local pid, px, py = find()
-    rec.target = pid
-    if pid == nil or px == nil then
+    rec.targetMob = (type(pid) == "string") and pid or nil
+    rec.target = (type(pid) == "number") and pid or nil
+    if px == nil then
         rec.anim = def.anims.idle
         return
     end
@@ -1199,6 +1246,7 @@ local function UpdateOne(rec, def, f, unit, physicsOn)
         frame = f,
         unit = unit,
         nearest = function() return NearestPlayer(rec, def, f) end,
+        nearestHostile = function() return NearestHostileTarget(rec, def, f) end,
         --  只返回中间没有实心方块遮挡的最近敌对玩家（怪物追击用）
         nearestSight = function() return NearestVisiblePlayer(rec, def, f) end,
         --  不分队伍的最近玩家：村民转向 / 转头看人用（不受敌我判定影响）
@@ -1325,6 +1373,7 @@ function M.Update(frame)
         end
     end
 --  掉落轮放在物理之后：同一帧刚被打死的生物也来得及掉东西
+    if IsHostClient() then ApplyGolemMeleeHits() end
     M.LootStep(f, unit)
 end
 -- = 掉落 =====================================================================
@@ -1388,7 +1437,7 @@ function M.LootStep(frame, unit)
     for i = 1, #ids do
         local rec = box.list[ids[i]]
         if type(rec) == "table" and rec.alive ~= true and rec.lootDone ~= true
-            and (rec.tag == "animal" or rec.tag == "monster") then
+            and (rec.tag == "animal" or rec.tag == "monster" or rec.tag == "golem") then
 --  先落标记再掉东西：万一 Spawn 抛错，也只是这一只少掉一次，不会每帧重试刷物品
             rec.lootDone = true
             local def = M.Def(rec.def)
@@ -1716,7 +1765,14 @@ local function ApplyLocalHit(rec, view)
         and type(Grid.BedWarsVillagers.LocalPid) == "function" then
         pid = Grid.BedWarsVillagers.LocalPid()
     end
-    local victim=rec.bmTag and rec.bmVictim or rec.target -- 沿用出手帧的受击者
+    local victim = rec.bmTag and rec.bmVictim or rec.target
+    if rec.def == "iron_golem" and rec.behaviorTargetKind == "player" and rec.provokePid ~= nil then
+        victim = rec.provokePid
+    end
+    if pid == nil and type(mcf_player_self_pid) == "function" then
+        local okP, resP = MCF_Invoke(mcf_player_self_pid)
+        if okP and type(resP) == "table" then pid = tonumber(resP.pid) end
+    end
     if pid==nil or tonumber(victim)~=tonumber(pid) then return end
     if rec.bmTag and (data.mcfFrame or 0)-f>=def.attackCooldown then return end
     local actor = nil
@@ -2002,6 +2058,7 @@ function M.IsHittable(rec, fromMob)
     local tag = rec.tag
     if tag == "animal" then return true end
     if tag == "monster" then return fromMob ~= true end
+    if tag == "golem" then return true end
     if fromMob ~= true and rec.hostile == true and type(tag) == "string"
         and string.sub(tag, 1, 3) == "bm_" then
         return true
@@ -2021,9 +2078,17 @@ function M.HitCandidates(ax, ay, reach, face, unit, opts)
     if u <= 0 then u = CellSize() end
     local f = (tonumber(face) == -1) and -1 or 1
     local loose = (type(opts) == "table" and opts.loose == true)
-    local vert = u * (loose and 1.6 or 1.2)
-    local backSlack = -u * (loose and 0.35 or 0.05)
-    local maxDist = loose and (r * 1.15) or r
+    local vert = u * (loose and 2.4 or 1.8)
+    local backSlack = -u * (loose and 0.45 or 0.15)
+    local maxDist = loose and (r * 1.2) or r
+    local aim = (type(opts) == "table" and type(opts.aim) == "table") and opts.aim or nil
+    local aimX = aim and tonumber(aim.x) or nil
+    local aimY = aim and tonumber(aim.y) or nil
+    local up = -1
+    if type(mcf_api_GetUpSign) == "function" then
+        local okU, signU = pcall(mcf_api_GetUpSign)
+        if okU and tonumber(signU) == 1 then up = 1 end
+    end
     local out = {}
     local myDim = M.ViewDim()
     local ids = M.Sorted()
@@ -2032,11 +2097,33 @@ function M.HitCandidates(ax, ay, reach, face, unit, opts)
         if IsHittable(rec) and M.DimOf(rec) == myDim then
             local rx, ry = tonumber(rec.x), tonumber(rec.y)
             if rx ~= nil and ry ~= nil then
-                local dx, dy = rx - px, ry - py
-                if dx * f >= backSlack and math.abs(dy) <= vert then
+                local def = M.Def(rec.def)
+                local bodyH = ((def and tonumber(def.height)) or 1.9) * u
+                local bodyTopY = ry + up * bodyH
+                local dx = rx - px
+                local centerY = ry + up * bodyH * 0.5
+                local dy = centerY - py
+                local inVert = false
+                if up < 0 then
+                    inVert = (py >= bodyTopY - vert * 0.5 and py <= ry + vert)
+                else
+                    inVert = (py <= bodyTopY + vert * 0.5 and py >= ry - vert)
+                end
+                if dx * f >= backSlack and inVert and math.abs(dy) <= bodyH * 0.5 + vert then
                     local d = math.sqrt(dx * dx + dy * dy)
                     if d <= maxDist then
-                        out[#out + 1] = { id = rec.id, x = rx, y = ry, dist = d }
+                        local hitY = centerY
+                        if aimY ~= nil then
+                            if up < 0 and aimY < ry and aimY > bodyTopY then hitY = aimY
+                            elseif up > 0 and aimY > ry and aimY < bodyTopY then hitY = aimY end
+                        end
+                        local sx, sy = rx, hitY
+                        if aimX ~= nil and aimY ~= nil then
+                            local ox, oy = sx - aimX, sy - aimY
+                            out[#out + 1] = { id = rec.id, x = sx, y = sy, dist = math.sqrt(ox * ox + oy * oy), aimDist2 = ox * ox + oy * oy }
+                        else
+                            out[#out + 1] = { id = rec.id, x = sx, y = sy, dist = d }
+                        end
                     end
                 end
             end
@@ -2101,7 +2188,7 @@ local ARMOR_MAT_POINTS = {
     iron = 4.0, gold = 2.0, diamond = 5.0, netherite = 6.0,
 }
 local ARMOR_SLOTS = { { "head", 0.35 }, { "chest", 0.45 }, { "legs", 0.30 }, { "feet", 0.20 } }
-local function ArmorReduction(armor)
+local function ArmorReduction(armor, isBm)
     if type(armor) ~= "table" then return 0 end
     local p = 0
     for i = 1, #ARMOR_SLOTS do
@@ -2112,7 +2199,15 @@ local function ArmorReduction(armor)
         end
     end
     if p <= 0 then return 0 end
-    return p / (p + 4)
+    local scale = 1
+    if isBm then
+        local mc = (type(Mode) == "table" and type(Mode.config) == "table") and Mode.config.Bloodmoon or nil
+        local bm = (type(mc) == "table" and type(mc.config) == "table") and mc.config or nil
+        local ac = (type(bm) == "table" and type(bm.Armor) == "table") and bm.Armor or nil
+        local v = (type(ac) == "table") and tonumber(ac.ReductionScale) or nil
+        if v ~= nil and v >= 0 and v <= 1 then scale = v end
+    end
+    return (p / (p + 4)) * scale
 end
 --  血条 / 受伤表现要用的数值（表现层 & 玩家血条模块共用）
 --  返回 hp, hpMax, hostile
@@ -2155,15 +2250,18 @@ end
 --  dmg = 正整数；dir = ±1，击退方向（指向远离攻击者的一侧）；
 --  quiet = true 时只掉血（灼烧这类持续伤害），不给击退与受击僵直；
 --  fireCause = true 时这一下算火属性击杀（火焰附加武器 / 死亡瞬间仍在燃烧）。
-function M.ApplyHit(id, damage, dir, quiet, fireCause)
+function M.ApplyHit(id, damage, dir, quiet, fireCause, srcPid)
     local rec = M.Get(id)
     if type(rec) ~= "table" or rec.alive ~= true then return false end
+    if rec.def == "iron_golem" and type(MCFGolem) == "table" and quiet ~= true and MCFGolem.IsPlayerDamageImmune() then
+        if srcPid ~= nil and tonumber(srcPid) ~= -1 then return false end
+    end
     local n = math.floor(Num(damage, 0))
     if n <= 0 then return false end
     local def = M.Def(rec.def)
     local f = math.floor(Num(data.mcfFrame, 0))
 --  穿了护甲的怪先过一遍减伤：减完至少留 1 点，否则满甲怪等于无敌
-    local reduce = ArmorReduction(rec.armor)
+    local reduce = ArmorReduction(rec.armor, rec.bmTag ~= nil)
     if reduce > 0 then n = math.max(1, math.floor(n * (1 - reduce) + 0.5)) end
     local hp = Num(rec.hp, nil)
     if hp == nil then hp = (def ~= nil and def.hp) or 1 end
@@ -2192,6 +2290,10 @@ function M.ApplyHit(id, damage, dir, quiet, fireCause)
 --  受击僵直：借动物行为里的 idleUntil 停一拍（10 帧），看得出来被打了一下。
 --  灼烧（quiet）不给僵直，否则每秒被冻 10 帧，等于走不动路。
     if quiet ~= true and Num(rec.idleUntil, 0) < f then rec.idleUntil = f + 10 end
+    if rec.def == "iron_golem" and quiet ~= true and srcPid ~= nil and tonumber(srcPid) ~= -1
+        and type(MCFGolem) == "table" and type(MCFGolem.OnPlayerHit) == "function" then
+        MCF_Invoke(MCFGolem.OnPlayerHit, rec, tonumber(srcPid))
+    end
     return true
 end
 --  共同事件入口（根 script.lua 的 MCF_MobHit 转进来）：params = "mob_id|dmg|dir[|q][|f]"
@@ -2199,7 +2301,7 @@ end
 --  q 与 f 各自单独出现；旧的三段包 / 带 |q 的包保持原格式不变。
 function M.OnHitEvent(packet)
     local packetStr = tostring(packet or "")
-    local id, dmg, dir, flags = packetStr:match("^([^|]+)|([^|]+)|([^|]+)|?([^|]*)$")
+    local id, dmg, dir, flags, srcPid = packetStr:match("^([^|]+)|([^|]+)|([^|]+)|?([^|]*)|?([^|]*)$")
     if id == nil or dmg == nil or dir == nil then return false end
     if id:match("^mob_%d+$") == nil then return false end
     if dmg:match("^%-?%d+$") == nil or dir:match("^%-?%d+$") == nil then return false end
@@ -2208,16 +2310,23 @@ function M.OnHitEvent(packet)
     local quiet = flagStr:find("q", 1, true) ~= nil
 --  带 q 的只有灼烧 / 岩浆接触，本身也是火属性；f 由出手端按火焰附加 / 死亡时仍在燃烧写入
     local fireCause = quiet or flagStr:find("f", 1, true) ~= nil
-    return M.ApplyHit(id, tonumber(dmg), tonumber(dir), quiet, fireCause)
+    local attackerPid = (srcPid ~= nil and srcPid ~= "") and tonumber(srcPid) or nil
+    return M.ApplyHit(id, tonumber(dmg), tonumber(dir), quiet, fireCause, attackerPid)
 end
 --  请求结算一次受击：近战 / 远程 / 灼烧共用这一个出口。
 --  包走共同事件 MCF_MobHit，各端读同一份 data 扣同一次血；事件层不可用时
 --  本机直接结算，至少这一下打得到（不会"命中了却没伤害"）。
 --  fireCause = true 时在包尾写 |f；quiet 包维持原样 "|q"，不改变旧包格式。
-function M.RequestHit(id, damage, dir, quiet, fireCause)
+function M.RequestHit(id, damage, dir, quiet, fireCause, srcPid)
     if type(id) ~= "string" or id == "" then return false end
     local n = math.floor(Num(damage, 0))
     if n <= 0 then return false end
+    local recNow = M.Get(id)
+    if recNow ~= nil and recNow.def == "iron_golem" and quiet ~= true
+        and type(MCFGolem) == "table" and MCFGolem.IsPlayerDamageImmune()
+        and srcPid ~= nil and tonumber(srcPid) ~= -1 then
+        return false
+    end
     local d = (tonumber(dir) == -1) and -1 or 1
     local fire = (fireCause == true)
     if type(Grid) == "table" and type(Grid.Api) == "table"
@@ -2229,9 +2338,10 @@ function M.RequestHit(id, damage, dir, quiet, fireCause)
         elseif fire then
             suffix = "|f"
         end
-        local payload = id .. "|" .. tostring(n) .. "|" .. tostring(d) .. suffix
+        local sp = (srcPid ~= nil and tonumber(srcPid) ~= nil) and tostring(math.floor(tonumber(srcPid))) or "-1"
+        local payload = id .. "|" .. tostring(n) .. "|" .. tostring(d) .. suffix .. "|" .. sp
         local ok, sent = pcall(Grid.Api.SendEventLater, "MCF_MobHit", payload, MCF_Target("_mcf"))
         if ok and sent == true then return true end
     end
-    return M.ApplyHit(id, n, d, quiet, fire or (quiet == true))
+    return M.ApplyHit(id, n, d, quiet, fire or (quiet == true), srcPid)
 end

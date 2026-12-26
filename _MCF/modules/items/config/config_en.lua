@@ -64,6 +64,8 @@ MCFItems.Config.ItemsEn = {
     dark_oak_planks = { label = "Dark Oak Planks", description = "Craft a dark oak log into 4 planks." },
     cherry_planks = { label = "Cherry Planks", description = "Craft a cherry log into 4 planks." },
     iron_block = { label = "Block of Iron", description = "Compress 9 ingots into a block, or unpack it back." },
+    pumpkin = { label = "Pumpkin", description = "Grows on grass. Place above a 3-wide iron T to build an Iron Golem." },
+    melon = { label = "Melon", description = "Grows on grass. Drops 3-7 melon slices when mined, or itself with Silk Touch." },
     gold_block = { label = "Block of Gold", description = "Compress 9 ingots into a block, or unpack it back." },
     copper_block = { label = "Block of Copper", description = "Compress 9 ingots into a block, or unpack it back." },
     coal_block = { label = "Block of Coal", description = "Compress 9 coal into a block, or unpack it back." },

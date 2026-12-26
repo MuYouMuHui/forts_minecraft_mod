@@ -1102,7 +1102,7 @@ function E.Explode(opts)
                             local dmg = math.floor(maxDamage * (1 - 0.7 * (mdist / radius)) + 0.5)
                             if dmg < 1 then dmg = 1 end
                             local dirSign = (mdx >= 0) and 1 or -1
-                            MCF_Invoke(MB.RequestHit, m.id, dmg, dirSign)
+                            MCF_Invoke(MB.RequestHit, m.id, dmg, dirSign, false, false, -1)
                             hits = hits + 1
                             KBLog(string.format(
                                 "  mob %s dx=%.2f dyUp=%.2f dist=%.2f HIT dmg=%d dir=%d",

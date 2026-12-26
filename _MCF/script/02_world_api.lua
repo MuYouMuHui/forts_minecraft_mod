@@ -1,5 +1,12 @@
 -- world_api：与同组脚本共用显式局部依赖。
 local __MCF_SCOPE = MCFModules.core_entry -- 本机模块上下文
+function mcf_api_SetCombatMiningHold(on)
+    if Blocks ~= nil and Blocks.Mining ~= nil then
+        Blocks.Mining.combatHold = (on == true) or nil
+        if on ~= true then Blocks.Mining.stage = -1 end
+    end
+    return true
+end
 function mcf_api_GetMiningState()
     if Blocks.Mining == nil then return nil end
     local M = Blocks.Mining

@@ -634,9 +634,15 @@ function MCFActors.OnKey(key, down)
             end
         end
     end
+    if key == "mouse left" and down ~= true then
+        local me = __MCF_SCOPE.State.controlled
+        if me ~= nil then me.mcfLeftMouseDown = false end
+    end
     if key == "mouse left" and down == true then
 -- 设置面板开着：攻击 / 挖掘都不响应；返回 false 让事件继续传给 MSF
         if MSFPanelOpen() then return false end
+        local me = __MCF_SCOPE.State.controlled
+        if me ~= nil then me.mcfLeftMouseDown = true end
         local me = __MCF_SCOPE.State.controlled
         if __MCF_SCOPE.Actors.IsAlive(me) and MCFPlayers ~= nil and MCFPlayers.Vitals ~= nil then
             local V = MCFPlayers.Vitals
