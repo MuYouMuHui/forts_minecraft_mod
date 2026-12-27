@@ -633,28 +633,48 @@ function __MCF_SCOPE.V.Attack(actor, frame, nowSec, forceSwing)
     __MCF_SCOPE.V.lastAttackSweepCount = nil
     return true
 end
--- 打生物：扣血不走玩家那条 HurtLocal（生物没有 vitals 记录），
--- 而是把 "<id>|伤害|击退方向[|f]" 丢进共同事件，各端读同一份 data 扣同一次血。
--- fireCause = true 时包尾带 |f：这一下算火属性击杀（火焰附加武器 / 死亡时仍在燃烧）。
--- 出刀端只负责广播 + 本地特效，不会重复结算。
+-- 打生物：扣血走共同命中事件，出刀端只负责广播与本地表现。
+-- 标记位为空串、q 或 f；来源编号取本机玩家编号，取不到时不发玩家命中。
+local function LocalMobSourcePid()
+    if type(mcf_player_self_pid) == "function" then
+        local okP, resP = MCF_Invoke(mcf_player_self_pid)
+        if okP and type(resP) == "table" then
+            local pid = tonumber(resP.pid)
+            if pid ~= nil and pid >= 1 and pid <= 159999 then
+                return math.floor(pid)
+            end
+        end
+    end
+    if type(MCFPlayers) == "table" and type(MCFPlayers.Internal) == "table" then
+        local st = MCFPlayers.Internal.State
+        if type(st) == "table" then
+            local pid = tonumber(st.localPlayerId)
+            if pid == nil and type(st.controlled) == "table" then
+                pid = tonumber(st.controlled.playerId)
+            end
+            if pid ~= nil and pid >= 1 and pid <= 159999 then
+                return math.floor(pid)
+            end
+        end
+    end
+    return nil
+end
 function __MCF_SCOPE.V.SendMobHit(id, damage, dir, frame, fireCause)
     if type(id) ~= "string" or id == "" then return false end
     local dmg = math.floor(tonumber(damage) or 0)
     if dmg <= 0 then return false end
     local fire = (fireCause == true)
-    local srcPid = nil
-    if type(mcf_player_self_pid) == "function" then
-        local okP, resP = MCF_Invoke(mcf_player_self_pid)
-        if okP and type(resP) == "table" then srcPid = tonumber(resP.pid) end
-    end
+    local srcPid = LocalMobSourcePid()
+    if srcPid == nil then return false end
 -- 结算主体统一在 MCFMob.RequestHit（近战 / 远程同一个出口），这里只做转发
     if type(MCFMob) == "table" and type(MCFMob.RequestHit) == "function" then
         local okReq, done = MCF_Invoke(MCFMob.RequestHit, id, dmg, dir, false, fire, srcPid)
         return okReq and done == true
     end
     local d = (tonumber(dir) == -1) and -1 or 1
-    local payload = id .. "|" .. tostring(dmg) .. "|" .. tostring(d)
-        .. (fire and "|f" or "") .. "|" .. tostring(srcPid or -1)
+    local flag = fire and "f" or ""
+    local sp = tostring(math.floor(srcPid))
+    local payload = id .. "|" .. tostring(dmg) .. "|" .. tostring(d) .. "|" .. flag .. "|" .. sp
     if type(Grid) == "table" and type(Grid.Api) == "table"
         and type(Grid.Api.SendEventLater) == "function"
         and type(MCF_Target) == "function" then

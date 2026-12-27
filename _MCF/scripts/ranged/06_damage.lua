@@ -339,7 +339,7 @@ function DM.OnHitMob(rec, hit, frame)
         return
     end
     if flameLv > 0 then
-        MCF_Invoke(MCFMob.RequestHit, hit.mob, flameLv, dir, false, true)
+        MCF_Invoke(MCFMob.RequestHit, hit.mob, flameLv, dir, false, true, srcPid)
     end
     DM.lastArrowMobHit = {
         mob = hit.mob, damage = dmg, charge = charge,

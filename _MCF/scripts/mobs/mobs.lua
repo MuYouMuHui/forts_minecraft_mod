@@ -2223,12 +2223,10 @@ function M.Health(rec)
     if def ~= nil and def.hostile ~= true then hostile = false end
     return hp, max, hostile
 end
---  头顶血条的抬升高度（世界单位）：怪物高矮差很多（鸡 1 格 / 牛 1.35 格），
---  按**皮肤**的身高算（M.Register 不收 height，身高只存在 skin def 里），
---  再留 40 单位空隙，别让条子压在头上。
-function M.BarLift(rec)
+--  生物的碰撞体高度（格）：优先取最终皮肤的模型身高，缺省回退到 1.9 格。
+function M.BodyHeight(rec)
+    if type(rec) ~= "table" then return nil end
     local h = nil
---  ① 皮肤身高（权威）：鸡 ~1.0 格 / 牛 ~1.34 格 / 僵尸 1.9 格
     if type(MCFActors) == "table" and type(MCFActors.Skin) == "table"
         and type(MCFActors.Skin.Get) == "function" then
         local sid = M.SkinFor(rec)
@@ -2237,12 +2235,16 @@ function M.BarLift(rec)
             if ok and type(sd) == "table" then h = tonumber(sd.height) end
         end
     end
---  ② def.height（个别没有皮肤的实体）→ ③ 人形默认 1.9 格
     if h == nil or h <= 0 then
-        local def = M.Def(rec and rec.def)
+        local def = M.Def(rec.def)
         h = (def ~= nil and tonumber(def.height)) or nil
     end
     if h == nil or h <= 0 or h > 8 then h = 1.9 end
+    return h
+end
+--  头顶血条的抬升高度（世界单位）：按生物体高再留 40 单位空隙。
+function M.BarLift(rec)
+    local h = M.BodyHeight(rec) or 1.9
     local unit = CellSize()
     return h * unit + 40
 end
@@ -2296,35 +2298,68 @@ function M.ApplyHit(id, damage, dir, quiet, fireCause, srcPid)
     end
     return true
 end
---  共同事件入口（根 script.lua 的 MCF_MobHit 转进来）：params = "mob_id|dmg|dir[|q][|f]"
---  第 4 段是标记位：q = 只掉血不带击退（灼烧/岩浆这类持续伤害），f = 火属性击杀（火焰附加等）。
---  q 与 f 各自单独出现；旧的三段包 / 带 |q 的包保持原格式不变。
+--  共同事件入口（根 script.lua 的 MCF_MobHit 转进来）。
+--  五段包：mob_id|dmg|dir|flags|src；flags 可为空、q、f，src 为玩家编号或 -1。
+--  兼容旧三段包、旧四段 |q / |f 包，以及旧四段包尾直接带数字来源的普通命中包。
 function M.OnHitEvent(packet)
     local packetStr = tostring(packet or "")
-    local id, dmg, dir, flags, srcPid = packetStr:match("^([^|]+)|([^|]+)|([^|]+)|?([^|]*)|?([^|]*)$")
+    local parts = {}
+    for part in (packetStr .. "|"):gmatch("(.-)|") do
+        parts[#parts + 1] = part
+    end
+    local count = #parts
+    if count < 3 or count > 5 then return false end
+    local id, dmg, dir = parts[1], parts[2], parts[3]
     if id == nil or dmg == nil or dir == nil then return false end
     if id:match("^mob_%d+$") == nil then return false end
     if dmg:match("^%-?%d+$") == nil or dir:match("^%-?%d+$") == nil then return false end
-    local flagStr = flags or ""
-    if flagStr ~= "" and flagStr:match("^[qf]+$") == nil then return false end
+    local flagStr = ""
+    local attackerPid = -1
+    if count == 4 then
+        flagStr = parts[4]
+        if flagStr:match("^[qf]+$") == nil then
+            if flagStr:match("^%-?%d+$") == nil then return false end
+            attackerPid = tonumber(flagStr)
+            if attackerPid == nil or attackerPid ~= math.floor(attackerPid) then return false end
+            if attackerPid ~= -1 and (attackerPid < 1 or attackerPid > 159999) then return false end
+            flagStr = ""
+        end
+    elseif count == 5 then
+        flagStr = parts[4]
+        if flagStr ~= "" and flagStr:match("^[qf]+$") == nil then return false end
+        local srcStr = parts[5]
+        if srcStr == "" or srcStr:match("^%-?%d+$") == nil then return false end
+        attackerPid = tonumber(srcStr)
+        if attackerPid == nil or attackerPid ~= math.floor(attackerPid) then return false end
+        if attackerPid ~= -1 and (attackerPid < 1 or attackerPid > 159999) then return false end
+    end
     local quiet = flagStr:find("q", 1, true) ~= nil
 --  带 q 的只有灼烧 / 岩浆接触，本身也是火属性；f 由出手端按火焰附加 / 死亡时仍在燃烧写入
     local fireCause = quiet or flagStr:find("f", 1, true) ~= nil
-    local attackerPid = (srcPid ~= nil and srcPid ~= "") and tonumber(srcPid) or nil
     return M.ApplyHit(id, tonumber(dmg), tonumber(dir), quiet, fireCause, attackerPid)
 end
 --  请求结算一次受击：近战 / 远程 / 灼烧共用这一个出口。
---  包走共同事件 MCF_MobHit，各端读同一份 data 扣同一次血；事件层不可用时
---  本机直接结算，至少这一下打得到（不会"命中了却没伤害"）。
---  fireCause = true 时在包尾写 |f；quiet 包维持原样 "|q"，不改变旧包格式。
+--  发包走共同事件 MCF_MobHit；事件层不可用时退回本机 ApplyHit。
 function M.RequestHit(id, damage, dir, quiet, fireCause, srcPid)
     if type(id) ~= "string" or id == "" then return false end
     local n = math.floor(Num(damage, 0))
     if n <= 0 then return false end
+    local attackerPid = -1
+    if srcPid ~= nil then
+        local raw = tonumber(srcPid)
+        if raw == nil or raw ~= raw or raw == math.huge or raw == -math.huge
+            or raw ~= math.floor(raw) then
+            return false
+        end
+        attackerPid = raw
+        if attackerPid ~= -1 and (attackerPid < 1 or attackerPid > 159999) then
+            return false
+        end
+    end
     local recNow = M.Get(id)
     if recNow ~= nil and recNow.def == "iron_golem" and quiet ~= true
         and type(MCFGolem) == "table" and MCFGolem.IsPlayerDamageImmune()
-        and srcPid ~= nil and tonumber(srcPid) ~= -1 then
+        and attackerPid ~= -1 then
         return false
     end
     local d = (tonumber(dir) == -1) and -1 or 1
@@ -2332,16 +2367,17 @@ function M.RequestHit(id, damage, dir, quiet, fireCause, srcPid)
     if type(Grid) == "table" and type(Grid.Api) == "table"
         and type(Grid.Api.SendEventLater) == "function"
         and type(MCF_Target) == "function" then
-        local suffix = ""
+--  五段包：mob_id|伤害|击退方向|标记|来源；标记为空串、q 或 f，来源为玩家编号或 -1。
+        local flag = ""
         if quiet == true then
-            suffix = "|q"
+            flag = "q"
         elseif fire then
-            suffix = "|f"
+            flag = "f"
         end
-        local sp = (srcPid ~= nil and tonumber(srcPid) ~= nil) and tostring(math.floor(tonumber(srcPid))) or "-1"
-        local payload = id .. "|" .. tostring(n) .. "|" .. tostring(d) .. suffix .. "|" .. sp
+        local sp = tostring(attackerPid)
+        local payload = id .. "|" .. tostring(n) .. "|" .. tostring(d) .. "|" .. flag .. "|" .. sp
         local ok, sent = pcall(Grid.Api.SendEventLater, "MCF_MobHit", payload, MCF_Target("_mcf"))
         if ok and sent == true then return true end
     end
-    return M.ApplyHit(id, n, d, quiet, fire or (quiet == true), srcPid)
+    return M.ApplyHit(id, n, d, quiet, fire or (quiet == true), attackerPid)
 end

@@ -260,8 +260,7 @@ function CO.MarkPlayerHit(rec, pid)
     if type(rec.hitPlayers) ~= "table" then rec.hitPlayers = {} end
     rec.hitPlayers[pid] = true
 end
---  动物命中盒：脚底中心 + 体高 / 半宽（格）。
---  动物比人物矮一头，盒子按最矮的鸡取再放宽一点，箭擦到边也算命中。
+--  生物命中盒：脚底中心 + 体高 / 半宽（格）；体高取最终皮肤身高，最低保留一格。
 CO.MobHalfWidth = 0.45
 CO.MobHeight = 1.0
 function CO.MobBox(rec)
@@ -275,6 +274,11 @@ function CO.MobBox(rec)
     if cell <= 0 then cell = 128 end
     local halfW = CO.MobHalfWidth * cell
     local height = CO.MobHeight * cell
+    if type(MCFMob) == "table" and type(MCFMob.BodyHeight) == "function" then
+        local okH, h = MCF_Invoke(MCFMob.BodyHeight, rec)
+        h = okH and tonumber(h) or nil
+        if h ~= nil and h > CO.MobHeight then height = h * cell end
+    end
     local up = 1
     if type(__MCF_SCOPE.Physics) == "table"
         and type(__MCF_SCOPE.Physics.UpSign) == "function" then
