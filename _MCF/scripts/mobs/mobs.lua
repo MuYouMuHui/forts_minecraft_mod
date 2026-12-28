@@ -255,7 +255,7 @@ function M.SkinFor(rec)
     if type(rec) ~= "table" then return nil end
     local key = tostring(rec.id or "")
     local cached = M.skinCache[key]
-    if SkinAlive(cached) then return cached end
+    if SkinAlive(cached) and (rec.style ~= nil or rec.work ~= nil or cached == rec.skin) then return cached end
     local def = M.Def(rec.def)
     local style = rec.style or ((def ~= nil) and def.style or nil)
     local work = rec.work or ((def ~= nil) and def.work or nil)
@@ -1705,7 +1705,7 @@ local function NewView(rec)
     end
     MCF_Invoke(actor.Play, actor, (def ~= nil and def.anims.idle) or "idle")
     return { actor = actor, anim = def ~= nil and def.anims.idle or "idle",
-        armorKey = (type(rec.armor) == "table") and "on" or "" }
+        armorKey = (type(rec.armor) == "table") and "on" or "", skinId = skin }
 end
 --  手持贴图分级（骷髅拉弓）：rec.drawProgress 是行为层写的 0~1 进度，
 --  0 = 收弓（原贴图），>0 按三段换成 pulling_0/1/2。
@@ -1911,7 +1911,11 @@ function M.Draw(nowSec, dt)
                     end
                 end
             else
-                if view == nil then
+                if view == nil or (view.skinId ~= nil and view.skinId ~= M.SkinFor(rec)) then
+                    if view ~= nil and view.actor ~= nil then
+                        KillMobFire(view)
+                        MCF_Invoke(view.actor.Destroy, view.actor)
+                    end
                     view = NewView(rec)
                     M.views[ids[i]] = view
                 end

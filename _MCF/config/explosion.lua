@@ -121,6 +121,34 @@ MCFExplosion.config = {
         ThrowSpeed = 12,       -- 饥饿游戏扔出初速（格/秒）
         ThrowGravity = 10,
     },
+    -- 血月骷髅射出 / 血月 TNT 僵尸放置的 TNT 爆炸档
+    BMTNT = {
+        Power = 4,             -- 爆炸等级（抗性阈值 = 4×3 = 12）
+        MaxDamage = 16,        -- 爆心最大伤害
+        BreaksBlocks = true,   -- 可破坏方块
+        Radius = 2.4,          -- 伤害与破坏半径（格）
+        Fuse = 2.0,            -- 点燃引信（秒）
+        ThrowSpeed = 12,       -- 射弹定义兜底初速（格/秒）
+        ThrowGravity = 10,     -- 射弹重力（格/秒²）
+        ShotLife = 5,          -- 射出后最长寿命（秒），超时兜底爆炸
+    },
+    -- 血月骷髅射出的 TNT 爆炸档（破坏与伤害半径缩到 1 格，与僵尸放置 TNT 分开）
+    BMTNTShot = {
+        Power = 4,             -- 爆炸等级（抗性阈值 = 4×3 = 12）
+        MaxDamage = 16,        -- 爆心最大伤害
+        BreaksBlocks = true,   -- 可破坏方块
+        Radius = 1,            -- 伤害与破坏半径（格）
+        ThrowSpeed = 12,
+        ThrowGravity = 10,
+        ShotLife = 5,          -- 最长飞行寿命（秒）
+    },
+    -- 血月飞行苦力怕自爆档
+    BMCreeper = {
+        Power = 1.8,           -- 爆炸等级：拆软墙，石头墙保留
+        MaxDamage = 12,        -- 爆心最大伤害
+        BreaksBlocks = true,
+        Radius = 1.8,          -- 伤害与破坏半径（格）
+    },
 -- 苦力怕自爆（scripts/mobs/monsters.lua 的 Detonate 调用 E.Explode{kind="creeper"}）
 -- ★ 数值取位的理由（2026-12-08 两轮用户反馈"伤害太高、破坏范围太大"后下调）：
 --   · Power 1.8 —— 破坏阈值 = 1.8 × 3.0 = 5.4：泥土（0.5）/ 木板（3）/ 圆石（6→炸不掉）

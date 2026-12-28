@@ -691,7 +691,7 @@ end
 -- actor 被操控的人物（nil = 跳过）
 -- dt 秒
 -- cfg Config（全部是"格"单位）
--- ignoreInput true = 忽略本机按键，只跑重力 / 落地 / 碰撞
+-- ignoreInput true = 忽略本机按键（梯子半空保持悬挂不滑落），其余只跑重力 / 落地 / 碰撞
 function Control.Step(actor, dt, cfg, ignoreInput)
     if actor == nil or dt <= 0 then return end
 -- 外部接口显式接管过、且玩家没按键时让位
@@ -955,9 +955,10 @@ function Control.Step(actor, dt, cfg, ignoreInput)
         end
     end
 -- 3c) 梯子：身体盒压在 ladder 格上时按攀爬速度走竖向，不再交给重力
--- 按住跳跃键上爬 / 按住蹲键下滑 / 都不按就停在原处（横移照常，可以直接走开）
-    local climbingNow = false
-    if inLadder and not ignoreInput then
+-- 按住跳跃键上爬 / 按住蹲键下滑 / 都不按就停在原处；打开界面忽略按键时也挂在梯子上停住
+local climbingNow = false
+if inLadder then
+    if not ignoreInput then
         local climbUp = tonumber(cfg.ladderClimbUpSpeed) or 2.4
         local climbDown = tonumber(cfg.ladderClimbDownSpeed) or 3.2
         if jumpHeld then
@@ -974,7 +975,11 @@ function Control.Step(actor, dt, cfg, ignoreInput)
             ms.vy = 0
             climbingNow = true
         end
+    elseif not ms.grounded then
+        ms.vy = 0
+        climbingNow = true
     end
+end
 -- 3b) 击退的上抛 / 下砸：按目标高度反推初速度（v = sqrt(2*g*h)）
 -- kbLift > 0 = 炸/打上天；kbDrop > 0 = 爆心在头顶、被往下砸（360° 径向口径）
     local drop = tonumber(ms.kbDrop) or 0
@@ -1179,7 +1184,7 @@ function Control.Step(actor, dt, cfg, ignoreInput)
 -- 7) 交给状态机
     actor.grounded = ms.grounded
     actor.crouching = ms.crouching
-    actor.inLadder = (inLadder and not ignoreInput and pendingBounce == nil) or nil
+    actor.inLadder = (inLadder and pendingBounce == nil) or nil
     if actor.inLadder then
         actor.ladderClimbVy = (climbingNow and ms.vy or 0)
     else

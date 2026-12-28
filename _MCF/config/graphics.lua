@@ -14,9 +14,9 @@ Grid.QualityConfig = {
     BarIntervalMax = 25,            -- 血条 / 名称更新间隔上限（物理帧）
 -- 四个档位的具体开关与血条物理帧跟踪间隔
     Presets = {
-        [1] = { key = "Low", caveBg = false, nightMask = false, lod = false, barInterval = 15 },
-        [2] = { key = "Medium", caveBg = true, nightMask = false, lod = false, barInterval = 12 },
+        [1] = { key = "Low", caveBg = false, nightMask = true, lod = false, barInterval = 15 },
+        [2] = { key = "Medium", caveBg = true, nightMask = true, lod = false, barInterval = 12 },
         [3] = { key = "High", caveBg = true, nightMask = true, lod = false, barInterval = 10 },
-        [4] = { key = "Ultra", caveBg = true, nightMask = false, lod = false, barInterval = 5 },
+        [4] = { key = "Ultra", caveBg = true, nightMask = true, lod = false, barInterval = 5 },
     },
 }

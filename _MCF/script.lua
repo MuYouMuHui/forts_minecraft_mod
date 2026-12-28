@@ -169,6 +169,13 @@ function MCF_BmBlockPlace(params)
     local ok, applied = MCF_Invoke(Grid.Bloodmoon.OnBlockPlaceEvent, params)
     return ok and applied == true
 end
+-- 血月筑城僵尸放置点燃 TNT 共同事件入口：params = "col|row|mobId|frame|stamp"
+function MCF_BmTntPlace(params)
+    if type(Grid) ~= "table" or type(Grid.Bloodmoon) ~= "table"
+        or type(Grid.Bloodmoon.OnTntPlaceEvent) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(Grid.Bloodmoon.OnTntPlaceEvent, params)
+    return ok and applied == true
+end
 -- 血月筑城僵尸拾取方块共同事件入口：params = "mobId"
 function MCF_BmItemPickup(params)
     if type(Grid) ~= "table" or type(Grid.Bloodmoon) ~= "table"

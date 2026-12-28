@@ -405,6 +405,39 @@ function B.EvaluateOutcome()
         end
     end
 end
+-- 常规刷怪权重抽取：固定 SpawnOrder 遍历，全端在同一 batch 循环内消费共享随机池游标
+local function PickWeightedKind()
+    local cfg = B.Config()
+    local weights = (type(cfg) == "table" and type(cfg.SpawnWeights) == "table") and cfg.SpawnWeights or nil
+    local order = (type(cfg) == "table" and type(cfg.SpawnOrder) == "table") and cfg.SpawnOrder or nil
+    if weights == nil or order == nil or #order == 0 then return "bm_zombie" end
+    local total = 0
+    for i = 1, #order do
+        local w = math.floor(tonumber(weights[order[i]]) or 0)
+        if w > 0 then total = total + w end
+    end
+    if total <= 0 then return "bm_zombie" end
+    local roll = 1
+    if type(MCFRandPool) == "table" and type(MCFRandPool.TakeInt) == "function" then
+        roll = MCFRandPool.TakeInt(1, total)
+    elseif type(GetRandomInteger) == "function" then
+        local ok, v = pcall(GetRandomInteger, 1, total, "mcf bm spawn weight")
+        if ok and tonumber(v) ~= nil then roll = math.floor(tonumber(v)) end
+    end
+    for i = 1, #order do
+        local key = order[i]
+        local w = math.floor(tonumber(weights[key]) or 0)
+        if w > 0 then
+            roll = roll - w
+            if roll <= 0 then
+                if cfg.Roster[key] ~= nil then return key end
+                return "bm_zombie"
+            end
+        end
+    end
+    return "bm_zombie"
+end
+B.PickWeightedKind = PickWeightedKind
 -- 每帧推进阶段（由 mode.lua 的 Update 调；所有端确定性一致）
 function B.Update(frame)
     local st = B.Shared(false)
@@ -446,17 +479,8 @@ function B.Update(frame)
                     if vent == nil then
                         vent = vents[1 + ((seq - 1) % math.max(1, #vents))] or { col = 5, row = B.SurfaceRow(5) }
                     end
-                    local index=st.spawnedThisNight+i -- 本夜兵序
-                    local kind="bm_zombie" -- 普通兵种
-                    if (st.raidLeft or 0)>0 then
-                        kind=st.raidLeft%2==0 and "bm_sapper" or "bm_scout"
-                        st.raidLeft=st.raidLeft-1
-                    elseif index==1 then kind="bm_sapper"
-                    elseif index==2 then kind="bm_scout"
-                    elseif (phase=="bloodmoon" and index<=2+dir.BloodmoonGolemCount)
-                        or (waveNo>=dir.GolemNight and index%dir.GolemEvery==0) then kind="bm_golem"
-                    elseif index%dir.EngineerEvery==0 then kind="bm_sapper"
-                    elseif index%dir.ScoutEvery==0 then kind="bm_scout" end
+                    local kind=PickWeightedKind() -- 常规刷怪位统一按权重抽取（含突袭批次）
+                    if (st.raidLeft or 0)>0 then st.raidLeft=st.raidLeft-1 end
                     RequestSpawn(kind, vent, 1, waveNo)
                 end
                 st.lastSpawnSeq = seq

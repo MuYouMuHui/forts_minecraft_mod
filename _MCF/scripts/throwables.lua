@@ -28,6 +28,8 @@ function T.Cfg()
     cfg.Pearl = type(c.Pearl) == "table" and c.Pearl or {}
     cfg.FireCharge = type(c.FireCharge) == "table" and c.FireCharge or {}
     cfg.TNT = type(c.TNT) == "table" and c.TNT or {}
+    cfg.BMTNT = type(c.BMTNT) == "table" and c.BMTNT or {}
+    cfg.BMTNTShot = type(c.BMTNTShot) == "table" and c.BMTNTShot or {}
     cfg.WindCharge = type(c.WindCharge) == "table" and c.WindCharge or {}
     -- 三叉戟：投掷 / 插住 / 拾取参数（config/explosion.lua 的 Trident 段）
     cfg.Trident = type(c.Trident) == "table" and c.Trident or {}
@@ -451,6 +453,38 @@ local function TntExpire(rec, frame)
     -- 引信到点（空中 / 落地停留期满）：在最后位置爆炸
     FireChargeHit(rec, nil, nil)
     return true
+end
+-- 血月爆炸统一出口：ownerPid 传 0 使破坏/伤害只在房主端结算一次，dim 锁定射弹所在维度
+local function BmExplode(rec, kind)
+    if rec == nil or type(Grid) ~= "table" or type(Grid.Explosion) ~= "table"
+        or type(Grid.Explosion.Explode) ~= "function" then return false end
+    MCF_Invoke(Grid.Explosion.Explode, {
+        x = tonumber(rec.x) or 0, y = tonumber(rec.y) or 0,
+        kind = kind, ownerPid = 0, dim = math.floor(tonumber(rec.dim) or 0),
+        projId = rec.id,
+    })
+    return true
+end
+local function BmTntHitTerrain(rec, col, row)
+    return BmExplode(rec, "bm_tnt")
+end
+local function BmTntHitPlayer(rec, hit, frame)
+    return BmExplode(rec, "bm_tnt")
+end
+local function BmTntExpire(rec, frame)
+    return BmExplode(rec, "bm_tnt")
+end
+local function BmTntPrimedExpire(rec, frame)
+    return BmExplode(rec, "bm_tnt")
+end
+local function BmTntShotHitTerrain(rec, col, row)
+    return BmExplode(rec, "bm_tnt_shot")
+end
+local function BmTntShotHitPlayer(rec, hit, frame)
+    return BmExplode(rec, "bm_tnt_shot")
+end
+local function BmTntShotExpire(rec, frame)
+    return BmExplode(rec, "bm_tnt_shot")
 end
 -- 三叉戟投掷：出手时把背包条目的附魔与耐久一起挂在射弹记录上。
 -- ★ 附魔不随广播走（载荷只有 128 字节，且远端记录不需要它）：落地成掉落、
@@ -1080,6 +1114,54 @@ local function RegisterAll()
         onHitTerrain = TntHitTerrain,   -- 落地停留，等引信
         onHitPlayer = PrimedTntHitPlayer,
         onExpire = PrimedTntExpire,
+    })
+    local bmTnt = cfg.BMTNT or {}
+    R.Defs.RegisterArrow("bm_tnt", {
+        texture = "proj_tnt.png",
+        effect = "tnt_primed",
+        length = 0.7,
+        hitRadius = 0.35,
+        rotateToVelocity = false,
+        speed = Num(bmTnt.ThrowSpeed, 12, 1, 200),
+        gravity = Num(bmTnt.ThrowGravity, 10, 0, 70),
+        drag = 0,
+        life = Num(bmTnt.ShotLife, 5, 0.2, 60),
+        damage = 0, knockback = 0,
+        onHitTerrain = BmTntHitTerrain,
+        onHitPlayer = BmTntHitPlayer,
+        onExpire = BmTntExpire,
+    })
+    local bmTntShot = cfg.BMTNTShot or {}
+    R.Defs.RegisterArrow("bm_tnt_shot", {
+        texture = "proj_tnt.png",
+        effect = "tnt_primed",
+        length = 0.7,
+        hitRadius = 0.35,
+        rotateToVelocity = false,
+        speed = Num(bmTntShot.ThrowSpeed, 12, 1, 200),
+        gravity = Num(bmTntShot.ThrowGravity, 10, 0, 70),
+        drag = 0,
+        life = Num(bmTntShot.ShotLife, 5, 0.2, 60),
+        damage = 0, knockback = 0,
+        onHitTerrain = BmTntShotHitTerrain,
+        onHitPlayer = BmTntShotHitPlayer,
+        onExpire = BmTntShotExpire,
+    })
+    R.Defs.RegisterArrow("bm_tnt_primed", {
+        texture = "proj_tnt.png",
+        effect = "tnt_primed",
+        length = 0.7,
+        hitRadius = 0.35,
+        rotateToVelocity = false,
+        speed = 0.1,
+        gravity = Num(bmTnt.ThrowGravity, 10, 0, 70),
+        drag = 0,
+        life = 30,
+        damage = 0, knockback = 0,
+        pierce = true,
+        onHitTerrain = TntHitTerrain,
+        onHitPlayer = PrimedTntHitPlayer,
+        onExpire = BmTntPrimedExpire,
     })
     local tri = TridentCfg()
     R.Defs.RegisterArrow("trident", {

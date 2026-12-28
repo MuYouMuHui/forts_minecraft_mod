@@ -422,8 +422,7 @@ function B.PlaceCfg()
         CleanupOnDawn = pc.CleanupOnDawn ~= false,
     }
 end
--- 某格和"人 / 怪的身体盒"是否重叠（垫方块前必须空出来，否则会把目标卡进方块里）；
--- ignoreMobId 不为空时忽略该只怪自身（搭高往自己脚下垫块用），仍避开其他怪与玩家
+-- 某格是否与存活玩家身体盒重叠（放置方块避开玩家以免卡进方块；怪物无碰撞箱可直接穿过，不参与阻挡）
 local function BodyHitsCell(px, py, unit, up, col, row)
     local cx, cy = B.WorldOf(col, row)
     if cx == nil then return true end
@@ -444,18 +443,6 @@ function B.CellBlockedByBody(col, row, ignoreMobId)
             if type(rec) == "table" and rec.online~=false and rec.retired~=true and (rec.worldIndex or 0)==0 and rec.x and rec.y and (not rec.vitals or not rec.vitals.dead)
                 and BodyHitsCell(rec.x, rec.y, unit, up, col, row) then
                 return true
-            end
-        end
-    end
-    local box = (type(data) == "table") and data.mcfMobs or nil
-    local list = (type(box) == "table") and box.list or nil
-    if type(list) == "table" then
-        for _, rec in pairs(list) do
-            if type(rec) == "table" and rec.alive ~= false and (rec.dim or 0)==0 then
-                local isSelf = ignoreMobId ~= nil and tostring(rec.id or "") == tostring(ignoreMobId)
-                if not isSelf and BodyHitsCell(rec.x, rec.y, unit, up, col, row) then
-                    return true
-                end
             end
         end
     end

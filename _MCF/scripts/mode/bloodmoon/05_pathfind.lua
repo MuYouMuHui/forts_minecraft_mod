@@ -268,30 +268,54 @@ local function DigPairCost(s, c, r1, r2, cfg)
     if blocks == 0 then return nil end
     return cost, blocks
 end
--- 平走能直达就先走直线：地面连续、头脚净空、每步最多上 1 格台阶，且终点行必须等于目标行 tr
+-- 平走能直达就先走直线：允许沿途 1 格台阶升降与安全下落，终点行与目标行差在 OpenFieldRowSlack 内视为直达
 local function OpenField(sc, sr, tc, tr,cfg)
     local maxC = B.Cols() - 2
-    local s = { solid = {}, names = {}, surf = {}, digCost = {},up=B.UpSign(),cfg=cfg,hazard={} } -- 直达检测缓存
+    local u = B.UpSign()
+    local s = { solid = {}, names = {}, surf = {}, digCost = {},up=u,cfg=cfg,hazard={} } -- 直达检测缓存
     local dir = (tc >= sc) and 1 or -1
     local acts = {}
     local c, r = sc, sr
     local guard = 0
-    while c ~= tc and guard < cfg.MaxPlanActions do
-        guard = guard + 1
-        local nc = c + dir
-        if nc < 1 or nc > maxC then return nil end
-        if Fits(s, nc, r) and Supported(s, nc, r) then
-            acts[#acts + 1] = { c = nc, r = r, kind = "walk" }
-        elseif not CellSolid(s,c,r+2*s.up) and Fits(s,nc,r+s.up) and Supported(s,nc,r+s.up) then
-            r = r + s.up
-            acts[#acts + 1] = { c = nc, r = r, kind = "stepup" }
-        else
-            return nil
-        end
-        if s.hazard[r*4096+nc] or s.hazard[(r+s.up)*4096+nc] then return nil end
-        c = nc
+    local rowSlack = math.max(0, math.floor(tonumber(cfg.OpenFieldRowSlack) or 1))
+    local function TryPush(nc, nr, kind)
+        if not Fits(s, nc, nr) then return false end
+        if s.hazard[nr*4096+nc] or s.hazard[(nr+u)*4096+nc] then return false end
+        acts[#acts + 1] = { c = nc, r = nr, kind = kind }
+        c, r = nc, nr
+        return true
     end
-    if c ~= tc or r ~= tr or #acts == 0 then return nil end
+    while guard < cfg.MaxPlanActions do
+        if c == tc and math.abs(r - tr) <= rowSlack then break end
+        guard = guard + 1
+        local stepped = false
+        if c ~= tc then
+            local nc = c + dir
+            if nc < 1 or nc > maxC then return nil end
+            if (tr - r) * u > 0 then
+                -- 目标更高：同层有支撑优先平走，同层走不通再上 1 格台阶
+                if Supported(s, nc, r) and TryPush(nc, r, "walk") then stepped = true
+                elseif not CellSolid(s,c,r+2*u) and Supported(s, nc, r+u) and TryPush(nc, r+u, "stepup") then stepped = true end
+            elseif (tr - r) * u < 0 then
+                -- 目标更低：同层平走优先，无支撑边缘允许安全下落 1 格到支撑面
+                if Supported(s, nc, r) and TryPush(nc, r, "walk") then stepped = true
+                elseif Supported(s, nc, r-u) and TryPush(nc, r-u, "fall") then stepped = true end
+            else
+                -- 同高度：平走或上 1 格台阶
+                if Supported(s, nc, r) and TryPush(nc, r, "walk") then stepped = true
+                elseif not CellSolid(s,c,r+2*u) and Supported(s, nc, r+u) and TryPush(nc, r+u, "stepup") then stepped = true end
+            end
+        end
+        if not stepped then
+            -- 横向已对齐时，向下有支撑落点可下落到目标高度容差内
+            if (tr - r) * u < 0 then
+                local nr = r - u
+                if (Supported(s, c, nr) or math.abs(nr - tr) <= rowSlack) and TryPush(c, nr, "fall") then stepped = true end
+            end
+        end
+        if not stepped then return nil end
+    end
+    if c ~= tc or math.abs(r - tr) > rowSlack or #acts == 0 then return nil end
     return acts
 end
 -- A* 启发式桶队列：从 (sc,sr) 到 (tc,tr)，优先朝目标方向展开避免全图漫灌；

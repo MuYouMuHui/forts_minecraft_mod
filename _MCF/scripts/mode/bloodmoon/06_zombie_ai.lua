@@ -111,6 +111,7 @@ function B.RegisterMobDefs()
             MCFMob.RegisterBehavior(tag,B.ZombieBehavior)
         end
     end
+    if type(B.RegisterSpecialMobDefs) == "function" then B.RegisterSpecialMobDefs() end
     B.registeredDiff=B.DiffMul()
     B.registeredScale=scaleKey
     return true
@@ -150,16 +151,51 @@ local function DigPair(rec,st,def,f,c,r,x,y,y2,unlock)
     if blocked then st.busy=true end
     return false
 end
--- 前方同伴的最小水平间隔。同位置时序号小者先行，后排退到安全支撑面。
-local function LeadDistance(rec,dir,unit)
-    local best=math.huge -- 最近前排距离
-    for _,other in pairs(data.mcfMobs.list) do
-        if other~=rec and other.alive and other.bmTag and other.dim==rec.dim and math.abs(rec.y-other.y)<unit*0.85 then
-            local dx=(other.x-rec.x)*dir/unit -- 有向格距
-            if (dx>0 or (dx==0 and other.seq<rec.seq)) and dx<best then best=dx end
+-- 保底追击：寻路排队 / 退避 / 计划走完拿不到下一步时接管动作，保证继续移动、挖掘或必要搭高
+function B.RunFallbackChase(rec,st,def,f,c,r,tc,tr,tx,unit,up,dir,speed,walkFn,unlock,ai)
+    local front=c+dir -- 面前一列
+    local place=ai.Place or {} -- 垫方块配置
+    -- 面前脚格或头格有墙：优先挖面前两格
+    if B.SolidAt(front,r) or B.SolidAt(front,r+up) then
+        if DigPair(rec,st,def,f,c,r,front,r,r+up,unlock) then return end
+    end
+    -- 目标在近列上方且头顶压着实心块：向上挖头顶
+    if (tr-r)*up<0 and math.abs(tc-c)<=1 and B.SolidAt(c,r+up) then
+        if DigPair(rec,st,def,f,c,r,c,r+up,r+2*up,unlock) then return end
+    end
+    local slowedNow=tonumber(rec.bmSlowUntil)~=nil and tonumber(rec.bmSlowUntil)>f -- 减速状态
+    local canBuild=(not slowedNow) and rec.grounded~=false and place.Enabled~=false and B.PlaceAllowed()
+        and ((tonumber(rec.bmDirt) or 0)>0 or place.Infinite==true)
+    local frontWallBoth=B.SolidAt(front,r) and B.SolidAt(front,r+up) -- 两格高以上硬墙
+    local targetAbove=(tr-r)*up<=-2 and math.abs(tc-c)<=2 -- 接近目标列且目标在上方
+    local needTower=(targetAbove and (frontWallBoth or (tonumber(rec.stuck) or 0)>=2))
+        or (frontWallBoth and (tonumber(rec.stuck) or 0)>=4)
+    if canBuild and rec.cd<=0 and needTower then
+        local cx=B.CellCenterX(c) -- 脚下格中心 x（塔高放置要求离格中心足够近）
+        if cx and math.abs(rec.x-cx)>unit*0.12 then
+            walkFn(cx,true)
+            return
+        end
+        if B.BlockNameAt(c,r)=="" and not B.Liquid(c,r) and B.SolidAt(c,r-up) and not B.CellBlockedByBody(c,r,rec.id) then
+            rec.cd=math.max(1,math.floor((tonumber(place.Interval) or 0.6)*B.FPS))
+            rec.anim=def.anims.attack
+            if B.IsAuthority() then B.RequestBlockPlace(c,r,rec.id,{tower=true,block=B.PackPeek(rec)}) end
+            return
         end
     end
-    return best
+    -- 前方岩浆不直冲；其余情况朝玩家自由水平推进（排队期跳过同伴间距钳制，回到计划后再恢复间距）
+    if B.Liquid(front,r)=="lava" or B.Liquid(front,r+up)=="lava" then
+        rec.wantX=rec.x
+        rec.anim=def.anims.idle
+        return
+    end
+    if math.abs(tx-rec.x)>unit*0.15 then
+        walkFn(tx,true)
+        if rec.anim==def.anims.idle and math.abs((rec.wantX or rec.x)-rec.x)>unit*0.002 then rec.anim=def.anims.walk end
+    else
+        rec.wantX=rec.x
+        rec.anim=def.anims.idle
+    end
 end
 -- 将路线转换为物理意图，挖放动作只在共同事件内落地。
 function B.ZombieBehavior(rec,def,env)
@@ -168,6 +204,7 @@ function B.ZombieBehavior(rec,def,env)
     local mobScale=math.max(0.5,tonumber(rec.bmScale) or 1) -- 本怪生成时的 人数×难度 倍率
     local ai,kc=AICfg(),KindCfg(rec.tag,mobScale) -- 攻城规则与兵种属性
     local st=StateOf(rec,f) -- 按怪物编号保存的进度
+    if rec.bmTag=="bm_zombie_tnt" and type(B.TntZombiePrepare)=="function" then B.TntZombiePrepare(rec) end
     local pid,tx,ty=env.nearest() -- 目标及其脚底
     rec.targetMob = nil
     local fh = env.nearestHostile
@@ -212,24 +249,13 @@ function B.ZombieBehavior(rec,def,env)
     if st.avoid and (st.avoid.x~=c or st.avoid.y~=r or st.avoid.tc~=tc or st.avoid.tr~=tr or f>=st.avoid.untilF) then st.avoid=nil end
     if ai.Pick.Enabled and (rec.bmTag=="bm_zombie" or rec.bmTag=="bm_sapper") and rec.bmDirt<ai.Pick.MaxCarry
         and (f+rec.seq)%ai.Pick.RetryFrames==0 and B.IsAuthority() then B.RequestItemPickup(rec.id) end
-    local gap=LeadDistance(rec,dir,unit) -- 前排占位
-    local spacing=ai.Squad.Spacing -- 保留施工空间
     local step=speed*unit/B.FPS -- 每帧最大水平位移
-    -- 遵循现有物理碰撞，退后时不踏入坑洞或岩浆。
+    -- 怪物无碰撞箱可直接互相穿过：移动只做地形碰撞与速度限制，不计算同伴碰撞箱避让
     local function Walk(x,free)
         local diff=x-rec.x -- 目标差
         if math.abs(diff)<unit*0.015 then return end
         local side=diff>0 and 1 or -1 -- 行进侧
         local len=math.min(step,math.abs(diff)) -- 本帧步长
-        if not free and side==dir and rec.grounded~=false then
-            len=math.min(len,(gap-spacing)*unit)
-            if len<0 then
-                local back=c-dir -- 可后撤的支撑列
-                if not (B.SolidAt(back,r-up) or B.SolidAt(back,r-2*up)) or B.SolidAt(back,r)
-                    or B.SolidAt(back,r+up) or B.Liquid(back,r) or B.Liquid(back,r-up) then return end
-                len=math.max(-step,len)
-            end
-        end
         if math.abs(len)>0.001 then rec.wantX=rec.x+side*len;rec.anim=def.anims.walk end
     end
     if math.abs(dx)<=kc.range*unit and math.abs(ty-rec.y)<=ai.Sight.AttackDy*unit and B.LineClear(c,r,tc,tr) then
@@ -240,9 +266,11 @@ function B.ZombieBehavior(rec,def,env)
             rec.bmVictim=(type(pid) == "number") and pid or nil
             rec.bmStrike=rec.bmCharging and B.Config().Boss.chargeDamage*mobScale*B.MobScale().Dmg or kc.dmg
         end
-        if gap<spacing*0.8 or math.abs(dx)>unit*0.39 then Walk(tx) end
+        if math.abs(dx)>unit*0.39 then Walk(tx) end
         return
     end
+    if rec.bmTag=="bm_zombie_tnt" and type(B.TntZombieStep)=="function"
+        and B.TntZombieStep(rec,def,f,unit,c,r,up,dir,slowed,tx,kc.speed) then return end
     if rec.grounded==false then
         local dest=st.airX or tx -- 空中保持当前落点
         Walk(dest,true)
@@ -267,16 +295,7 @@ function B.ZombieBehavior(rec,def,env)
             return
         end
     end
-    if gap<=spacing+0.02 and gap>=0 then
-        if gap>0.30 and DigPair(rec,st,def,f,c,r,front,r,r+up,unlock) then return end
-        Walk(tx)
-        if gap<spacing-0.05 or (math.abs(dx)<unit*5 and math.abs(r-tr)<=1 and not B.SolidAt(front,r) and not B.SolidAt(front,r+up)) then
-            if nav.waiting then nav.waiting[rec.id]=nil end
-            st.progFrame,st.stuck=f,0
-            return
-        end
-    end
-    if stage>=1 and gap>=spacing and math.abs(tc-c)>1 and not B.Liquid(front,r) and not B.Liquid(front,r+up) then
+    if stage>=1 and math.abs(tc-c)>1 and not B.Liquid(front,r) and not B.Liquid(front,r+up) then
         if B.SolidAt(front,r) or B.SolidAt(front,r+up) then
             if B.SolidAt(front,r-up) and DigPair(rec,st,def,f,c,r,front,r,r+up,unlock) then
                 B.plans[rec.id]=nil
@@ -292,10 +311,7 @@ function B.ZombieBehavior(rec,def,env)
     local a=plan and B.PlanStep(plan,c,r) -- 第一个待执行动作
     if not a then
         B.plans[rec.id]=nil
-        if DigPair(rec,st,def,f,c,r,front,r,r+up,unlock) then return end
-        if c==tc and (tr-r)*up>0 and DigPair(rec,st,def,f,c,r,c,r+2*up,nil,unlock) then return end
-        if c==tc and (tr-r)*up<0 and DigPair(rec,st,def,f,c,r,c,r-up,nil,unlock) then return end
-        if math.abs(tc-c)<=1 and not B.SolidAt(front,r) and not B.SolidAt(front,r+up) and B.SolidAt(front,r-up) and not B.Liquid(front,r) then Walk(tx) end
+        B.RunFallbackChase(rec,st,def,f,c,r,tc,tr,tx,unit,up,dir,speed,Walk,unlock,ai)
         return
     end
     local key=a.kind..":"..a.c..":"..a.r -- 连续执行的动作
@@ -309,14 +325,14 @@ function B.ZombieBehavior(rec,def,env)
         or (a.kind=="dig" and st.actFrames>ai.Squad.DigTimeout)
         or (not place and a.kind~="dig" and st.stuck>ai.Squad.WalkTimeout) then
         Invalidate(rec,st,a,c,r,tc,tr,f)
-        if not DigPair(rec,st,def,f,c,r,front,r,r+up,unlock) and gap<spacing then Walk(tx) end
+        if not DigPair(rec,st,def,f,c,r,front,r,r+up,unlock) then Walk(tx) end
         return
     end
     if a.kind=="dig" then
-        if math.abs(x-rec.x)>unit*0.90 and gap>spacing then Walk(x);return end
+        if math.abs(x-rec.x)>unit*0.90 then Walk(x);return end
         if DigPair(rec,st,def,f,c,r,a.dc1,a.dr1,a.dr2,unlock) then return end
         if B.SolidAt(a.dc1,a.dr1) or (a.dr2 and B.SolidAt(a.dc2,a.dr2)) then
-            if st.busy and gap<spacing then Walk(tx) end
+            if st.busy then Walk(tx) end
             Invalidate(rec,st,a,c,r,tc,tr,f)
             return
         end
@@ -375,7 +391,7 @@ function B.OnSpawnEvent(packet)
     if tag=="bm_zombie" and dirtS=="99" then dirtS,toolS=B.RollKit() end
     local tool = tostring(toolS or "")
     if tool ~= "shovel" and tool ~= "pickaxe" and tool ~= "axe" then tool = "" end
-    local spec=rules[rules.Roster[tag]] -- 特殊兵种固定携带物
+    local spec=rules[rules.Roster[tag]] or {} -- 兵种固定携带物
     local placeCfg=(type(rules.AI.Place)=="table") and rules.AI.Place or {} -- 垫方块配置
     local infinite=placeCfg.Infinite==true -- 无限放置：随身材料按满载算且放完不扣
     local dirt = math.min(rules.AI.Pick.MaxCarry,math.max(0,math.floor(spec.dirt or tonumber(dirtS) or 0))) -- 该兵种的初始随身材料
@@ -413,6 +429,12 @@ function B.OnSpawnEvent(packet)
     for i = 1, dirt do pack[i] = "dirt" end
     rec.bmPack = pack
     rec.bmBuild = (infinite or dirt >= 2)   -- 带两块以上的才会主动搭高绕墙
+    if tag=="bm_skeleton" or tag=="bm_creeper" then
+        rec.bmDirt,rec.bmPack,rec.bmBuild=0,{},false
+    elseif tag=="bm_zombie_tnt" then
+        rec.bmTntLeft=math.max(0,math.floor(tonumber(spec.TntCount) or 1))
+        if rec.bmTntLeft<=0 then rec.skin="monster_zombie" end
+    end
     if tag == "bm_boss" and type(B.OnBossSpawned) == "function" then
         B.OnBossSpawned(rec)
     end

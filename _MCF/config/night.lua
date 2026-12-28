@@ -12,7 +12,7 @@ Grid.config.Night = {
     },
     -- 不盖夜晚黑幕与矿洞加深层的模式（模式 id -> true）：临时调试关闭黑幕用，恢复改成 false
     MaskDisabledModes = {
-        bloodmoon = true,
+        bloodmoon = false,
     },
     HoursPerDay = 24,        -- 一天的小时数 / hours per day
     HourFrames = 500,         -- 1 小时时长（帧）：25 帧=1 秒=3 游戏分钟，500 帧=20 秒 / frames per hour

@@ -671,8 +671,8 @@ local function ViewBounds(minX, maxX, minY, maxY)
     local ox, oy = Grid.originX, Grid.originY -- 网格原点
     local vx1 = ox + math.floor((minX - pad - ox) / cell) * cell -- 视野左边界
     local vx2 = ox + math.ceil((maxX + pad - ox) / cell) * cell -- 视野右边界
-    local vy1 = oy + math.floor((minY - pad - oy) / cell) * cell -- 视野下边界
-    local vy2 = oy + math.ceil((maxY + pad - oy) / cell) * cell -- 视野上边界
+    local vy1 = oy + math.floor((minY - pad - oy) / cell) * cell -- 视野上边界（minY 较小一侧）
+    local vy2 = oy + math.ceil((maxY + pad - oy) / cell) * cell -- 视野下边界（maxY 较大一侧）
     return vx1, vy1, vx2, vy2
 end
 -- 按当前相机跨度选有效瓦片边长（2 的幂，受配置 TileCells 上限约束）：小视野用小块少画屏外区域，大视野用大块少控件
@@ -829,10 +829,12 @@ end
 -- plain = true：忽略镂空与逐格矿洞透明度，并把方块夜色着色复位为原色
 -- flat = true：粗黑幕模式用——保留光镂空与方块提亮，但不叠矿洞逐格深度透明度
 ApplyTints = function(alphaByte, holes, plain, flat)
+    NM.cellAlphaFlat = (flat == true)
     if type(R) == "table" and type(R.UpdateNightTint) == "function" then
         local alphaFn = CellAlpha
         local lightList = NM.state.lights
-        local holeList = holes or BL.holeRects
+        local baseHoles = holes or BL.holeRects
+        local holeList = baseHoles
         local caveAlpha = (NM.state.cave ~= nil) and NM.state.cave.alpha or 0
         local key = plain and "off" or NightLightKey() -- 着色依赖版本
         if plain == true then
@@ -841,9 +843,20 @@ ApplyTints = function(alphaByte, holes, plain, flat)
             holeList = EMPTY_RECTS
             caveAlpha = 0
         elseif flat == true then
-            alphaFn = nil
             caveAlpha = 0
             key = key .. "|lodflat"
+        end
+        if not plain and NM.skyHoleY1 ~= nil and type(baseHoles) == "table" then
+            local skyBox = { x1 = NM.skyHoleX1, y1 = NM.skyHoleY1, x2 = NM.skyHoleX2, y2 = NM.skyHoleY2 }
+            local hk = string.format("%.0f:%.0f:%.0f:%.0f", skyBox.x1, skyBox.y1, skyBox.x2, skyBox.y2)
+            if NM.tintHolesSrc ~= baseHoles or NM.tintHolesKey ~= hk then
+                local merged = {}
+                for i = 1, #baseHoles do merged[#merged + 1] = baseHoles[i] end
+                merged[#merged + 1] = skyBox
+                NM.tintHolesCache, NM.tintHolesSrc, NM.tintHolesKey = merged, baseHoles, hk
+            end
+            holeList = NM.tintHolesCache
+            key = key .. "|sky" .. hk
         end
         R.UpdateNightTint(alphaByte, lightList, holeList, LevelAt, BL.maxLevel, key, alphaFn, caveAlpha)
     end
@@ -858,12 +871,23 @@ function NM.Prepare()
         if NM.storeWatch then Store.Drain(NM.storeWatch) end
         BL.forceReset = true
         NM.tileCache, NM.geo = nil, nil
+        NM.skyRect, NM.skyHoleY1, NM.skyHoleY2, NM.skyHoleX1, NM.skyHoleX2 = nil, nil, nil, nil, nil
         ApplyTints(0, nil, true)
         return "off"
     end
     RefreshLightMap()
     local x1, x2, y1, y2 = CameraRect() -- 同一显示帧的相机范围
     local vx1, vy1, vx2, vy2 = ViewBounds(x1, x2, y1, y2) -- 扩边后的格对齐范围
+    NM.skyRect = nil
+    NM.skyHoleY1, NM.skyHoleY2, NM.skyHoleX1, NM.skyHoleX2 = nil, nil, nil, nil
+    local skyRatio = S.skyTop
+    if type(skyRatio) == "number" and skyRatio > 0 and (tonumber(S.alpha) or 0) > 0 then
+        local h = (vy2 - vy1) * skyRatio
+        if h > 0.5 then
+            NM.skyHoleY1, NM.skyHoleY2, NM.skyHoleX1, NM.skyHoleX2 = vy1, vy1 + h, vx1, vx2
+            NM.skyRect = { x1 = vx1, y1 = vy1, x2 = vx2, y2 = vy1 + h }
+        end
+    end
     UpdateVisibleHoles(vx1, vy1, vx2, vy2)
     ApplyTints(S.alpha, BL.holeRects, nil, mode == "coarse")
     return mode, vx1, vy1, vx2, vy2, math.max(x2 - x1, y2 - y1)
@@ -883,11 +907,11 @@ local function CollectHoles(vx1, vy1, vx2, vy2)
     local i -- 矩形索引
     local lights = NM.state.lights
     for i = 1, #lights do add(lights[i]) end
--- 血月红天开洞：按相机视野顶部比例挖黑幕，只挖几何，不参与方块着色
+-- 血月红天开洞：按相机视野顶部比例挖黑幕，洞带内方块由 CellAlpha 补差
     local top = NM.state.skyTop
-    if type(top) == "number" and top > 0 then
+    if type(top) == "number" and top > 0 and (tonumber(NM.state.alpha) or 0) > 0 then
         local h = (vy2 - vy1) * top
-        if h > 0.5 then add({ x1 = vx1, y1 = vy2 - h, x2 = vx2, y2 = vy2 }) end
+        if h > 0.5 then add({ x1 = vx1, y1 = vy1, x2 = vx2, y2 = vy1 + h }) end
     end
     if BL.enabled then
         local br = BL.holeRects or {}
@@ -1026,14 +1050,27 @@ end
 -- 岩层带内的不透明格目标更深但黑幕只盖地表档，差额由方块自身着色补（见 Render.NightCellKeep）；其余格两者相同
 CellAlpha = function(col, row)
     local base = NM.state.alpha
+    local target, masked = base, base
     local cave = NM.state.cave
-    if cave == nil or RK == nil then return base, base end
-    local depth = RK.DepthClass(col, row)
-    if depth <= 0 then return base, base end
-    local target = CaveTarget(depth, cave)
-    if target <= base then return base, base end
-    if depth <= cave.cells and CellOpaque(col, row) then return target, base end
-    return target, target
+    if not NM.cellAlphaFlat and cave ~= nil and RK ~= nil then
+        local depth = RK.DepthClass(col, row)
+        if depth > 0 then
+            local t = CaveTarget(depth, cave)
+            if t > base then
+                target = t
+                if depth <= cave.cells and CellOpaque(col, row) then masked = base else masked = t end
+            end
+        end
+    end
+    local holeY1 = NM.skyHoleY1
+    if holeY1 ~= nil and target > 0 then
+        local cell = tonumber(Grid.cellSize) or 0
+        local y0 = (tonumber(Grid.originY) or 0) + row * cell
+        if y0 + cell > holeY1 and y0 < (NM.skyHoleY2 or holeY1) then
+            return target, 0
+        end
+    end
+    return target, masked
 end
 NM.CellAlpha = CellAlpha
 -- 瓦片内按分类码表合并矩形：逐行游程、上下行相同游程纵向合并（codes = 局部 T×T 分类码表）

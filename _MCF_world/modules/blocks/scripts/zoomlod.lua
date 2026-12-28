@@ -21,7 +21,7 @@ ZL.Config = {
     CaveBgOffLevel = 99,           -- 保留字段：矿洞背景改由平铺合批保留细节
     CaveBatchMinLevel = 99,        -- 保留字段：背景不再随缩放走 LOD / 平铺合批，始终逐格
     SolidBatchMinLevel = 1,        -- 从第几级缩放开始启用实心方块 2x2 合批（0 级近景逐格原贴图）
-    MaskMode = { [0] = "full", [1] = "coarse", [2] = "coarse", [3] = "off" }, -- 各级黑幕模式
+    MaskMode = { [0] = "full", [1] = "coarse", [2] = "coarse", [3] = "coarse" }, -- 各级黑幕模式
     ChunkBuildsPerFrame = 64,      -- 粗块方块单帧最多新扫描的块数（分帧铺开防卡顿）
     ControlDeletePerFrame = 1200,  -- LOD 切换时单帧最多删除的旧控件数
     ControlHidePerFrame = 400,     -- 退出 LOD 时单帧最多隐藏的粗块控件数
@@ -161,13 +161,7 @@ function ZL.Update()
     local maskModes = C.MaskMode
     local maskMode = (type(maskModes) == "table" and maskModes[level]) or nil
     if maskMode == nil then
-        if level >= 3 then
-            maskMode = "off"
-        elseif level >= 1 then
-            maskMode = "coarse"
-        else
-            maskMode = "full"
-        end
+        maskMode = (level >= 1) and "coarse" or "full"
     end
     ZL.level = level
     ZL.stride = stride

@@ -34,6 +34,7 @@ local function NewHalf(id, label)
         id = id,
         label = label,
         type = {},  -- idx -> 类型 id
+        k = {},     -- idx -> 当前夜色乘色亮度（255 = 原色）
         over = {},  -- idx -> 矿物透视盖上去的岩石贴图
         list = {},  -- idx 数组，删除只留空洞
         set = {},  -- idx -> true
@@ -122,6 +123,56 @@ local function CellOf(idx, stride)
     local col = math.floor(zero / stride)
     return col, zero - col * stride
 end
+-- 当前地面夜色的乘色亮度（255 = 白天原色）：纯本机显示换算，不写共享数据
+local function NightKNow()
+    local alpha = 0
+    local night = (type(Grid) == "table" and type(Grid.Night) == "table") and Grid.Night or nil
+    if night ~= nil and type(night.LandAlphaFor) == "function" then
+        local frame = (type(MCF) == "table" and tonumber(MCF.lastFrame)) or (type(data) == "table" and tonumber(data.mcfFrame)) or 0
+        local ok, a = MCF_Invoke(night.LandAlphaFor, frame)
+        if ok and tonumber(a) ~= nil then alpha = tonumber(a) end
+    end
+    alpha = math.max(0, math.min(255, math.floor(alpha + 0.5)))
+    return 255 - alpha
+end
+-- 给方块控件上底色乘色（静态 Tint × 夜色亮度，alpha 保持静态 Tint 原值）
+local function ApplyNightTint(half, idx, k)
+    half.k[idx] = k
+    if type(Colour) ~= "function" or type(SetControlColour) ~= "function" then return end
+    local col, row = CellOf(idx, Blocks.stride)
+    local tint = (type(Config.Tint) == "table") and Config.Tint or {}
+    local r = math.floor((tonumber(tint.r) or 255) * k / 255 + 0.5)
+    local g = math.floor((tonumber(tint.g) or 255) * k / 255 + 0.5)
+    local b = math.floor((tonumber(tint.b) or 255) * k / 255 + 0.5)
+    local a = tonumber(tint.a) or 255
+    MCF_Invoke(SetControlColour, "", Blocks.Render.ControlName(col, row), Colour(r, g, b, a))
+end
+local nightCursor = { 1, 1 }
+-- 按预算滚动刷新已建控件的夜色乘色，镜头停稳等待期间也不影响变色
+local function SweepNightTintHalf(half, slot, budget)
+    local total = #half.list
+    if total == 0 then nightCursor[slot] = 1; return end
+    local kNow = NightKNow()
+    local cursor = nightCursor[slot] or 1
+    if cursor < 1 or cursor > total then cursor = 1 end
+    local scanned = 0
+    while scanned < budget and scanned < total do
+        local idx = half.list[cursor]
+        cursor = cursor + 1
+        if cursor > total then cursor = 1 end
+        scanned = scanned + 1
+        if idx ~= nil and half.set[idx] ~= nil and half.type[idx] ~= nil and half.k[idx] ~= kNow then
+            ApplyNightTint(half, idx, kNow)
+        end
+    end
+    nightCursor[slot] = cursor
+end
+-- OnUpdate 半边由 FrameOnUpdate 扫；halfB 在未分线程时也由 FrameOnUpdate 扫
+local function SweepNightTintFrame()
+    local budget = math.floor(math.max(200, (tonumber(Config.ScanBudget) or 800) * 0.75))
+    SweepNightTintHalf(Blocks.Render.halfA, 1, budget)
+    if not Blocks.Render.SplitActive() then SweepNightTintHalf(Blocks.Render.halfB, 2, budget) end
+end
 -- 删掉一个方块控件（本半自己的）
 local function DeleteIdx(half, idx)
     local col, row = CellOf(idx, Blocks.stride)
@@ -132,6 +183,7 @@ local function DeleteIdx(half, idx)
         end
     end)
     half.type[idx] = nil
+    half.k[idx] = nil
     half.over[idx] = nil
     UntrackIdx(half, idx)
     half.count = half.count - 1
@@ -175,12 +227,7 @@ local function CreateOne(half, col, row, blockType, layer, spriteOverride)
             { x = left, y = bottom, z = z }, true)
         if ok and res ~= false then created = true end
         if created then
-            local tint = Config.Tint
-            if type(tint) == "table" and type(Colour) == "function"
-                and type(SetControlColour) == "function" then
-                local colour = Colour(tint.r or 255, tint.g or 255, tint.b or 255, tint.a or 255)
-                MCF_Invoke(SetControlColour, "", name, colour)
-            end
+            ApplyNightTint(half, Blocks.Index(col, row), NightKNow())
         end
     end)
     if not created then
@@ -413,6 +460,7 @@ function Blocks.Render.FrameOnUpdate(timeDelta)
     end
 -- 生成阶段不建控件：省下的内存留给地形/矿物数据
     if Blocks.Render.gate ~= true then return end
+    SweepNightTintFrame()
 -- 闭合空间遮罩：方块表变了就重算一次（内部按帧节流）。必须在建控件之前算好，
 -- 否则这一帧还会按旧遮罩建控件，开挖开的那一格要等下一次重建才更新。
     if Blocks.Mask ~= nil and type(Blocks.Mask.Update) == "function" then
@@ -494,6 +542,8 @@ function Blocks.Render.FrameOnDraw(timeDelta)
     if Blocks.Render.gate ~= true then return end
     if Config.SplitRender ~= true then return end
     RunHalf(Blocks.Render.halfB, Blocks.Render.viewRect)
+    local budget = math.floor(math.max(200, (tonumber(Config.ScanBudget) or 800) * 0.75))
+    SweepNightTintHalf(Blocks.Render.halfB, 2, budget)
 -- 调了几十次还是一个控件都没有：这个引擎版本的 OnDraw 不在渲染链路上，
 -- 或者跨线程建控件根本没生效 —— 退回单线程，别让半个屏幕一直是空的
     if not Blocks.Render.onDrawBroken
@@ -539,6 +589,7 @@ function Blocks.Render.Clear()
             Blocks.Render.stale[name] = 0
         end
         half.type = {}
+        half.k = {}
         half.over = {}
         half.list = {}
         half.set = {}
@@ -549,6 +600,7 @@ function Blocks.Render.Clear()
         half.created = 0
         half.deleted = 0
     end
+    nightCursor[1], nightCursor[2] = 1, 1
     Blocks.Render.viewRect = nil
     Blocks.Render.lastRect = nil
     Blocks.Render.settle = 0

@@ -46,6 +46,9 @@ function E.Cfg()
     --  苦力怕自爆的参数（幂 2.6 / 半径 2.6）：漏了这一段 E.Explode 就取不到
     --  params，会退回默认的小爆炸口径（伤害只有个位数、还不破方块）
     cfg.Creeper = type(c.Creeper) == "table" and c.Creeper or {}
+    cfg.BMTNT = type(c.BMTNT) == "table" and c.BMTNT or {}
+    cfg.BMTNTShot = type(c.BMTNTShot) == "table" and c.BMTNTShot or {}
+    cfg.BMCreeper = type(c.BMCreeper) == "table" and c.BMCreeper or {}
     return cfg
 end
 -- 当前玩法模式（读 Grid.Mode.Current；拿不到回落 survival）
@@ -151,6 +154,21 @@ local function BodyBox()
     return halfW, height
 end
 -- 表现
+-- 爆炸类型归一：保留血月 TNT / 血月苦力怕独立参数档，未知类型退回 tnt
+local function NormKind(kind)
+    if kind == "fire_charge" or kind == "wind_charge" or kind == "creeper"
+        or kind == "bm_tnt" or kind == "bm_creeper" or kind == "bm_tnt_shot" then return kind end
+    return "tnt"
+end
+local KIND_CFG_KEY = {
+    tnt = "TNT", fire_charge = "FireCharge", wind_charge = "WindCharge", creeper = "Creeper",
+    bm_tnt = "BMTNT", bm_creeper = "BMCreeper", bm_tnt_shot = "BMTNTShot",
+}
+-- 按爆炸类型取参数表
+local function KindParams(cfg, kind)
+    local p = cfg[KIND_CFG_KEY[NormKind(kind)] or "TNT"]
+    return (type(p) == "table") and p or {}
+end
 local FX_BY_KIND = {
     tnt = "effects/fx_explosion.lua",
     fire_charge = "effects/fx_explosion_small.lua",
@@ -158,6 +176,9 @@ local FX_BY_KIND = {
     --  苦力怕自爆：威力接近 TNT，表现直接复用 TNT 那套爆炸特效，
     --  只有伤害 / 半径 / 破坏阈值走 config/explosion.lua 的 Creeper 段
     creeper = "effects/fx_explosion.lua",
+    bm_tnt = "effects/fx_explosion.lua",
+    bm_tnt_shot = "effects/fx_explosion.lua",
+    bm_creeper = "effects/fx_explosion.lua",
 }
 local function SpawnFx(file, x, y)
     if type(file) ~= "string" or type(SpawnEffectEx) ~= "function" then return 0 end
@@ -520,7 +541,8 @@ end
 -- dim 可选：这次点火属于哪个维度。不传 = 本机视图维度（放置 / 打火石都在该维度发生）。
 -- ★ 延迟点火（E.Step）必须显式传进来：玩家此刻可能正在别的维度观战，
 --   用视图维度会点错世界。
-function E.Prime(col, row, ownerPid, fuseSeconds, soundEvent, dim)
+-- arrowId 可选：默认 tnt_primed；血月放置点燃 TNT 传 bm_tnt_primed 使用独立爆炸档
+function E.Prime(col, row, ownerPid, fuseSeconds, soundEvent, dim, arrowId)
     local cfg = E.Cfg()
     if cfg.Enabled ~= true then return false end
     col = math.floor(tonumber(col) or 0)
@@ -595,7 +617,7 @@ function E.Prime(col, row, ownerPid, fuseSeconds, soundEvent, dim)
 -- 跳起初速 2.2 格/秒（上正）：g = ThrowGravity(10) → 跳高 ~0.24 格，与 MC 相当
             local hop = 2.2
             local vyHop = up * hop * CellSize()
-            local okP, rec = MCF_Invoke(PJ.CreateProjectile, "tnt_primed",
+            local okP, rec = MCF_Invoke(PJ.CreateProjectile, tostring(arrowId or "tnt_primed"),
                 x, y, 0, vyHop, tonumber(ownerPid) or 0, 0, frame, nil, useDim)
             if okP and type(rec) == "table" then
 -- 每颗自己的引信（打火石 = config Fuse；连锁 = 格子哈希短引信）：
@@ -623,7 +645,7 @@ function E.Prime(col, row, ownerPid, fuseSeconds, soundEvent, dim)
     ThrowableSound("tnt", tostring(soundEvent or "ignite"), x, y)
     local key = tostring(col) .. ":" .. tostring(row)
     if blinkId ~= 0 then blinkIds[key] = blinkId end
-    return true
+    return true, spawned
 end
 -- 爆炸破坏：候选扫描 + 删除 —— **全端共同执行**的一段。
 -- ★ 与 MCF_BlockAction（玩家挖掘 / 放置）同一条可靠通道：事件本身就是请求，
@@ -640,9 +662,7 @@ local function ApplyDestruct(col, row, power, radius, kind, ownerPid, isAuthorit
     if kind == "wind_charge" then return 0 end
     if not InRange(col, row) then return 0 end
     local cfg = E.Cfg()
-    local params = cfg[kind == "fire_charge" and "FireCharge"
-        or kind == "creeper" and "Creeper" or "TNT"]
-    if type(params) ~= "table" then params = {} end
+    local params = KindParams(cfg, kind)
     if params.BreaksBlocks == false then return 0 end
     local rInt = math.floor(radius)
     local threshold = power * cfg.BreakThresholdPerPower
@@ -738,8 +758,7 @@ function E.QueueDestruct(col, row, ownerPid, kind)
         .. tostring(math.floor(tonumber(ownerPid) or 0)) .. "|"
         .. tostring(Blocks.viewDim or 0) .. "|"
         .. tostring(math.floor(col)) .. "|" .. tostring(math.floor(row)) .. "|"
-        .. ((kind == "fire_charge") and "fire_charge"
-            or (kind == "creeper") and "creeper" or "tnt")
+        .. NormKind(kind)
     if #payload > DESTRUCT_MAX_BYTES then
         KBLog("DESTRUCT FAIL payload too long len=" .. tostring(#payload))
         return false
@@ -769,16 +788,14 @@ function E.OnDestructShared(params)
         or not tonumber(dimS) or dim ~= tonumber(dimS) or dim < 0 or dim > (Dim and Dim.INDEX_MAX or 16)
         or not col or not row or col % 1 ~= 0 or row % 1 ~= 0
         or (kindS ~= "tnt" and kindS ~= "fire_charge" and kindS ~= "wind_charge"
-            and kindS ~= "creeper") then return false end
+            and kindS ~= "creeper" and kindS ~= "bm_tnt" and kindS ~= "bm_creeper" and kindS ~= "bm_tnt_shot") then return false end
     local cfg = E.Cfg()
     if cfg.Enabled ~= true then return false end
     if not MarkBoom(ownerPid, serial) or kindS == "wind_charge" then return true end
     local kind = kindS
     local key = table.concat({ "boom", Grid.Api.WorldSerial(), dim, ownerPid, serial }, "_")
-    local params2 = cfg[kind == "fire_charge" and "FireCharge"
-        or kind == "creeper" and "Creeper" or "TNT"]
-    if type(params2) ~= "table" then params2 = {} end
-    local power = Num(params2.Power, (kind == "tnt" or kind == "creeper") and 4 or 1, 0.5, 16)
+    local params2 = KindParams(cfg, kind)
+    local power = Num(params2.Power, (kind == "fire_charge" or kind == "wind_charge") and 1 or 4, 0.5, 16)
     local radius = Num(params2.Radius,
         math.min(power * cfg.RadiusPerPower, cfg.MaxRadiusCells), 0.2, cfg.MaxRadiusCells)
     local isAuthority = E.IsAuthorityFor(ownerPid)
@@ -912,17 +929,12 @@ function E.Explode(opts)
     local x = tonumber(opts.x)
     local y = tonumber(opts.y)
     if x == nil or y == nil or x ~= x or y ~= y then return false end
-    local kind = (opts.kind == "fire_charge") and "fire_charge"
-        or (opts.kind == "wind_charge") and "wind_charge"
-        or (opts.kind == "creeper") and "creeper" or "tnt"
--- ★ 配置键名是 FireCharge / WindCharge / Creeper / TNT（大写开头），kind 是小写 —— 直取 cfg[kind] 会
--- 拿到 nil（火焰弹命中当场崩、特效伤害全无）。这里做一次键名映射。
-    local params = cfg[kind == "fire_charge" and "FireCharge"
-        or kind == "wind_charge" and "WindCharge"
-        or kind == "creeper" and "Creeper" or "TNT"]
-    if type(params) ~= "table" then params = {} end
-    local power = Num(params.Power, (kind == "tnt" or kind == "creeper") and 4 or 1, 0.5, 16)
-    local maxDamage = Num(params.MaxDamage, (kind == "tnt" or kind == "creeper") and 30 or 4, 0, 1000)
+    local kind = NormKind(opts.kind)
+    local params = KindParams(cfg, kind)
+    local defPower = (kind == "fire_charge" or kind == "wind_charge") and 1 or 4
+    local defDmg = (kind == "fire_charge" or kind == "wind_charge") and 4 or 30
+    local power = Num(params.Power, defPower, 0.5, 16)
+    local maxDamage = Num(params.MaxDamage, defDmg, 0, 1000)
     local breaksBlocks = params.BreaksBlocks ~= false
 -- 击退倍率（config/explosion.lua 里按弹种配，火焰弹 = 1.3）：这里只用来
 -- 打日志对账 —— 真正的乘法在**接收端** V.OnHit 里做（那里从同一份 config 现读，
@@ -1040,7 +1052,7 @@ function E.Explode(opts)
                                 hitSource = "explosion_fire"
                             elseif kind == "wind_charge" then
                                 hitSource = "explosion_wind"
-                            elseif kind == "creeper" then
+                            elseif kind == "creeper" or kind == "bm_creeper" then
                                 hitSource = "explosion_creeper"
                             end
                             if sender ~= nil then

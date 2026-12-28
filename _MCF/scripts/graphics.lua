@@ -5,10 +5,10 @@ local G = Grid.Graphics
 local Cfg = Grid.QualityConfig or {}
 -- 兜底档位表（配置缺失时使用，与 config/graphics.lua 保持一致）
 local FALLBACK_PRESETS = {
-    [1] = { key = "Low", caveBg = false, nightMask = false, lod = false, barInterval = 15 },
-    [2] = { key = "Medium", caveBg = true, nightMask = false, lod = false, barInterval = 12 },
+    [1] = { key = "Low", caveBg = false, nightMask = true, lod = false, barInterval = 15 },
+    [2] = { key = "Medium", caveBg = true, nightMask = true, lod = false, barInterval = 12 },
     [3] = { key = "High", caveBg = true, nightMask = true, lod = false, barInterval = 10 },
-    [4] = { key = "Ultra", caveBg = true, nightMask = false, lod = false, barInterval = 5 },
+    [4] = { key = "Ultra", caveBg = true, nightMask = true, lod = false, barInterval = 5 },
 }
 -- 档位英文名（仅用于英文 ASCII 日志）
 local PRESET_NAMES = { [1] = "Low", [2] = "Medium", [3] = "High", [4] = "Ultra" }

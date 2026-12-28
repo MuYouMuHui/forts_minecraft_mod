@@ -27,12 +27,12 @@ BM.Difficulty = {
     extreme={hp=1.44,dmg=1.30,speed=1.12,reward=1.22,count=1.38,label_key="detail_opt_diff_extreme"},
     doom={hp=1.72,dmg=1.50,speed=1.18,reward=1.38,count=1.60,label_key="detail_opt_diff_doom"},
 }
--- 按夜分批出兵，预警后投放精锐。
+-- 按夜分批出兵，常规兵位按 SpawnWeights 权重抽取，预警后投放精锐。
 BM.Director = {
-    BaseCount=3, PerWaveCount=1.2, FirstNightMul=0.8,
-    BatchBase=1, BatchStepWave=4, BatchMax=2, BatchInterval=10, BatchIntervalMin=6,
+    BaseCount=8, PerWaveCount=2.0, FirstNightMul=1.0,
+    BatchBase=2, BatchStepWave=4, BatchMax=4, BatchInterval=7, BatchIntervalMin=4,
     SpawnEdgeMargin=12, BloodmoonCountMul=1.25, BloodmoonGolemCount=1,
-    MaxAlive=8, RaidWarning=5, RaidAt=0.50, RaidSize=1, GolemNight=3,
+    MaxAlive=18, RaidWarning=5, RaidAt=0.50, RaidSize=1, GolemNight=3,
     EngineerEvery=5, ScoutEvery=4, GolemEvery=9, SpawnScan=10,
 }
 -- 坡顶工坊 + 外墙外 6 格院子 + 两侧石围墙（内壁贴梯子）。
@@ -62,7 +62,27 @@ BM.Boss={
     chargeSeconds=2,chargeRange=14,chargeWarning=1.2,chargeDamage=14,
     PhaseTwo=0.66,PhaseThree=0.33,PhaseTwoDelay=0.82,PhaseThreeDelay=0.65,
 }
-BM.Roster={bm_zombie="Zombie",bm_sapper="Sapper",bm_scout="Scout",bm_golem="Golem",bm_boss="Boss"}
+BM.Skeleton={
+    hp=20,dmg=4,speed=1.0,attackInterval=1.92,attackRange=2.0,goldDrop=5,digMul=1,dirt=0,
+    TntChance=10,MaxRange=50,DrawFrames=12,CooldownFrames=48,AngleDeg=60,MaxAngleDeg=82,
+    MinSpeed=12,MaxSpeed=38,MinSpeedFloor=4,MaxFlightSeconds=6,Gravity=10,MuzzleUp=1.25,MuzzleForward=0.55,AimUp=1.0,
+    FallbackAngles={48,38,30,22,14,6},FlatMinSpeed=8,FlatMaxSpeed=55,MoveRetryFrames=15,TraceFrames=100,
+    ApproachJumpSpeed=13,ApproachJumpCooldown=20,AimCheckInterval=5,
+}
+BM.Creeper={
+    hp=20,dmg=0,speed=1.2,attackInterval=1.0,attackRange=1.2,goldDrop=5,digMul=1,dirt=0,
+    MinRange=5,MaxRange=45,MinFlightSeconds=1.2,MaxHorizSpeed=22,StuckExplodeSeconds=3,CenterLift=0.5,
+    FuseRange=2.4,FuseReachY=2.5,FuseFrames=30,MaxFallSpeed=22,BodyClearCells=2,AimLiftCells=0.3,MaxFlightFrames=250,
+}
+BM.TntZombie={
+    hp=23,dmg=4,speed=1.55,attackInterval=1.04,attackRange=1.28,goldDrop=4,digMul=1,dirt=2,
+    TntCount=1,TntFuseSeconds=2.0,TntHoldLen=0.6,HoldZ=-0.66,TntReqInterval=10,WallAheadCells=2,TntStuckFrames=12,
+}
+BM.Roster={bm_zombie="Zombie",bm_sapper="Sapper",bm_scout="Scout",bm_golem="Golem",bm_boss="Boss",
+    bm_skeleton="Skeleton",bm_creeper="Creeper",bm_zombie_tnt="TntZombie"}
+BM.SpawnWeights={bm_zombie=20,bm_zombie_tnt=20,bm_skeleton=25,bm_creeper=15,bm_sapper=8,bm_scout=7,bm_golem=5}
+-- 权重抽取的固定遍历次序（不得改用 pairs）
+BM.SpawnOrder={"bm_zombie","bm_zombie_tnt","bm_skeleton","bm_creeper","bm_sapper","bm_scout","bm_golem"}
 BM.Economy={StartingGold=60,WaveClearBonus=14,WaveClearBonusPerWave=3,BloodmoonClearBonus=32,MaxGold=9999,PriceStep=0.30,ReviveCostBase=36}
 -- 建材整包入袋，永久升级按等级计价，应急品各自冷却。
 -- 商品配置：kind = supply 建材 / buff 强化 / gear 装备 / food 补给 / item 应急
@@ -181,14 +201,15 @@ BM.AI = {
         StuckFrames = 35,     -- 连续约 1.4 秒无移动与进度推进 -> 进入绕远路脱困
         UnlockAfterFrames = 90,-- 连续约 3.6 秒仍脱困失败 -> 解除其他僵尸放置方块的锁定
         DigActiveFrames = 32, -- 距上次真正挥镐不超过该帧数视为连续挖掘中，冻结当前脱困档位不来回抖动
-        PartialRetryFrames = 25,-- 半截路走完后隔多少帧接下一截（比彻底无路的退避短，连续往前拱）
+        PartialRetryFrames = 12,-- 半截路走完后隔多少帧接下一截（比彻底无路的退避短，连续往前拱）
         MaxPlanActions = 72,  -- 一条计划最多动作数
         PlanFrames = 150,     -- 计划闲置有效期（帧）；每次沿计划推进一步都会续期，正在正常走的好路不中途作废
         MaxDigDepth = 12,      -- 地表以下最多挖多深（格），防止往地心打洞
-        SearchesPerFrame = 2, -- 同帧最多重算几条计划（给几十只怪分帧摊平）
+        SearchesPerFrame = 4, -- 同帧最多重算几条计划（给同屏怪物分帧摊平）
         MaxPlaces = 12,       -- 单条计划里最多用几块方块（再受随身方块数与背包容量限制）
-        RetryFrames = 20,     -- 彻底找不到路时的重搜退避帧数（脱困阶段切换会立即绕开退避）
-        TargetSlackCells = 2, -- 目标格横向往复容差（格），竖向容差取 max(该值, 4)，抖动不重搜
+        RetryFrames = 15,     -- 彻底找不到路时的重搜退避帧数（脱困阶段切换会立即绕开退避）
+        TargetSlackCells = 3, -- 目标格横向往复容差（格），竖向容差取 max(该值, 4)，抖动不重搜
+        OpenFieldRowSlack = 1, -- 平地直达允许的目标行容差（格），容差内尾段直接朝目标推进
         ProtectPlaced = true, -- 正常寻路不挖怪物垫的方块；仅困死解锁档允许拆其他僵尸的方块
     },
     Dig = {

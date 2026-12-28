@@ -1126,6 +1126,18 @@ local function CollectBloodmoonPlayerLights()
     return out
 end
 -- 人物 / 生物与方块同处世界层，由 _MCF_world 整块黑幕统一压暗（调试光镂空照常生效）
+-- 方块乘色用的地面夜间黑幕透明度（0-255）：与 MaskState 的 alpha 同口径，不含矿洞加深层
+function N.LandAlphaFor(frame)
+    local frameNow = tonumber(frame)
+    if C.Enabled == false or frameNow == nil then return 0 end
+    if type(data) ~= "table" or tonumber(data.mcfFrame) == nil then return 0 end
+    if LightingDisabledForView() or BedwarsFrozen() or MaskDisabledForMode() then return 0 end
+    if type(Grid) == "table" and type(Grid.Load) == "table" then
+        local Load = Grid.Load
+        if Load.shown == true and Load.userHidden ~= true and Load.timeoutHidden ~= true then return 0 end
+    end
+    return N.AlphaFor(frameNow)
+end
 -- 给 _MCF_world 方块模块每帧拉取的黑夜遮罩状态：
 -- alpha = 当前应显示的黑幕透明度（0 表示不用画）；lights = 需要镂空的世界矩形列表
 function N.MaskState()
