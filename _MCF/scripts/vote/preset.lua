@@ -103,7 +103,9 @@ function P.Apply(id)
         return false
     end
     local frame = ToInt(data.mcfFrame)
-    local round = ToInt(data.mcfWorldCount)
+    -- 预设也占一局：局号不前进的话种子永远不变，地形 / 主题每局都抽到同一份
+    local round = ToInt(data.mcfWorldCount) + 1
+    data.mcfWorldCount = round
     local seed = SeedOf(round)
     local terrainSeed, oreSeed = seed, seed
     if type(Vote) == "table" and type(Vote.DeriveSeeds) == "function" then

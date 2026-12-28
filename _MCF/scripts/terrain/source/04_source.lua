@@ -112,6 +112,9 @@ function S.GenerateSkyIslands(seed)
     local recipe = S.IslandRecipe(wanted)
     -- ★ 自然化参数：Mode.config.BedWars.Nature（字段缺省回退 Level 预设）
     local nat = SkyNature(cfg)
+    -- 本局地图主题：从随机池抽一次引擎随机（各端同序），主题的自然化覆盖合进 nat
+    local themeId, themeDef = S.SkyThemePick()
+    nat = S.SkyThemeNature(themeDef, nat)
     local wMin = math.max(3, math.floor(LNum(cfg, "IslandWidthMin", 6)))
     local wMax = math.max(wMin, math.floor(LNum(cfg, "IslandWidthMax", 18)))
     local mid = math.floor(wanted * 0.5) + 1
@@ -268,6 +271,8 @@ function S.GenerateSkyIslands(seed)
                 end
             end
         end
+        -- 主题底型 / 顶型：在已定型的随机轮廓上做纯算术改写（不消耗随机数）
+        S.SkyShapeProfile(themeDef, drop, len, w, d, d + nat.SpikeDepth)
         -- 岛底悬浮碎石规格（相对列 / 宽 / 深 / 悬空格数），落位在第二遍做
         local debris = {}
         if nat.DebrisMax > 0 then
@@ -398,10 +403,12 @@ function S.GenerateSkyIslands(seed)
         local yCap = math.max(1, math.floor(tonumber(cfg.HeightJitterMaxBlocks) or 2))
         if yOff > yCap then yOff = yCap end
         if yOff < -yCap then yOff = -yCap end
+        -- 布局高度模式：主题的纯公式偏移（镜像伙伴同值），同样受下面的床行夹取
+        yOff = yOff + S.SkyLayoutOffset(themeDef, i, wanted, up)
         local bedRow = math.floor(rows * bedRatio + yOff + 0.5)
         local d = shape.depth
-        -- 定向夹取：从床往"地下"走 d 格必须落在地图内（含尖刺余量）
-        local spikePad = math.max(1, math.floor(nat.SpikeDepth))
+        -- 定向夹取：从床往"地下"走 d 格必须落在地图内（含尖刺余量；尖底主题再加长）
+        local spikePad = math.max(1, math.floor(nat.SpikeDepth)) + S.SkySpikeExtra(themeDef)
         local bedMin, bedMax
         if up < 0 then
             bedMin = 4
@@ -473,6 +480,11 @@ function S.GenerateSkyIslands(seed)
                 end
             end
         end
+        -- 双层平台：主题启用时在平坦区上方再挂一条薄段（右侧伙伴同相对位置）
+        local deck = (type(themeDef.Layout) == "table") and themeDef.Layout.Deck or nil
+        if type(deck) == "table" and deck.Enabled == true then
+            S.SkyAddDeck(island, shape, rows, up, deck, i > mid)
+        end
     end
     -- 间隙迷你踏脚岛：只为左半间隙掷随机（i < mid），右半间隙按各自的
     -- 间隙边界居中落一份（深度数组镜像）。顶面取两侧岛平台的均值再往下
@@ -537,7 +549,8 @@ function S.GenerateSkyIslands(seed)
         .. " cells=" .. tostring(S.cellCount)
         .. " up=" .. tostring(up)
         .. " seed=" .. tostring(S.seed)
-        .. " nature=" .. tostring(nat.Level),
+        .. " nature=" .. tostring(nat.Level)
+        .. " theme=" .. tostring(themeId),
         L"[MCF] 空岛地形生成: 岛 ", #islands,
         L" 列 ", columns,
         L" 岛宽 ", islandW,
@@ -545,7 +558,8 @@ function S.GenerateSkyIslands(seed)
         L" 格 ", S.cellCount,
         L" 方向 ", up,
         L" 种子 ", S.seed,
-        L" 自然化 ", nat.Level)
+        L" 自然化 ", nat.Level,
+        L" 主题 ", themeId)
     return true
 end
 function S.IslandOf(col)  -- 某列属于哪座岛（nil = 虚空）

@@ -17,6 +17,8 @@ function BW.Prepare(detail)
 -- 保护区域：新一局先清掉（真正的中心格要等地形铺完、岛与村民都落位后才能算）
     data.mcfBWProtect = nil
     data.mcfBWSpawns = nil
+-- 地图主题：新一局先清掉上一局的抽取结果（真正的值在地形生成时抽出来写回）
+    data.mcfBWTheme = nil
 -- 出生点坐标的算法版本号：跟着坐标一起清（真正的值在 PostGenerate 写）
     data.mcfBWSpawnVer = nil
 -- 自愈重试标记也一起清：新一局的输入可能和上一局一模一样，
@@ -46,6 +48,14 @@ function BW.PostGenerate()
     if data == nil then return true end
     if BW.bedPlaced then return true end
     BW.bedPlaced = true
+-- 布点端读到的主题：和生成端 / 铺块端两条日志能对齐，装饰没换主题时直接看这里
+    local themeId = "?"
+    local src = Source()
+    if type(src) == "table" and type(src.SkyTheme) == "function" then
+        local okTheme, theme = MCF_Invoke(src.SkyTheme)
+        if okTheme and type(theme) == "table" then themeId = tostring(theme.id) end
+    end
+    LogBoth("bedwars post-generate: theme=" .. themeId, L"[MCF] 起床战争布点: 主题 ", themeId)
     data.mcfBeds = data.mcfBeds or {}
     if type(data.mcfBWBedShell) ~= "table" then data.mcfBWBedShell = {} end
     local islands = BW.Islands()
@@ -142,8 +152,9 @@ function BW.PostGenerate()
                 -- 床自身、床下基岩，还剩 8 格就是这一圈。
                 -- 只填空格 —— 台阶列的地面、已有的方块、床下基岩一律不动，
                 -- 环形自然贴着地形（外侧台阶低一格时那格就是空的，正好补上）。
+                -- 主题用床楼 / 石洞接管掩体时不包这一圈
                 local shellId = Blocks.IdOf("deepslate") or 0
-                if shellId ~= 0 and type(Blocks.Place) == "function"
+                if BW.BedShellEnabled() and shellId ~= 0 and type(Blocks.Place) == "function"
                     and type(Blocks.At) == "function" then
                     local lo = math.min(colHead, colFoot)
                     local hi = math.max(colHead, colFoot)
@@ -169,6 +180,8 @@ function BW.PostGenerate()
             end
         end
     end
+    -- 主题掩体（床楼 / 石洞）：先于发生器 / 村民 / 末影箱落位，后者的空格选址会避开墙体
+    BW.BuildBedCovers(islands)
     -- 两件事要分开记：
     -- · data.mcfBWIslands —— 每座岛一份资源发生器数据（和有没有村民无关）
     -- · data.mcfBWVillagers —— 只有家岛才有的"商店村民"（每队 1 个）
@@ -367,6 +380,7 @@ function BW.PostGenerate()
     -- 可选：在非家岛放守卫（生物模块的"主动攻击"能力，默认关闭）
     BW.SpawnGuards()
     BW.DecorateIslands()
+    BW.DecorateTheme()
     LogBoth("bedwars: beds placed " .. tostring(placed)
         .. " islands=" .. tostring(#gens) .. " shops=" .. tostring(#shops),
         L"[MCF] 起床战争: 床已布置 ", tostring(placed), L" 块，资源岛 ",

@@ -267,7 +267,7 @@ end
 -- TNT → 12）。黑曜石抗性 1200.0 仍被抗性门挡住，所以放行 ≠ 炸得动。
 -- ★ 原来是 E.Explode 里的局部函数；破坏扫描搬进共同事件后提到文件级，
 -- 让"谁能炸"这条判据只有一处（各端结果一致）。
-local function BedwarsProtected(def)
+local function BedwarsProtected(def, col, row)
     if def.name == "dirt" or def.grass == true or def.name == "grass" then
         return true
     end
@@ -275,6 +275,12 @@ local function BedwarsProtected(def)
         return true
     end
     local bw = (type(Grid) == "table") and Grid.BedWars or nil
+-- 岛体坐标判定：地面段内的格子不论材质都炸不动（各端同一份段表 → 同一批结论）
+    if col ~= nil and row ~= nil and type(bw) == "table"
+        and type(bw.IsMapBodyCell) == "function" then
+        local okBody, inBody = MCF_Invoke(bw.IsMapBodyCell, col, row)
+        if okBody and inBody == true then return true end
+    end
     if type(bw) == "table" and type(bw.StoneProtectEnabled) == "function" then
         local okSw, on = MCF_Invoke(bw.StoneProtectEnabled)
         if okSw and on == false then return false end
@@ -657,7 +663,7 @@ local function ApplyDestruct(col, row, power, radius, kind, ownerPid, isAuthorit
                         elseif (def.liquid == nil and def.category ~= "liquid")
                             and def.explosionProof ~= true
                             and (tonumber(def.resistance) or 0) < threshold
-                            and not (protectBeds and BedwarsProtected(def)) then
+                            and not (protectBeds and BedwarsProtected(def, c, r)) then
                                 local doDrop = true
                                 if useBroadcast then
                                     if isAuthority then doDrop = ExplosionDropRoll(cfg.DropChance) end

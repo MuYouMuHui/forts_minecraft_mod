@@ -5,6 +5,16 @@ local Cfg = __MCF_SCOPE.Cfg
 local LogBoth = __MCF_SCOPE.LogBoth
 local Source = __MCF_SCOPE.Source
 local GridGrid = __MCF_SCOPE.GridGrid
+-- 候选名数组里第一个已注册的方块 id（都没有返回 0）
+local function CandidateId(list)
+    if type(list) ~= "table" or type(Blocks) ~= "table"
+        or type(Blocks.IdOf) ~= "function" then return 0 end
+    for i = 1, #list do
+        local id = tonumber(Blocks.IdOf(tostring(list[i]))) or 0 -- 当前候选的 id
+        if id > 0 then return id end
+    end
+    return 0
+end
 -- ★ 空岛自然化装饰：在岛缘种树（原木柱 + 树叶团），地形生成的收尾。
 -- · 只种在岛心平坦区之外的台阶列上 —— 家岛的树在基地后方（床在岛心后退
 -- 2~3 格，树再往外），不碰前缘的村民（岛心 ±5）与铁发生器（±6）；
@@ -18,15 +28,25 @@ function BW.DecorateIslands()
     local cfg = Cfg()
     local nat = (type(cfg.Nature) == "table") and cfg.Nature or {}
     local treeCfg = (type(nat.Trees) == "table") and nat.Trees or {}
+    -- 主题的 Trees 表覆盖全局 Nature.Trees（树形 / 原木 / 树叶 / 棵数 / 树高）
+    local themeDef = BW.Theme()
+    if type(themeDef.Trees) == "table" then
+        local merged = {} -- 合并后的树木参数
+        for key, value in pairs(treeCfg) do merged[key] = value end
+        for key, value in pairs(themeDef.Trees) do merged[key] = value end
+        treeCfg = merged
+    end
     if treeCfg.Enabled == false then return true end
     if type(Blocks) ~= "table" or type(Blocks.IdOf) ~= "function"
         or type(Blocks.Place) ~= "function" then
         return true
     end
-    -- 原木 / 树叶方块：优先橡木（生物群系模块注册名带 biomes_ 前缀），
+    -- 原木 / 树叶方块：主题候选优先，其次橡木（生物群系模块注册名带 biomes_ 前缀），
     -- 找不到就按名字后缀扫一个出来，再没有就整体跳过（不影响地形）。
-    local logId = tonumber(Blocks.IdOf("biomes_oak_log")) or 0
-    local leafId = tonumber(Blocks.IdOf("biomes_oak_leaves")) or 0
+    local logId = CandidateId(treeCfg.Log)
+    local leafId = CandidateId(treeCfg.Leaves)
+    if logId == 0 then logId = tonumber(Blocks.IdOf("biomes_oak_log")) or 0 end
+    if leafId == 0 then leafId = tonumber(Blocks.IdOf("biomes_oak_leaves")) or 0 end
     if (logId == 0 or leafId == 0) and type(Blocks.byName) == "table" then
         local names = {}
         for name in pairs(Blocks.byName) do names[#names + 1] = name end
@@ -63,29 +83,48 @@ function BW.DecorateIslands()
     local trunkMin = math.max(2, math.floor(tonumber(treeCfg.TrunkMin) or 3))
     local trunkMax = math.max(trunkMin, math.floor(tonumber(treeCfg.TrunkMax) or 4))
     local minW = math.max(5, math.floor(tonumber(treeCfg.MinIslandWidth) or 7))
-    -- 种一棵：relCol 是岛内相对列（0 起），返回是否种上
+    -- 种一棵：relCol 是岛内相对列（0 起），返回是否种上。
+    -- round = 树干 + 3 宽叶排 + 1 格叶顶；conical = 树干 + 自上而下 1 / 3 / 5 宽三层叶。
+    -- 全部落点先验一遍：越界或已占用则整棵不要（不压双层平台 / 楼）
+    local conical = tostring(treeCfg.Shape) == "conical" -- 是否锥形树
     local function PlantTree(island, relCol, trunkH)
         if type(island) ~= "table" or type(island.top) ~= "table" then return false end
         local col = island.colMin + relCol
         local surface = tonumber(island.top[col])
         if surface == nil then return false end
-        -- 树干 + 树叶全部落点先验一遍：越界一棵不要
         local topRow = surface + up * trunkH
-        local leafTop = topRow + up
+        local half = conical and 2 or 1 -- 树冠半宽
         if topRow < 0 or topRow > rows - 1 then return false end
-        if leafTop < 0 or leafTop > rows - 1 then return false end
-        if col - 1 < 0 or col + 1 > columns - 1 then return false end
-        -- 树干（地表往上 trunkH-1 格；最顶那格留给树叶团）
+        if col - half < 0 or col + half > columns - 1 then return false end
+        local jobs = {} -- 待落格 { col, row, id }
+        -- 树干（地表往上 trunkH-1 格；最顶那格留给树叶）
         for k = 1, trunkH - 1 do
-            local row = surface + up * k
-            if row < 0 or row > rows - 1 then return false end
-            Blocks.Place(col, row, logId)
+            jobs[#jobs + 1] = { col = col, row = surface + up * k, id = logId }
         end
-        -- 树叶团：下排 3 宽（盖住树顶），上排 1 格收圆 —— 2D 侧视小树
-        Blocks.Place(col - 1, topRow, leafId)
-        Blocks.Place(col, topRow, leafId)
-        Blocks.Place(col + 1, topRow, leafId)
-        Blocks.Place(col, leafTop, leafId)
+        if conical then
+            for layer = 0, 2 do
+                local r = topRow - up * layer -- 本层行号
+                for dx = -layer, layer do
+                    if not (dx == 0 and layer > 0) then
+                        jobs[#jobs + 1] = { col = col + dx, row = r, id = leafId }
+                    end
+                end
+            end
+        else
+            -- 树叶团：下排 3 宽（盖住树顶），上排 1 格收圆 —— 2D 侧视小树
+            jobs[#jobs + 1] = { col = col - 1, row = topRow, id = leafId }
+            jobs[#jobs + 1] = { col = col, row = topRow, id = leafId }
+            jobs[#jobs + 1] = { col = col + 1, row = topRow, id = leafId }
+            jobs[#jobs + 1] = { col = col, row = topRow + up, id = leafId }
+        end
+        for j = 1, #jobs do
+            local job = jobs[j]
+            if job.row < 0 or job.row > rows - 1
+                or (Blocks.At(job.col, job.row) or 0) ~= 0 then return false end
+        end
+        for j = 1, #jobs do
+            Blocks.Place(jobs[j].col, jobs[j].row, jobs[j].id)
+        end
         return true
     end
     local islands = src.islands
@@ -420,15 +459,17 @@ function BW.IsBedBlockName(name)
     return string.find(name, "_bed_", 1, true) ~= nil
 end
 -- 这一格现在允不允许破坏；返回 nil = 允许，字符串 = 拒绝原因。
--- 与 BW.BreakRule 的区别：这里只做"方块种类"这一层，
+-- 与 BW.BreakRule 的区别：这里只做"方块种类 / 所在格"这一层，
 -- 不含"同队床不可拆"这类需要共同坐标表的判断 —— 那个留在 BreakRule 里。
 -- 床不在这里判：只许拆对方的床，床的归属要查共同坐标表，
 -- 交给 BW.BreakRule；这里再拦一刀会把对方床也一起拦死。
-function BW.BreakBlockedByKind(def)
+-- col / row 给出时再加一道岛体坐标判定（主题岛体不论材质都不许破坏）
+function BW.BreakBlockedByKind(def, col, row)
     if not BW.BreakRuleEnabled() then return nil end
     if type(def) ~= "table" then return nil end
     if BW.IsGrassBlock(def) then return "bedwars_no_break_grass" end
     if BW.IsSoilBlock(def) then return "bedwars_no_break_soil" end
+    if col ~= nil and row ~= nil and BW.IsMapBodyCell(col, row) then return "bedwars_protected" end
 -- 石头类（需求）：手动挖 / 爆炸 / 外部模组 API 三条路都从这一个判据拦。
 -- ★ 用 StoneProtected 而不是 IsStoneBlock：深板岩 / 黑曜石已在豁免名单里放行。
     if BW.StoneProtectEnabled() and BW.StoneProtected(def) then
@@ -519,6 +560,8 @@ function BW.BreakRule(col, row, def)
 -- 2) 泥土 / 草方块：不允许破坏
     if BW.IsGrassBlock(def) then return "bedwars_no_break_grass" end
     if BW.IsSoilBlock(def) then return "bedwars_no_break_soil" end
+-- 2.5) 岛体：生成出来的地面段内的格子不论材质都不许破坏（玩家自己放的同类方块不受影响）
+    if BW.IsMapBodyCell(col, row) then return "bedwars_protected" end
 -- 3) 石头类：不允许破坏（需求：TNT 和玩家都拆不动石头方块）
 -- ★ 深板岩 / 黑曜石走豁免名单放行（StoneProtected），石头依旧拦死
     if BW.StoneProtectEnabled() and BW.StoneProtected(def) then
@@ -554,7 +597,7 @@ function BW.OnBlockBreak(ctx)
         if okFind then def = found end
     end
     if type(def) == "table" and BW.IsBedBlockName(def.name) then return end
-    if BW.BreakBlockedByKind(def) ~= nil then
+    if BW.BreakBlockedByKind(def, ctx.col, ctx.row) ~= nil then
         ctx.cancelled = true
     end
 end

@@ -380,7 +380,15 @@ MCFActors.Settings.HoldAssets = {
     ["ench_book_breach"] = true,
     ["ench_book_wind_burst"] = true,
 }
-
+-- 16 色混凝土：手持图由 tools/build_concrete_assets.py 生成
+do
+    local colors = { "white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray",
+        "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black" }
+    local i -- 颜色下标
+    for i = 1, #colors do
+        MCFActors.Settings.HoldAssets[colors[i] .. "_concrete"] = true
+    end
+end
 -- 药水与酿造材料（modules/potions 生成，勿手改）
 local POTION_HOLD = {}
 do

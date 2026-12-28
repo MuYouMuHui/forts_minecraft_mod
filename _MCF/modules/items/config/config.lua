@@ -293,6 +293,87 @@ MCFItems.Config = {
             sprite = "MCF_ICON_MELON", blockIcon = "MCF_ICON_MELON",
             description = "草地上自然生长与蔓延的绿色方块，普通挖掘掉落 3~7 个西瓜片，精准采集掉方块本身。",
         },
+-- 16 色混凝土：颜色纯正的硬质建材，用镐采集
+        white_concrete = {
+            label = "白色混凝土", maxStack = 64, category = "block",
+            sprite = "MCF_ICON_WHITE_CONCRETE", blockIcon = "MCF_ICON_WHITE_CONCRETE",
+            description = "颜色纯正的硬质建材方块，用镐采集。",
+        },
+        orange_concrete = {
+            label = "橙色混凝土", maxStack = 64, category = "block",
+            sprite = "MCF_ICON_ORANGE_CONCRETE", blockIcon = "MCF_ICON_ORANGE_CONCRETE",
+            description = "颜色纯正的硬质建材方块，用镐采集。",
+        },
+        magenta_concrete = {
+            label = "品红色混凝土", maxStack = 64, category = "block",
+            sprite = "MCF_ICON_MAGENTA_CONCRETE", blockIcon = "MCF_ICON_MAGENTA_CONCRETE",
+            description = "颜色纯正的硬质建材方块，用镐采集。",
+        },
+        light_blue_concrete = {
+            label = "淡蓝色混凝土", maxStack = 64, category = "block",
+            sprite = "MCF_ICON_LIGHT_BLUE_CONCRETE", blockIcon = "MCF_ICON_LIGHT_BLUE_CONCRETE",
+            description = "颜色纯正的硬质建材方块，用镐采集。",
+        },
+        yellow_concrete = {
+            label = "黄色混凝土", maxStack = 64, category = "block",
+            sprite = "MCF_ICON_YELLOW_CONCRETE", blockIcon = "MCF_ICON_YELLOW_CONCRETE",
+            description = "颜色纯正的硬质建材方块，用镐采集。",
+        },
+        lime_concrete = {
+            label = "黄绿色混凝土", maxStack = 64, category = "block",
+            sprite = "MCF_ICON_LIME_CONCRETE", blockIcon = "MCF_ICON_LIME_CONCRETE",
+            description = "颜色纯正的硬质建材方块，用镐采集。",
+        },
+        pink_concrete = {
+            label = "粉红色混凝土", maxStack = 64, category = "block",
+            sprite = "MCF_ICON_PINK_CONCRETE", blockIcon = "MCF_ICON_PINK_CONCRETE",
+            description = "颜色纯正的硬质建材方块，用镐采集。",
+        },
+        gray_concrete = {
+            label = "灰色混凝土", maxStack = 64, category = "block",
+            sprite = "MCF_ICON_GRAY_CONCRETE", blockIcon = "MCF_ICON_GRAY_CONCRETE",
+            description = "颜色纯正的硬质建材方块，用镐采集。",
+        },
+        light_gray_concrete = {
+            label = "淡灰色混凝土", maxStack = 64, category = "block",
+            sprite = "MCF_ICON_LIGHT_GRAY_CONCRETE", blockIcon = "MCF_ICON_LIGHT_GRAY_CONCRETE",
+            description = "颜色纯正的硬质建材方块，用镐采集。",
+        },
+        cyan_concrete = {
+            label = "青色混凝土", maxStack = 64, category = "block",
+            sprite = "MCF_ICON_CYAN_CONCRETE", blockIcon = "MCF_ICON_CYAN_CONCRETE",
+            description = "颜色纯正的硬质建材方块，用镐采集。",
+        },
+        purple_concrete = {
+            label = "紫色混凝土", maxStack = 64, category = "block",
+            sprite = "MCF_ICON_PURPLE_CONCRETE", blockIcon = "MCF_ICON_PURPLE_CONCRETE",
+            description = "颜色纯正的硬质建材方块，用镐采集。",
+        },
+        blue_concrete = {
+            label = "蓝色混凝土", maxStack = 64, category = "block",
+            sprite = "MCF_ICON_BLUE_CONCRETE", blockIcon = "MCF_ICON_BLUE_CONCRETE",
+            description = "颜色纯正的硬质建材方块，用镐采集。",
+        },
+        brown_concrete = {
+            label = "棕色混凝土", maxStack = 64, category = "block",
+            sprite = "MCF_ICON_BROWN_CONCRETE", blockIcon = "MCF_ICON_BROWN_CONCRETE",
+            description = "颜色纯正的硬质建材方块，用镐采集。",
+        },
+        green_concrete = {
+            label = "绿色混凝土", maxStack = 64, category = "block",
+            sprite = "MCF_ICON_GREEN_CONCRETE", blockIcon = "MCF_ICON_GREEN_CONCRETE",
+            description = "颜色纯正的硬质建材方块，用镐采集。",
+        },
+        red_concrete = {
+            label = "红色混凝土", maxStack = 64, category = "block",
+            sprite = "MCF_ICON_RED_CONCRETE", blockIcon = "MCF_ICON_RED_CONCRETE",
+            description = "颜色纯正的硬质建材方块，用镐采集。",
+        },
+        black_concrete = {
+            label = "黑色混凝土", maxStack = 64, category = "block",
+            sprite = "MCF_ICON_BLACK_CONCRETE", blockIcon = "MCF_ICON_BLACK_CONCRETE",
+            description = "颜色纯正的硬质建材方块，用镐采集。",
+        },
         gold_block = {
             label = "金块", maxStack = 64, category = "metal",
             description = "9 个金锭压成一块，也能拆回 9 个金锭。",

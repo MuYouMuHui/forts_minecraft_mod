@@ -429,6 +429,12 @@ for i = 1, #BIOME_ICON do
             "biomes_" .. BIOME_ICON[i] .. "_" .. BIOME_KINDS[k]
     end
 end
+-- 16 色混凝土：等距物品图标（世界贴图登记见下方 MCF_BLOCK_*_CONCRETE）
+local CONCRETE_COLORS = { "white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray",
+    "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black" }
+for i = 1, #CONCRETE_COLORS do
+    ICON_BLOCKS[#ICON_BLOCKS + 1] = CONCRETE_COLORS[i] .. "_concrete"
+end
 local iconCount = 0
 for i = 1, #ICON_BLOCKS do
     local name = ICON_BLOCKS[i]
@@ -703,6 +709,12 @@ RegisterSprite("MCF_BLOCK_BREWING_STAND", "/ui/block/brewing_stand.png")
 RegisterSprite("MCF_BLOCK_LADDER", "/ui/block/ladder.png")
 RegisterSprite("MCF_BLOCK_PUMPKIN", "/ui/block/pumpkin.png")
 RegisterSprite("MCF_BLOCK_MELON", "/ui/block/melon.png")
+-- 16 色混凝土：世界贴图（物品图标走上面 ICON_BLOCKS 的等距立方体）
+for i = 1, #CONCRETE_COLORS do
+    local colorName = CONCRETE_COLORS[i] -- 当前颜色名
+    RegisterSprite("MCF_BLOCK_" .. string.upper(colorName) .. "_CONCRETE",
+        "/ui/block/" .. colorName .. "_concrete.png")
+end
 -- 沙子 / 玻璃：药水材料，同时也是可放置方块
 RegisterSprite("MCF_BLOCK_SAND", "/ui/block/sand.png")
 RegisterSprite("MCF_BLOCK_GLASS", "/ui/block/glass.png")

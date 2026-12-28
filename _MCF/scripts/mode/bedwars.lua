@@ -8,3 +8,4 @@ SID.Load("scripts/mode/bedwars/03_generate.lua")         -- 开局生成（Prepa
 SID.Load("scripts/mode/bedwars/04_decorate_rules.lua")   -- 装饰、守卫、方块破坏规则
 SID.Load("scripts/mode/bedwars/05_notify_subtitle.lua")  -- 破坏提示与屏幕字幕
 SID.Load("scripts/mode/bedwars/06_bed_lifecycle.lua")    -- 拆床判负 / 虚空判死 / 帧循环
+SID.Load("scripts/mode/bedwars/07_theme_decor.lua")      -- 地图主题装饰 / 岛体坐标保护

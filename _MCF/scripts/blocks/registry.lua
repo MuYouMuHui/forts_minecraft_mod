@@ -876,6 +876,29 @@ if Blocks.byName["melon"] == nil then
         drop = { item = "melon_slice", count = { 3, 7 } },
     })
 end
+-- 16 色混凝土：城市主题的建材，按固定顺序追加在末尾（顺序即自动 id 顺序）
+do
+    local colors = { "white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray",
+        "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black" }
+    for i = 1, #colors do
+        local colorName = colors[i] -- 当前颜色名
+        if Blocks.byName[colorName .. "_concrete"] == nil then
+            Blocks.AutoRegister({
+                name = colorName .. "_concrete",
+                sprite = "MCF_BLOCK_" .. string.upper(colorName) .. "_CONCRETE",
+                hardness = 1.8,
+                resistance = 1.8,
+                material = "stone",
+                category = "block",
+                tool = "pickaxe",
+                tier = 0,
+                solid = true,
+                solidHeight = 1,
+                drop = colorName .. "_concrete",
+            })
+        end
+    end
+end
 -- 接线到统一注册器 ----------------------------------------------------------
 -- 外部模组写 mcf_register_block{ id="mymod:marble", hardness=2.5 } 之后，
 -- 内容落到这里，变成一个真正的方块类型（自动分配数字 id，同名幂等）。

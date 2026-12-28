@@ -20,10 +20,18 @@ function Terrain.Sample.BuildContext(cells)
     local stoneId = Blocks.IdOf("stone")
 -- 没登记石头就退回土块，否则 Blocks.Place(..., 0) 会直接不放方块，留下大片空洞
     if stoneId == 0 then stoneId = dirtId end
--- 这一列该用哪种草皮：群系模组按列给了不同的草方块
+    local skyPal = nil -- 空岛主题调色板（数字 id 表；非空岛 / 主题没配为 nil）
+-- 主题给了就用主题方块，否则用默认方块
+    local function Pick(themeId, fallback)
+        local id = tonumber(themeId) or 0
+        if id > 0 then return id end
+        return fallback
+    end
+-- 这一列该用哪种草皮：空岛主题地表优先，其次群系模组按列给的草方块
     local function GrassFor(col)
         local id = Terrain.Sample.GrassFor(col)
-        if id == 0 or id == nil then return grassId end
+        if id == 0 or id == nil then id = grassId end
+        if skyPal ~= nil then return Pick(skyPal.Surface, id) end
         return id
     end
 -- ★ 空岛（起床战争）模式：岛体只有 5~8 格厚，任何"往下延伸"的东西都会毁掉造型，
@@ -32,6 +40,26 @@ function Terrain.Sample.BuildContext(cells)
     if Terrain.Source ~= nil and type(Terrain.Source.IsSky) == "function" then
         local okSky, isSky = MCF_Invoke(Terrain.Source.IsSky)
         skyMode = okSky and isSky == true
+    end
+    if skyMode and Terrain.Source ~= nil and type(Terrain.Source.SkyPalette) == "function" then
+        local okPal, pal = MCF_Invoke(Terrain.Source.SkyPalette)
+        if okPal and type(pal) == "table" then skyPal = pal end
+    end
+-- 铺块端只认一次调色板：把主题和四个角色的 id 打出来，主题没生效时一眼能对上
+    if skyPal ~= nil then
+        local Util = __MCF_SCOPE.Util
+        if type(Util) == "table" and type(Util.LogBoth) == "function" then
+            MCF_Invoke(Util.LogBoth, "sky palette: theme=" .. tostring(skyPal.id)
+                .. " surface=" .. tostring(skyPal.Surface)
+                .. " soil=" .. tostring(skyPal.Soil)
+                .. " rock=" .. tostring(skyPal.Rock)
+                .. " deep=" .. tostring(skyPal.RockDeep),
+                L"[MCF] 空岛调色板: 主题 ", tostring(skyPal.id),
+                L" 地表 ", tostring(skyPal.Surface),
+                L" 泥土 ", tostring(skyPal.Soil),
+                L" 岩石 ", tostring(skyPal.Rock),
+                L" 深层 ", tostring(skyPal.RockDeep))
+        end
     end
     local skyStep = __MCF_SCOPE.ComputeSkyStep(cells)
 -- 探针和"顶点中位数"是两个独立判据：
@@ -558,7 +586,9 @@ function Terrain.Sample.BuildContext(cells)
                     local lastDeep = false
                     for r = 1, runCount do
                         local run = runs[r]
-                        local runOffset = math.abs(run.startRow - firstRow)
+                            local runOffset = math.abs(run.startRow - firstRow)
+    -- 双层平台段自成地层：土层从平台顶格起算
+                            if run.deck == true then runOffset = 0 end
     -- 这一段是否真的落到填充区的底部。只有落到底的那一段才在
     -- 段底铺基岩；浮空岛/洞穴下方还有补底深板岩的段不能铺，
     -- 否则会在半空多出一条基岩带。
@@ -611,7 +641,7 @@ function Terrain.Sample.BuildContext(cells)
                                 if caveCell == 2 then
                                     cavePlaced = cavePlaced + 1
                                 else
-                                    Blocks.Place(col, cellRow, dirtId, "dirt")
+                                    Blocks.Place(col, cellRow, Pick(skyPal and skyPal.Soil, dirtId), "dirt")
                                     dirtPlaced = dirtPlaced + 1
                                 end
                                 lastDeep = false
@@ -671,7 +701,7 @@ function Terrain.Sample.BuildContext(cells)
                                         waterPlaced = waterPlaced + 1
                                         lastDeep = false
                                     else
-                                        Blocks.Place(col, cellRow, stoneId, "stone")
+                                        Blocks.Place(col, cellRow, Pick(skyPal and skyPal.Rock, stoneId), "stone")
                                         stonePlaced = stonePlaced + 1
                                         lastDeep = false
                                     end
@@ -686,7 +716,8 @@ function Terrain.Sample.BuildContext(cells)
                                         lavaPlaced = lavaPlaced + 1
                                         lastDeep = true
                                     else
-                                        Blocks.Place(col, cellRow, lastDeep and deepslateId or deepslateTopId, "deepslate")
+                                        Blocks.Place(col, cellRow,
+                                            Pick(skyPal and skyPal.RockDeep, lastDeep and deepslateId or deepslateTopId), "deepslate")
                                         deepPlaced = deepPlaced + 1
                                         lastDeep = true
                                     end

@@ -20,6 +20,7 @@ __MCF_SCOPE.SID.Load("config/graphics.lua")  -- 画质档位配置（默认高�
 __MCF_SCOPE.SID.Load("config/dim.lua")  -- 其他维度启用策略（模式禁用 / 手动禁用）
 __MCF_SCOPE.SID.Load("config/vote.lua")  -- 投票公共参数（时长 / 兼容旧字段）
 __MCF_SCOPE.SID.Load("config/mode.lua")  -- 玩法模式 + 详情分组 + 快速发育（纯数据，投票界面真源）
+__MCF_SCOPE.SID.Load("config/bedwars_themes.lua")  -- 起床战争地图主题表（纯数据，挂在 Mode.config.BedWars）
 __MCF_SCOPE.SID.Load("config/bloodmoon.lua")  -- 血月筑城数值表（纯数据，挂到 Mode.config.Bloodmoon.config）
 __MCF_SCOPE.SID.Load("config/experience.lua")  -- 起床战争经验系统参数（纯数据）
 __MCF_SCOPE.SID.Load("config/bedwars_shop.lua")  -- 村民商店商品表（纯数据）

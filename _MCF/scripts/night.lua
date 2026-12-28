@@ -1328,10 +1328,28 @@ local function SkyDimFlat(dim)
     if key == "end" then return SkyOpt("End") end
     return nil
 end
+-- 床战地图主题的固定天空：主题配了 Sky 才有，返回 (键, 特效文件)。
+-- 特效文件由 tools/gen_bedwars_theme_sky.py 按主题表烘焙；文件缺失时回退白昼色
+local function SkyThemeFlat()
+    if type(Terrain) ~= "table" or type(Terrain.Source) ~= "table"
+        or type(Terrain.Source.SkyTheme) ~= "function" then return nil end
+    local okT, theme = MCF_Invoke(Terrain.Source.SkyTheme)
+    if not okT or type(theme) ~= "table" or type(theme.def) ~= "table"
+        or type(theme.def.Sky) ~= "table" then return nil end
+    local id = tostring(theme.id or "") -- 主题 id
+    if id == "" then return nil end
+    return "bw_" .. id, "effects/mcf_bw_sky_" .. id .. ".lua"
+end
 -- 当前帧"肉眼可见"的天空目标色（未做黑幕补偿）：返回 r,g,b（0-255）
 function N.SkyTargetFor(frame, dim)
     local flat = SkyDimFlat(dim)
     if flat ~= nil then return SkyTriple(flat, SKY_ZERO) end
+-- 床战主题固定色：主世界 + 床战时优先（纯本机表现，只读共享主题字段）
+    if dim == 0 and BedwarsFrozen() and SkyThemeFlat() ~= nil
+        and type(Terrain.Source.SkyThemeSky) == "function" then
+        local okT, themeSky = MCF_Invoke(Terrain.Source.SkyThemeSky)
+        if okT and type(themeSky) == "table" then return SkyTriple(themeSky, SKY_DEFAULTS.Day) end
+    end
     local h = ClockHourFloat(frame)
     if h == nil then
         return SkyTriple(SkyOpt("Day"), SKY_DEFAULTS.Day)
@@ -1469,12 +1487,12 @@ function N.UpdateSky(frame, timeDelta)
     local w, h = cols * cell, rows * cell
     local cx, cy = ox + w * 0.5, oy + h * 0.5
     local dimKey = SkyDimKey(ViewDim())
-    local function SpawnFlat(key, label)
+    local function SpawnFlat(key, label, file)
         if skyFx.id ~= nil and skyFx.mode == "flat" and skyFx.key == key
             and skyFx.cx == cx and skyFx.cy == cy then
-            return
+            return true
         end
-        local newId = FxSpawn(SKY_FX_PREFIX .. key .. ".lua", cx, cy)
+        local newId = FxSpawn(file or (SKY_FX_PREFIX .. key .. ".lua"), cx, cy)
         if newId ~= nil then
             FxCancel(skyFx.id)
             skyFx.id = newId
@@ -1485,7 +1503,9 @@ function N.UpdateSky(frame, timeDelta)
             skyFx.lastFrame, skyFx.lastStep = nil, nil
             ClearStarFx()
             LogSky("night sky flat=" .. tostring(label) .. " id=" .. tostring(newId))
+            return true
         end
+        return false
     end
     -- 下界 / 末地：固定色，只在换维度时生成一次
     if dimKey ~= nil then
@@ -1493,8 +1513,10 @@ function N.UpdateSky(frame, timeDelta)
         ClearStarFx()
         return
     end
--- 起床战争：时间冻结在 12:00 正午，天空固定为白昼色（不播整日循环动画）
+-- 起床战争：时间冻结在 12:00 正午，天空固定；主题配了固定色就用主题特效，缺失回退白昼色
     if BedwarsFrozen() then
+        local themeKey, themeFile = SkyThemeFlat()
+        if themeKey ~= nil and SpawnFlat(themeKey, themeKey, themeFile) then return end
         SpawnFlat("day", "bedwars_noon")
         return
     end
