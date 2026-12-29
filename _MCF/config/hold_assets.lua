@@ -4,6 +4,9 @@
 MCFActors = MCFActors or {}
 MCFActors.Settings = MCFActors.Settings or {}
 MCFActors.Settings.HoldAssets = {
+    ["leather"] = true,
+    ["nether_brick"] = true,
+    ["jack_o_lantern"] = true,
     ["acacia_planks"] = true,
     ["ancient_debris"] = true,
     ["apple"] = true,

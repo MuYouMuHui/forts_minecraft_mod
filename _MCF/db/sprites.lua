@@ -207,6 +207,8 @@ local ITEM_SPRITES = {
     "torch",
 -- 梯子：平面物品图标（世界贴图另走 MCF_BLOCK_LADDER）
     "ladder",
+-- 皮革 / 下界砖：平面材料图标
+    "leather", "nether_brick",
 }
 for i = 1, #ITEM_SPRITES do
     local itemName = ITEM_SPRITES[i]
@@ -411,7 +413,7 @@ local ICON_BLOCKS = {
 -- （装载期会刷 "Error: loading texture MCF_ICON_COBWEB.jpg"）
     "sand", "glass", "cobweb", "slime_block", "brewing_stand",
 -- 冰：可放置方块，物品图标要等距立方体
-    "ice", "pumpkin", "melon",
+    "ice", "pumpkin", "melon", "jack_o_lantern",
 -- 浅层矿
     "coal_ore", "copper_ore", "iron_ore", "gold_ore",
     "redstone_ore", "lapis_ore", "diamond_ore", "emerald_ore",
@@ -708,6 +710,7 @@ RegisterSprite("MCF_BLOCK_BREWING_STAND", "/ui/block/brewing_stand.png")
 -- 梯子：可穿透的攀爬方块（世界贴图是整格梯子，物品图标走下面的 ITEM_SPRITES 平面图）
 RegisterSprite("MCF_BLOCK_LADDER", "/ui/block/ladder.png")
 RegisterSprite("MCF_BLOCK_PUMPKIN", "/ui/block/pumpkin.png")
+RegisterSprite("MCF_BLOCK_JACK_O_LANTERN", "/ui/block/jack_o_lantern.png")
 RegisterSprite("MCF_BLOCK_MELON", "/ui/block/melon.png")
 -- 16 色混凝土：世界贴图（物品图标走上面 ICON_BLOCKS 的等距立方体）
 for i = 1, #CONCRETE_COLORS do

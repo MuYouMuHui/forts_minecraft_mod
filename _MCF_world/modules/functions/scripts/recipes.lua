@@ -619,6 +619,26 @@ function R.RegisterDefaults()
             fuelCount = 1,
         })
     end
+    AddCraft({
+        id = "craft_jack_o_lantern",
+        output = { item = "jack_o_lantern", count = 1 },
+        ingredients = { { item = "pumpkin", count = 1 }, { item = "torch", count = 1 } },
+        category = "functional",
+    })
+    AddCraft({
+        id = "craft_nether_bricks",
+        output = { item = "nether_bricks", count = 1 },
+        pattern = { "NN", "NN" },
+        key = { N = { item = "nether_brick" } },
+        category = "block",
+    })
+    AddSmelt({
+        id = "smelt_netherrack_brick",
+        input = "netherrack",
+        output = "nether_brick",
+        fuel = "coal",
+        fuelCount = 1,
+    })
     R.count = made
     LogLine("default recipes: " .. tostring(made) .. " ok, "
         .. tostring(failed) .. " failed"

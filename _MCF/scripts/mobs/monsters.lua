@@ -115,8 +115,7 @@ local function Part(key, part, z, extra)
     return p
 end
 -- 人形骨架：与 characters.lua 的玩家模型逐项相同。
--- 只有一处不同 —— 猪灵的剑 / 骷髅的弓挂成 armR 的子部件（ref="far" = 手心），
--- 这样武器跟着手臂一起挥，不需要额外的 attachment 系统。
+-- 骷髅的弓挂成 armR 的子部件（ref="far" = 手心）；猪灵与僵尸猪灵的手持武器由表现层 SetHold 挂载。
 local function BuildHumanoid(key, c)
     local parts = {}
     parts.body = Part(key, "body", Z.body, {
@@ -175,8 +174,7 @@ local function BuildHumanoid(key, c)
         -- poseAs = 跟宿主的最终角：刀 / 剑是"攥死在手里"的，手臂抬多少它转多少。
         -- 弓例外（config 里 holdFollowArm = false）：弓身要一直竖着才像弓，
         -- 跟着手臂平举 78° 会变成横着躺在前面的木棍。
-        -- poseAsBias = 绕手心再偏一个角度：猪灵要**斜着**持剑，不能顺着小臂
-        -- 成一条直线（那样读起来就是"手臂变长了"）。-45° 让剑尖翘向斜前上方。
+        -- poseAsBias = 绕手心再偏一个固定角度，让手持件与宿主错开一定朝向。
         if c.holdFollowArm ~= false then
             parts.hold.poseAs = "armR"
             parts.hold.poseAsBias = tonumber(c.holdTilt) or 0
@@ -733,8 +731,7 @@ local function BuildAnims()
         { t = 23, p = "legR", r = -84, e = "in_out" },
         { t = 28, p = "legR", r = -88 },
 --  手里的武器（目前只有骷髅的弓）：跟着一起扑倒放平，末帧沿地面指向前方。
---  hold 是独立部件、不吃 poseAs（只有猪灵的金剑吃 poseAs=armR），
---  不给它自己一段关键帧，弓就会竖在尸体旁边像插在地上。
+--  hold 是独立部件，补一段随倒地放平的关键帧，避免弓竖在尸体旁边。
         { t = 0, p = "hold", r = 0 },
         { t = 10, p = "hold", r = -18, e = "out" },
         { t = 17, p = "hold", r = -62, e = "in" },
@@ -828,6 +825,123 @@ local function BuildAnims()
         { t = 0, p = "body", y = 0 },
         { t = 12, p = "body", y = -0.05, e = "in" },
     })
+    -- 复制人形走路腿部与躯干起伏轨道，供持武器时手臂保持抬起使用。
+    local function LegsOnlyKeys()
+        local out = {} -- 输出关键帧数组
+        for i = 1, #walkFrames do
+            local k = walkFrames[i] -- 当前读取的走路关键帧
+            if k.p == "legL" or k.p == "legR" or k.p == "body" then
+                out[#out + 1] = { t = k.t, p = k.p, r = k.r, y = k.y, e = k.e }
+            end
+        end
+        return out
+    end
+    -- 猪灵金剑：无目标默认手持（剑平指前方）；有目标时手臂抬起、走路腿部迈动而手不放下。
+    RegAnim("piglin_idle_sword", 80, true, {
+        { t = 0, p = "body", y = 0 }, { t = 40, p = "body", y = 0.008, e = "in_out" }, { t = 80, p = "body", y = 0, e = "in_out" },
+        { t = 0, p = "head", r = 0 }, { t = 40, p = "head", r = 1.2, e = "in_out" }, { t = 80, p = "head", r = 0, e = "in_out" },
+        { t = 0, p = "armR", r = 0 }, { t = 40, p = "armR", r = 3, e = "in_out" }, { t = 80, p = "armR", r = 0, e = "in_out" },
+        { t = 0, p = "armL", r = 0 }, { t = 40, p = "armL", r = 1.5, e = "in_out" }, { t = 80, p = "armL", r = 0, e = "in_out" },
+    })
+    local pigWalkSword = LegsOnlyKeys() -- 金剑行走关键帧表
+    local swordArmKeys = { { 0, 48 }, { 6.5, 50 }, { 13, 48 }, { 19.5, 46 }, { 26, 48 } } -- 右臂前举微摆节点
+    local swordArmLKeys = { { 0, 0 }, { 6.5, 14 }, { 13, 0 }, { 19.5, -14 }, { 26, 0 } } -- 左臂自然摆动节点
+    for i = 1, #swordArmKeys do
+        local sk = swordArmKeys[i] -- 当前右臂节点 {时间, 角度}
+        pigWalkSword[#pigWalkSword + 1] = { t = sk[1], p = "armR", r = sk[2], e = "in_out" }
+    end
+    for i = 1, #swordArmLKeys do
+        local sk = swordArmLKeys[i] -- 当前左臂节点 {时间, 角度}
+        pigWalkSword[#pigWalkSword + 1] = { t = sk[1], p = "armL", r = sk[2], e = "in_out" }
+    end
+    RegAnim("piglin_walk_sword", 26, true, pigWalkSword)
+    RegAnim("piglin_ready_sword", 60, true, {
+        { t = 0, p = "armR", r = 48 }, { t = 30, p = "armR", r = 51, e = "in_out" }, { t = 60, p = "armR", r = 48, e = "in_out" },
+        { t = 0, p = "armL", r = 8 }, { t = 30, p = "armL", r = 12, e = "in_out" }, { t = 60, p = "armL", r = 8, e = "in_out" },
+        { t = 0, p = "body", r = 0 }, { t = 30, p = "body", r = 2, e = "in_out" }, { t = 60, p = "body", r = 0, e = "in_out" },
+    })
+    RegAnim("piglin_swing_sword", 36, false, {
+        { t = 0, p = "armR", r = 50, e = "out" }, { t = 9, p = "armR", r = 100, e = "out" },
+        { t = 18, p = "armR", r = 10, e = "in" }, { t = 26, p = "armR", r = -12, e = "in_out" },
+        { t = 36, p = "armR", r = 50, e = "in_out" },
+        { t = 0, p = "armL", r = -8 }, { t = 9, p = "armL", r = -24, e = "out" },
+        { t = 18, p = "armL", r = 22, e = "in_out" }, { t = 36, p = "armL", r = 8, e = "in_out" },
+        { t = 0, p = "body", r = 0, x = 0, y = 0 }, { t = 9, p = "body", r = -3, x = -0.01, y = 0, e = "out" },
+        { t = 18, p = "body", r = 8, x = 0.05, y = -0.02, e = "in" }, { t = 36, p = "body", r = 0, x = 0, y = 0, e = "in_out" },
+    })
+    -- 猪灵金矛：不锁俯仰的段落枪尖仰角 = armR + 36，由表现层按动画名给 spearPitchOverride 锁角。
+    RegAnim("piglin_idle_spear", 80, true, {
+        { t = 0, p = "armR", r = 4 }, { t = 40, p = "armR", r = 8, e = "in_out" }, { t = 80, p = "armR", r = 4, e = "in_out" },
+        { t = 0, p = "armL", r = -2 }, { t = 40, p = "armL", r = -5, e = "in_out" }, { t = 80, p = "armL", r = -2, e = "in_out" },
+        { t = 0, p = "body", y = 0 }, { t = 40, p = "body", y = 0.008, e = "in_out" }, { t = 80, p = "body", y = 0, e = "in_out" },
+    })
+    local pigWalkSpear = LegsOnlyKeys() -- 金矛行走关键帧表
+    local spearArmKeys = { { 0, 32 }, { 6.5, 34 }, { 13, 32 }, { 19.5, 30 }, { 26, 32 } } -- 持矛臂前举微摆节点
+    for i = 1, #spearArmKeys do
+        local sk = spearArmKeys[i] -- 当前持矛臂节点 {时间, 角度}
+        pigWalkSpear[#pigWalkSpear + 1] = { t = sk[1], p = "armR", r = sk[2], e = "in_out" }
+    end
+    RegAnim("piglin_walk_spear", 26, true, pigWalkSpear)
+    RegAnim("piglin_ready_spear", 60, true, {
+        { t = 0, p = "armR", r = 32 }, { t = 30, p = "armR", r = 35, e = "in_out" }, { t = 60, p = "armR", r = 32, e = "in_out" },
+        { t = 0, p = "armL", r = -10 }, { t = 30, p = "armL", r = -14, e = "in_out" }, { t = 60, p = "armL", r = -10, e = "in_out" },
+    })
+    RegAnim("piglin_thrust_spear", 36, false, {
+        { t = 0, p = "armR", r = 32, e = "out" }, { t = 7, p = "armR", r = 14, e = "out" },
+        { t = 14, p = "armR", r = 68, e = "out" }, { t = 24, p = "armR", r = 46, e = "in_out" },
+        { t = 36, p = "armR", r = 32, e = "in_out" },
+        { t = 0, p = "armL", r = -8 }, { t = 14, p = "armL", r = -26, e = "out" }, { t = 36, p = "armL", r = -8, e = "in_out" },
+        { t = 0, p = "body", r = 2, x = 0, y = 0 }, { t = 14, p = "body", r = 9, x = 0.06, y = -0.02, e = "out" },
+        { t = 36, p = "body", r = 2, x = 0, y = 0, e = "in_out" },
+    })
+    -- 猪灵弩：默认手持垂手平放；发现目标双臂抬起来端弩，瞄准角由 bowAimLocalDeg 对齐目标。
+    RegAnim("piglin_idle_xbow", 80, true, {
+        { t = 0, p = "body", y = 0 }, { t = 40, p = "body", y = 0.008, e = "in_out" }, { t = 80, p = "body", y = 0, e = "in_out" },
+        { t = 0, p = "armR", r = 0 }, { t = 40, p = "armR", r = 2.5, e = "in_out" }, { t = 80, p = "armR", r = 0, e = "in_out" },
+        { t = 0, p = "armL", r = 0 }, { t = 40, p = "armL", r = 1.5, e = "in_out" }, { t = 80, p = "armL", r = 0, e = "in_out" },
+    })
+    RegAnim("piglin_aim_xbow", 60, true, {
+        { t = 0, p = "armR", r = 72 }, { t = 30, p = "armR", r = 75, e = "in_out" }, { t = 60, p = "armR", r = 72, e = "in_out" },
+        { t = 0, p = "armL", r = 66 }, { t = 30, p = "armL", r = 69, e = "in_out" }, { t = 60, p = "armL", r = 66, e = "in_out" },
+        { t = 0, p = "body", r = -3 }, { t = 30, p = "body", r = -4, e = "in_out" }, { t = 60, p = "body", r = -3, e = "in_out" },
+    })
+    local pigWalkXbow = LegsOnlyKeys()
+    pigWalkXbow[#pigWalkXbow + 1] = { t = 0, p = "armR", r = 72 }
+    pigWalkXbow[#pigWalkXbow + 1] = { t = 26, p = "armR", r = 72 }
+    pigWalkXbow[#pigWalkXbow + 1] = { t = 0, p = "armL", r = 66 }
+    pigWalkXbow[#pigWalkXbow + 1] = { t = 26, p = "armL", r = 66 }
+    RegAnim("piglin_walk_xbow", 26, true, pigWalkXbow)
+    -- 僵尸猪灵：中立待机手持金剑；仇恨追击参考僵尸走路（双臂前举保持，仅微幅摆动）。
+    RegAnim("zombified_idle", 110, true, {
+        { t = 0, p = "body", y = 0 }, { t = 28, p = "body", y = 0.007, e = "in_out" }, { t = 60, p = "body", y = 0.011, e = "in_out" },
+        { t = 88, p = "body", y = 0.005, e = "in_out" }, { t = 110, p = "body", y = 0, e = "in_out" },
+        { t = 0, p = "armR", r = 8 }, { t = 55, p = "armR", r = 11, e = "in_out" }, { t = 110, p = "armR", r = 8, e = "in_out" },
+        { t = 0, p = "armL", r = 4 }, { t = 55, p = "armL", r = 6, e = "in_out" }, { t = 110, p = "armL", r = 4, e = "in_out" },
+    })
+    local zWalk = LegsOnlyKeys() -- 僵尸猪灵仇恨行走关键帧表
+    local zArmLKeys = { { 0, 64 }, { 6.5, 67 }, { 13, 64 }, { 19.5, 61 }, { 26, 64 } } -- 左臂前举节点
+    local zArmRKeys = { { 0, 70 }, { 6.5, 68 }, { 13, 70 }, { 19.5, 72 }, { 26, 70 } } -- 右臂持剑前举节点
+    for i = 1, #zArmLKeys do
+        local zk = zArmLKeys[i] -- 当前左臂节点 {时间, 角度}
+        zWalk[#zWalk + 1] = { t = zk[1], p = "armL", r = zk[2], e = "in_out" }
+    end
+    for i = 1, #zArmRKeys do
+        local zk = zArmRKeys[i] -- 当前右臂节点 {时间, 角度}
+        zWalk[#zWalk + 1] = { t = zk[1], p = "armR", r = zk[2], e = "in_out" }
+    end
+    RegAnim("zombified_walk", 26, true, zWalk)
+    RegAnim("zombified_ready", 60, true, {
+        { t = 0, p = "armL", r = 64 }, { t = 30, p = "armL", r = 66, e = "in_out" }, { t = 60, p = "armL", r = 64, e = "in_out" },
+        { t = 0, p = "armR", r = 70 }, { t = 30, p = "armR", r = 73, e = "in_out" }, { t = 60, p = "armR", r = 70, e = "in_out" },
+    })
+    RegAnim("zombified_swing", 36, false, {
+        { t = 0, p = "armR", r = 70, e = "out" }, { t = 9, p = "armR", r = 104, e = "out" },
+        { t = 18, p = "armR", r = 28, e = "in" }, { t = 36, p = "armR", r = 70, e = "in_out" },
+        { t = 0, p = "armL", r = 64 }, { t = 9, p = "armL", r = 84, e = "out" },
+        { t = 18, p = "armL", r = 56, e = "in" }, { t = 36, p = "armL", r = 64, e = "in_out" },
+        { t = 0, p = "body", r = 0 }, { t = 9, p = "body", r = -3, e = "out" },
+        { t = 18, p = "body", r = 7, e = "in" }, { t = 36, p = "body", r = 0, e = "in_out" },
+    })
 end
 -- 实体注册：把 config 里的数值翻译成 MCFMob.Register 认识的字段。
 -- ★ 自定义字段（ranged / fuse / climb）不从这里过 —— 行为函数按 rec.def 回查 config。
@@ -837,6 +951,7 @@ local BEHAVIOR_OF = {
     skeleton = "monster_archer",
     creeper = "monster_creeper",
     piglin = "monster_piglin",
+    zombified_piglin = "monster_zombified_piglin",
 }
 local function RegisterMob(key, c)
     if type(MCFMob) ~= "table" or type(MCFMob.Register) ~= "function" then return nil end
@@ -863,6 +978,13 @@ local function RegisterMob(key, c)
     if key == "skeleton" then
         idleAnim, walkAnim = "monster_idle_skel", "monster_walk_skel"
     end
+    if key == "piglin" then
+        idleAnim, walkAnim, attackAnim, dieAnim = "piglin_idle_sword", "piglin_walk_sword",
+            "piglin_swing_sword", "monster_die_humanoid"
+    elseif key == "zombified_piglin" then
+        idleAnim, walkAnim, attackAnim, dieAnim = "zombified_idle", "zombified_walk",
+            "zombified_swing", "monster_die_zombie"
+    end
     -- 骷髅的"拉弓 / 松弦"是两段独立动画（见 BuildAnims）：
     --   bowdraw    = 抬手到满弓并**保持**，拉弓期间一直播它；
     --   bowrelease = 放箭后的 12 帧收臂。
@@ -887,9 +1009,8 @@ local function RegisterMob(key, c)
         aggroRange = Num(c.aggroRange, 16),
         attackRange = Num(c.attackRange, 1.15),
         attackCooldown = Num(c.attackCooldown, 25),
-        -- 追击半径 = 索敌半径 + 2 格：追到视野边缘就停，不会跨半个地图追杀
-        -- 猪灵走被动仇恨行为，roamRange = 0 不套默认拴绳，避免追击时被夹回出生点
-        roamRange = (key == "piglin") and 0 or (Num(c.aggroRange, 16) + 2),
+        -- roamRange = 0 表示不用出生点拴绳夹紧（猪灵与僵尸猪灵各自行为内管理追击范围）
+        roamRange = (key == "piglin" or key == "zombified_piglin") and 0 or (Num(c.aggroRange, 16) + 2),
         stepDownCells = 3,
         loot = c.loot,   -- 掉落表：由 mobs.Update 的掉落轮统一结算（确定性）
         climb = c.climb == true,
@@ -921,6 +1042,7 @@ function MON.Ensure()
         MCFMob.RegisterBehavior("monster_archer", MON.ArcherBehavior)
         MCFMob.RegisterBehavior("monster_creeper", MON.CreeperBehavior)
         MCFMob.RegisterBehavior("monster_piglin", MON.PiglinBehavior)
+        MCFMob.RegisterBehavior("monster_zombified_piglin", MON.ZombifiedPiglinBehavior)
     end
     local n = 0
     for i = 1, #MCFMonsterKinds do
@@ -1052,6 +1174,7 @@ function MON.SpawnAt(kind, x, y, opts)
     end
     local ok, rec = MCF_Invoke(MCFMob.Spawn, "monster_" .. key, x, y, call)
     if not ok or type(rec) ~= "table" then return nil end
+    MON.InitMobWeapon(key, rec, call)
     return rec
 end
 -- 自然生成的共同事件：载荷 "dim|x|y|kind|facing|n[|t]"。
@@ -1624,8 +1747,374 @@ local function PlayerRecordAlive(p)
     end
     return true
 end
--- 清空猪灵仇恨记录与追击寻路缓存
-local function ClearPiglinHate(rec)
+-- 把附魔表序列化为规范串，用于隐藏背包同词条分堆判等。
+local function PackEnchSafe(ench)
+    if type(ench) ~= "table" or next(ench) == nil then return "" end
+    if type(MCF_ENCH) == "table" and type(MCF_ENCH.Pack) == "function" then
+        local ok, packed = pcall(MCF_ENCH.Pack, ench)
+        if ok and type(packed) == "string" then return packed end
+    end
+    local keys = {}
+    for k in pairs(ench) do keys[#keys + 1] = tostring(k) end
+    table.sort(keys)
+    local parts = {}
+    for i = 1, #keys do
+        local k = keys[i]
+        parts[#parts + 1] = k .. "=" .. tostring(ench[k])
+    end
+    return table.concat(parts, ",")
+end
+-- 浅拷贝附魔表，避免隐藏背包与掉落记录共用同一张表引用。
+local function CopyEnchTable(ench)
+    if type(ench) ~= "table" or next(ench) == nil then return nil end
+    local out = {}
+    for k, v in pairs(ench) do out[k] = v end
+    return out
+end
+-- 只读检查物品是否已注册，绝不触发物品模块的自动补登记。
+local function ItemAvailable(item)
+    if type(item) ~= "string" or item == "" then return false end
+    local cfgItems = (type(MCFItems) == "table" and type(MCFItems.Config) == "table")
+        and MCFItems.Config.Items or nil
+    if type(cfgItems) == "table" and type(cfgItems[item]) == "table" then return true end
+    if type(mcf_registry_get) == "function" then
+        local ok, ret = pcall(mcf_registry_get, "item", item)
+        if ok and type(ret) == "table" and ret.ok == true then return true end
+    end
+    return false
+end
+-- 读取物品最大耐久（仅在物品已注册时查询），没有耐久定义返回 0。
+local function ItemMaxDur(item)
+    if not ItemAvailable(item) then return 0 end
+    local cfgItems = (type(MCFItems) == "table" and type(MCFItems.Config) == "table")
+        and MCFItems.Config.Items or nil
+    local fromCfg = type(cfgItems) == "table" and type(cfgItems[item]) == "table"
+        and tonumber(cfgItems[item].durability) or nil
+    if fromCfg ~= nil and fromCfg > 0 then return math.floor(fromCfg) end
+    if type(mcf_items_max_durability) == "function" then
+        local ok, d = pcall(mcf_items_max_durability, item)
+        if ok and tonumber(d) ~= nil and tonumber(d) > 0 then return math.floor(tonumber(d)) end
+    end
+    return 0
+end
+-- 按 weight 权重从固定顺序数组中抽一项；frac 为 [0,1) 确定性小数。
+local function WeightedPick(list, frac)
+    if type(list) ~= "table" or #list == 0 then return nil end
+    local total = 0
+    for i = 1, #list do
+        local w = tonumber(list[i] and list[i].weight) or 1
+        if w > 0 then total = total + w end
+    end
+    if total <= 0 then return list[1] end
+    local f = math.max(0, math.min(0.999999999, tonumber(frac) or 0))
+    local target = f * total
+    local acc = 0
+    for i = 1, #list do
+        local row = list[i]
+        local w = tonumber(row and row.weight) or 1
+        if w > 0 then
+            acc = acc + w
+            if target < acc then return row end
+        end
+    end
+    return list[#list]
+end
+-- 取怪当前手持武器的物品名（用于掉落与隐藏栏装备判断）。
+local function WeaponItemFor(rec)
+    local key = tostring(rec.def or "") == "monster_zombified_piglin" and "zombified_piglin" or "piglin"
+    local c = Cfg(key) or {}
+    if key == "zombified_piglin" then return tostring(c.weaponItem or "golden_sword") end
+    local holdKind = tostring(rec.holdKind or "sword")
+    local w = type(c.weapons) == "table" and c.weapons[holdKind] or nil
+    if type(w) == "table" and type(w.item) == "string" and w.item ~= "" then return w.item end
+    if holdKind == "spear" then return "golden_spear" end
+    if holdKind == "crossbow" then return "crossbow" end
+    return "golden_sword"
+end
+-- 从共享随机池抽取固定次数的整数，按 API 随机池生成可复现数值。
+local function PoolInt(lo, hi)
+    return RandInt(lo, hi)
+end
+-- 生成时初始化猪灵 / 僵尸猪灵的手持武器种类、随机耐久与附魔，写入共享 rec。
+function MON.InitMobWeapon(key, rec, opts)
+    if type(rec) ~= "table" then return end
+    if key ~= "piglin" and key ~= "zombified_piglin" then return end
+    local c = Cfg(key) or {}
+    local rKind = PoolInt(1, 1000000)
+    local rDur = PoolInt(1, 1000000)
+    local rEnch = PoolInt(1, 1000000)
+    local rPick = PoolInt(1, 1000000)
+    local rLv = PoolInt(1, 1000000)
+    local holdKind = "sword"
+    local item = tostring(c.weaponItem or "golden_sword")
+    local enchChance, enchPoolKey, durMinPct, durMaxPct = 0, "sword", 0.3, 1.0
+    if key == "piglin" then
+        local forced = type(opts) == "table" and opts.holdKind or nil
+        local wCfg = type(c.weapons) == "table" and c.weapons or nil
+        local forcedOk = forced == "sword" or forced == "spear" or forced == "crossbow"
+        if forcedOk then
+            holdKind = forced
+        else
+            local order = { "sword", "spear", "crossbow" }
+            local wList = {}
+            for i = 1, #order do
+                local wk = order[i]
+                local row = type(wCfg) == "table" and wCfg[wk] or nil
+                wList[#wList + 1] = { kind = wk, weight = (type(row) == "table" and tonumber(row.weight)) or 0 }
+            end
+            local picked = WeightedPick(wList, (rKind - 1) / 1000000)
+            holdKind = (type(picked) == "table" and picked.kind) or "sword"
+        end
+        rec.holdKind = holdKind
+        local w = type(wCfg) == "table" and wCfg[holdKind] or nil
+        if type(w) == "table" then
+            if type(w.item) == "string" and w.item ~= "" then item = w.item end
+            enchChance = tonumber(w.enchChance) or 0
+            enchPoolKey = tostring(w.enchPool or "sword")
+            durMinPct = tonumber(w.durMinPct) or durMinPct
+            durMaxPct = tonumber(w.durMaxPct) or durMaxPct
+        end
+    else
+        rec.holdKind = "sword"
+        enchChance = tonumber(c.weaponEnchChance) or 0
+        enchPoolKey = tostring(c.enchPool or "sword")
+        durMinPct = tonumber(c.durMinPct) or durMinPct
+        durMaxPct = tonumber(c.durMaxPct) or durMaxPct
+    end
+    local maxDur = ItemMaxDur(item)
+    if maxDur > 0 then
+        local fracD = (rDur - 1) / 1000000
+        local dur = math.floor(maxDur * (durMinPct + (durMaxPct - durMinPct) * fracD) + 0.5)
+        if dur < 1 then dur = 1 end
+        if dur > maxDur then dur = maxDur end
+        rec.weaponDur = dur
+    end
+    if enchChance > 0 and rEnch <= math.floor(enchChance * 1000000) then
+        local rules = type(MCFMobLootRules) == "table" and MCFMobLootRules or {}
+        local pools = type(rules.enchPools) == "table" and rules.enchPools or nil
+        local pool = type(pools) == "table" and pools[enchPoolKey] or nil
+        local row = WeightedPick(pool, (rPick - 1) / 1000000)
+        if type(row) == "table" and type(row.id) == "string" then
+            local lvCap = tonumber(rules.weaponEnchMaxLvCap) or 2
+            local maxLv = math.max(1, math.floor(tonumber(row.maxLv) or 1))
+            if maxLv > lvCap then maxLv = math.max(1, math.floor(lvCap)) end
+            local lv = 1 + math.floor(((rLv - 1) / 1000000) * maxLv)
+            if lv > maxLv then lv = maxLv end
+            rec.weaponEnch = { [row.id] = lv }
+        end
+    end
+end
+-- 计算某组（物品+耐久+附魔串）在猪灵隐藏背包里还能容纳多少个。
+local function RoomForPicked(list, item, dur, packStr, maxStacks, maxCount)
+    local eFound = nil
+    for i = 1, #list do
+        local e = list[i]
+        if type(e) == "table" and e.item == item and e.pack == packStr
+            and tonumber(e.dur) == tonumber(dur) then
+            eFound = e
+            break
+        end
+    end
+    if eFound ~= nil then return math.max(0, maxCount - math.floor(tonumber(eFound.count) or 0)) end
+    if #list >= maxStacks then return 0 end
+    return maxCount
+end
+-- 把猪灵认领到的非金锭金物品并入隐藏背包（调用前已按剩余容量认领，必定放得下）。
+local function AddPickedItem(list, item, granted, dur, ench, packStr, maxCount)
+    for i = 1, #list do
+        local e = list[i]
+        if type(e) == "table" and e.item == item and e.pack == packStr
+            and tonumber(e.dur) == tonumber(dur) then
+            e.count = math.min(maxCount, math.floor(tonumber(e.count) or 0) + granted)
+            return
+        end
+    end
+    local entry = { item = item, count = math.min(maxCount, granted), dur = dur, ench = CopyEnchTable(ench), pack = packStr }
+    list[#list + 1] = entry
+end
+-- 生成一份易物返还物到地面（带唯一键，全端在同一帧执行并判重）。
+local function SpawnBarterItem(rec, item, count, dur, unit)
+    local items = (type(MCFItems) == "table") and MCFItems.Spawn or nil
+    if type(items) ~= "function" or not ItemAvailable(item) or count <= 0 then return false end
+    local seq = math.floor(tonumber(rec.barterSeq) or 0) + 1
+    rec.barterSeq = seq
+    local dir = (tonumber(rec.facing) == -1) and -1 or 1
+    local up = UpSign()
+    local x = tonumber(rec.x) + dir * 0.35 * unit
+    local y = tonumber(rec.y) + up * 1.2 * unit
+    local key = "mbarter:" .. tostring(rec.id) .. ":" .. tostring(seq)
+    local vx = dir * 45
+    local vy = up * 95
+    local dim = MCFMob.DimOf(rec)
+    local ok, spawned = MCF_Invoke(items, item, count, x, y, key, vx, vy, 1, 0.85, dim, dur, nil)
+    return ok and spawned == true
+end
+-- 计算本次易物返还的物品与数量（预抽固定 8 个随机池浮点，分支不增减池消耗）。
+local function RollBarterReward(cfg)
+    local rv = {}
+    for i = 1, 8 do
+        local v = 0.5
+        if type(MCFRandPool) == "table" and type(MCFRandPool.Take) == "function" then
+            local ok, val = pcall(MCFRandPool.Take)
+            if ok and type(val) == "number" and val == val then v = val end
+        end
+        rv[i] = math.max(0, math.min(0.999999999, v))
+    end
+    local loot = type(cfg.loot) == "table" and cfg.loot or {}
+    local cands = {}
+    for i = 1, #loot do
+        local row = loot[i]
+        if type(row) == "table" then
+            if row.enchantBook == true then
+                cands[#cands + 1] = row
+            elseif ItemAvailable(row.item) then
+                cands[#cands + 1] = row
+            end
+        end
+    end
+    local chosen = WeightedPick(cands, rv[1])
+    if type(chosen) ~= "table" then return "string", 1, nil end
+    if chosen.enchantBook == true then
+        local bRow = WeightedPick(cfg.enchantBooks, rv[2])
+        local bid = (type(bRow) == "table" and bRow.id) or "sharpness"
+        local maxLv = math.max(1, tonumber(type(bRow) == "table" and bRow.maxLv) or 1)
+        local itemId = nil
+        if rv[4] < (tonumber(cfg.bookMaxLevelChance) or 0.25) then
+            local fullId = "ench_book_" .. tostring(bid)
+            if ItemAvailable(fullId) then itemId = fullId end
+        end
+        if itemId == nil then
+            local cap = math.max(1, math.min(maxLv, math.floor(tonumber(cfg.bookLevelCap) or 2)))
+            local lv = 1 + math.floor(rv[3] * cap)
+            if lv > cap then lv = cap end
+            local lvId = "ench_book_" .. tostring(bid) .. "_" .. tostring(lv)
+            if ItemAvailable(lvId) then
+                itemId = lvId
+            else
+                local fullId = "ench_book_" .. tostring(bid)
+                if ItemAvailable(fullId) then itemId = fullId end
+            end
+        end
+        if itemId == nil or not ItemAvailable(itemId) then itemId = "book" end
+        return itemId, 1, nil
+    end
+    local lo = math.max(1, math.floor(tonumber(chosen.min) or 1))
+    local hi = math.max(lo, math.floor(tonumber(chosen.max) or lo))
+    local count = lo + math.floor(rv[3] * (hi - lo + 1))
+    if count > hi then count = hi end
+    if count < lo then count = lo end
+    local dur = nil
+    if tonumber(chosen.durMinPct) ~= nil then
+        local maxDur = ItemMaxDur(chosen.item)
+        if maxDur > 0 then
+            local loDur = math.max(1, math.floor(maxDur * tonumber(chosen.durMinPct)))
+            dur = loDur + math.floor(rv[5] * (maxDur - loDur + 1))
+            if dur > maxDur then dur = maxDur end
+        end
+    end
+    return chosen.item, count, dur
+end
+-- 猪灵地面金物品拾取与金锭以物易物推进（仅在物理帧 Update 中调用，全端确定性执行）。
+function MON.StepPiglinBarter(rec, def, env)
+    local cfg = type(MCFPiglinBarter) == "table" and MCFPiglinBarter or nil
+    if cfg == nil or cfg.enabled ~= true then return end
+    if type(data) ~= "table" then return end
+    local f = math.floor(tonumber(env and env.frame) or tonumber(data.mcfFrame) or 0)
+    local unit = tonumber(env and env.unit) or CellSize()
+    local ingotItem = tostring(cfg.goldIngotItem or "gold_ingot")
+    local maxIngotBank = math.max(0, math.floor(tonumber(cfg.maxIngotBank) or 8))
+    local barterDelay = math.max(1, math.floor(tonumber(cfg.barterDelayFrames) or 150))
+    local maxStacks = math.max(1, math.floor(tonumber(cfg.maxPickedStacks) or 8))
+    local maxStackCount = math.max(1, math.floor(tonumber(cfg.maxStackCount) or 16))
+    -- 1) 易物计时推进：到点消耗 1 个金锭并返还随机物品
+    local ingots = math.max(0, math.floor(tonumber(rec.barterIngots) or 0))
+    if rec.barterNextFrame ~= nil and f >= tonumber(rec.barterNextFrame) then
+        if ingots > 0 then
+            local itemId, count, dur = RollBarterReward(cfg)
+            SpawnBarterItem(rec, itemId, count, dur, unit)
+            ingots = ingots - 1
+            rec.barterIngots = ingots
+            if ingots > 0 then rec.barterNextFrame = f + barterDelay else rec.barterNextFrame = nil end
+        else
+            rec.barterIngots = 0
+            rec.barterNextFrame = nil
+        end
+    elseif ingots == 0 and rec.barterNextFrame ~= nil then
+        rec.barterNextFrame = nil
+    end
+    -- 2) 地面金质物品扫描拾取：按固定间隔与序号错相，候选按 id 升序处理保证各端顺序一致
+    local interval = math.max(1, math.floor(tonumber(cfg.pickupIntervalFrames) or 5))
+    local seqNum = math.floor(tonumber(rec.seq) or 0)
+    if (f + seqNum) % interval ~= 0 then return end
+    local st = type(data.mcfItems) == "table" and data.mcfItems or nil
+    if type(st) ~= "table" or type(st.items) ~= "table" then return end
+    local goldSet = type(cfg.goldItems) == "table" and cfg.goldItems or nil
+    if type(goldSet) ~= "table" then return end
+    local dim = MCFMob.DimOf(rec)
+    local rx, ry = tonumber(rec.x), tonumber(rec.y)
+    if rx == nil or ry == nil then return end
+    local rangeX = math.max(0, tonumber(cfg.pickupRangeCells) or 1.6) * unit
+    local rangeY = math.max(0, tonumber(cfg.pickupDyCells) or 1.2) * unit
+    local extraDelay = math.max(0, tonumber(cfg.extraDelaySeconds) or 0.5)
+    local cands = {}
+    for i = 1, #st.items do
+        local it = st.items[i]
+        if type(it) == "table" and type(it.item) == "string" and goldSet[it.item] == true
+            and math.floor(tonumber(it.dim) or 0) == dim then
+            local ix, iy = tonumber(it.x), tonumber(it.y)
+            local idNum = tonumber(it.id)
+            if idNum ~= nil and ix ~= nil and iy ~= nil
+                and math.abs(ix - rx) <= rangeX and math.abs(iy - ry) <= rangeY then
+                local gate = tonumber(it.pickupDelay) or 0
+                if type(mcf_items_pickup_delay) == "function" then
+                    local okD, dVal = pcall(mcf_items_pickup_delay, it, nil)
+                    if okD and tonumber(dVal) ~= nil and tonumber(dVal) > gate then gate = tonumber(dVal) end
+                end
+                if gate < extraDelay then gate = extraDelay end
+                if (tonumber(it.age) or 0) >= gate then
+                    cands[#cands + 1] = it
+                end
+            end
+        end
+    end
+    table.sort(cands, function(a, b) return (tonumber(a.id) or 0) < (tonumber(b.id) or 0) end)
+    if type(mcf_items_claim) ~= "function" then return end
+    if type(rec.pickedItems) ~= "table" then rec.pickedItems = {} end
+    local list = rec.pickedItems
+    for i = 1, #cands do
+        local it = cands[i]
+        local item = it.item
+        local have = math.max(0, math.floor(tonumber(it.count) or 0))
+        local want = 0
+        if item == ingotItem then
+            local curBank = math.max(0, math.floor(tonumber(rec.barterIngots) or 0))
+            local roomBank = math.max(0, maxIngotBank - curBank)
+            want = math.min(have, roomBank)
+        else
+            local packStr = PackEnchSafe(it.ench)
+            local roomInv = RoomForPicked(list, item, it.dur, packStr, maxStacks, maxStackCount)
+            want = math.min(have, roomInv)
+        end
+        if want > 0 then
+            local durSnap, enchSnap = it.dur, it.ench
+            local packSnap = PackEnchSafe(enchSnap)
+            local okC, res = pcall(mcf_items_claim, tonumber(it.id), want, -1, f, seqNum)
+            if okC and type(res) == "table" and res.ok == true then
+                local granted = math.max(0, math.floor(tonumber(res.granted) or 0))
+                if granted > 0 then
+                    if item == ingotItem then
+                        rec.barterIngots = math.max(0, math.floor(tonumber(rec.barterIngots) or 0)) + granted
+                        if rec.barterNextFrame == nil then rec.barterNextFrame = f + barterDelay end
+                    else
+                        AddPickedItem(list, item, granted, durSnap, enchSnap, packSnap, maxStackCount)
+                    end
+                end
+            end
+        end
+    end
+end
+-- 清空僵尸猪灵的仇恨记录与追击寻路缓存。
+local function ClearZPigHate(rec)
     if type(rec) ~= "table" then return end
     rec.hatePid = nil
     rec.hateFrame = nil
@@ -1634,28 +2123,28 @@ local function ClearPiglinHate(rec)
     rec.hatePathNextX = nil
     rec.hatePathDir = nil
 end
--- 玩家主动攻击猪灵：记录攻击者，并让仇恨视野内、与玩家同维度的猪灵一起进入仇恨
-function MON.OnPiglinAttacked(rec, pid, frame)
-    if type(rec) ~= "table" or rec.def ~= "monster_piglin" then return false end
-    local attacker = tonumber(pid) -- 攻击者玩家编号
+-- 玩家主动攻击僵尸猪灵：记录攻击者，并让仇恨视野内的同维度僵尸猪灵一起进入仇恨。
+function MON.OnZombifiedPiglinAttacked(rec, pid, frame)
+    if type(rec) ~= "table" or rec.def ~= "monster_zombified_piglin" then return false end
+    local attacker = tonumber(pid)
     if attacker == nil or attacker ~= math.floor(attacker) or attacker < 1 then return false end
     local p = FindPlayerRecord(attacker)
     if not PlayerRecordAlive(p) then return false end
-    local dim = MCFMob.DimOf(rec) -- 被攻击猪灵所在维度
+    local dim = MCFMob.DimOf(rec)
     if math.floor(tonumber(p.worldIndex) or 0) ~= dim then return false end
-    local c = Cfg("piglin") or {}
+    local c = Cfg("zombified_piglin") or {}
     local unit = CellSize()
-    local range = Num(c.hateSightCells, 16) * unit -- 仇恨视野水平半径（像素）
-    local dyLim = Num(c.hateSightDyCells, 8) * unit -- 仇恨视野高度带（像素）
+    local range = Num(c.hateSightCells, 16) * unit
+    local dyLim = Num(c.hateSightDyCells, 8) * unit
     local list = (type(data) == "table" and type(data.mcfMobs) == "table")
         and data.mcfMobs.list or nil
     if type(list) ~= "table" then return false end
-    local f = tonumber(frame) or Num(data and data.mcfFrame, 0) -- 受击物理帧
+    local f = tonumber(frame) or Num(data and data.mcfFrame, 0)
     local rx, ry = tonumber(rec.x), tonumber(rec.y)
     if rx == nil or ry == nil then return false end
-    local n = 0 -- 本次进入仇恨的猪灵数
+    local n = 0
     for _, m in pairs(list) do
-        if type(m) == "table" and m.alive == true and m.def == "monster_piglin"
+        if type(m) == "table" and m.alive == true and m.def == "monster_zombified_piglin"
             and MCFMob.DimOf(m) == dim then
             local mx, my = tonumber(m.x), tonumber(m.y)
             if mx ~= nil and my ~= nil
@@ -1671,38 +2160,41 @@ function MON.OnPiglinAttacked(rec, pid, frame)
         end
     end
     if n > 0 then
-        LogLine("piglin hate pid=" .. tostring(attacker) .. " count=" .. tostring(n)
+        LogLine("zombified piglin hate pid=" .. tostring(attacker) .. " count=" .. tostring(n)
             .. " frame=" .. tostring(f))
     end
     return n > 0
 end
--- 猪灵：未仇恨时被动待机；被玩家攻击后快速寻路追击仇恨玩家，玩家不在同维度即丢失仇恨
-function MON.PiglinBehavior(rec, def, env)
+-- 僵尸猪灵：未仇恨时被动待机；被打后沿路径追击仇恨玩家并挥金剑，玩家离开维度即丢失仇恨。
+function MON.ZombifiedPiglinBehavior(rec, def, env)
     if rec.alive ~= true then return end
     local unit = tonumber(env.unit) or CellSize()
     local f = tonumber(env.frame) or 0
-    local c = Cfg("piglin") or {}
-    local pid = tonumber(rec.hatePid) -- 仇恨目标玩家编号
+    local c = Cfg("zombified_piglin") or {}
+    rec.swingAnim = "zombified_swing"
+    local pid = tonumber(rec.hatePid)
     local px, py = nil, nil
     if pid ~= nil then
         local p = FindPlayerRecord(pid)
         if PlayerRecordAlive(p) then
             local tx, ty = tonumber(p.x), tonumber(p.y)
-            local wIdx = math.floor(tonumber(p.worldIndex) or 0) -- 玩家所在维度
+            local wIdx = math.floor(tonumber(p.worldIndex) or 0)
             if tx ~= nil and ty ~= nil and wIdx == MCFMob.DimOf(rec) then
                 px, py = tx, ty
             end
         end
     end
     if px == nil then
-        if rec.hatePid ~= nil then ClearPiglinHate(rec) end
+        if rec.hatePid ~= nil then ClearZPigHate(rec) end
         rec.target = nil
         rec.targetMob = nil
         rec.climbWanted = nil
         rec.anim = def.anims.idle
         local find = env.nearestAny or env.nearest
-        local npid, nx = find()
-        if nx ~= nil and math.abs(nx - rec.x) > unit * 0.05 then
+        local _, nx = find()
+        local lookRange = Num(c.idleLookRange, 16) * unit
+        if nx ~= nil and math.abs(nx - rec.x) <= lookRange
+            and math.abs(nx - rec.x) > unit * 0.05 then
             rec.facing = (nx > rec.x) and 1 or -1
         end
         return
@@ -1721,28 +2213,28 @@ function MON.PiglinBehavior(rec, def, env)
         rec.hatePathFrame = nil
         rec.hatePathSteps = nil
         rec.hatePathNextX = nil
-        MCFMob.Attack(rec, def, env, px)
+        if (tonumber(rec.cd) or 0) <= 0 then
+            rec.cd = math.max(1, math.floor(tonumber(def.attackCooldown) or 32))
+            rec.attackFrame = f
+            rec.strikeDamage = math.max(1, math.floor(Num(c.damage, def.attackDamage)))
+        end
+        rec.anim = "zombified_ready"
         return
     end
-    if def.attackDamage <= 0 or (tonumber(def.speed) or 0) <= 0 then
-        rec.anim = def.anims.idle
-        return
-    end
-    local speed = Num(c.hateSpeed, 0.9) -- 仇恨追击速度
-    if speed <= 0 then speed = tonumber(def.speed) or 0.6 end
-    local repath = math.max(1, math.floor(Num(c.hateRepathFrames, 8))) -- 寻路重算间隔（帧）
+    local speed = Num(c.hateSpeed, 0.95)
+    local repath = math.max(1, math.floor(Num(c.hateRepathFrames, 8)))
     if rec.hatePathFrame == nil or f - rec.hatePathFrame >= repath or rec.hatePathFrame > f then
         rec.hatePathFrame = f
-        local maxSteps = math.max(1, math.floor(Num(c.hatePathMax, 24))) -- 寻路最大步数
+        local maxSteps = math.max(1, math.floor(Num(c.hatePathMax, 24)))
         local steps, nx = MON.PathSteps(rec.x, rec.y, px, py, MCFMob.DimOf(rec), maxSteps)
         rec.hatePathSteps = steps
         rec.hatePathNextX = nx
         if type(nx) ~= "number" then rec.hatePathDir = nil end
     end
-    local step = speed * unit / 25 -- 本帧步长（像素）
-    local dirToPlayer = (dx >= 0) and 1 or -1 -- 朝玩家的方向
+    local step = speed * unit / 25
+    local dirToPlayer = (dx >= 0) and 1 or -1
     local nx = rec.hatePathNextX
-    local moveDir = dirToPlayer -- 本帧实际移动方向
+    local moveDir = dirToPlayer
     if type(nx) == "number" then
         local ndx = nx - rec.x
         if math.abs(ndx) > step * 0.5 then
@@ -1751,15 +2243,236 @@ function MON.PiglinBehavior(rec, def, env)
         if rec.hatePathDir ~= nil then moveDir = rec.hatePathDir end
     end
     if moveDir == dirToPlayer and dist > attackPx then
-        local remain = dist - attackPx -- 到攻击距离还差的像素
+        local remain = dist - attackPx
         if step > remain then step = remain end
     end
     if step > 0 then
         rec.wantX = rec.x + moveDir * step
         rec.anim = def.anims.walk
     else
-        rec.anim = def.anims.idle
+        rec.anim = "zombified_ready"
     end
+end
+-- 计算弩端平瞄准时相对手臂的局部角度（与 PlaceAttachments 的弓对齐公式对应）。
+local function CrossbowAimAngle(rec, tx, ty, unit, w)
+    local dir = (tonumber(rec.facing) == -1) and -1 or 1
+    local up = UpSign()
+    local bx = rec.x + dir * Num(w.muzzleForward, 0.6) * unit
+    local by = rec.y + up * Num(w.muzzleUp, 1.25) * unit
+    local fwdLocal = (tonumber(tx) - bx) * dir
+    local upLocal = (tonumber(ty) - by) * up
+    if math.abs(fwdLocal) < 1e-6 and math.abs(upLocal) < 1e-6 then fwdLocal = 1 end
+    local elev = math.deg(math.atan2(upLocal, fwdLocal))
+    local angle = 100 - elev
+    if angle < -60 then angle = -60 elseif angle > 220 then angle = 220 end
+    return angle
+end
+-- 近战型猪灵（金剑 / 金矛）的主动追击与出手。
+local function PiglinMeleeCombat(rec, def, env, c, holdKind, px, py, visibleNow)
+    local unit = env.unit
+    local f = env.frame
+    local w = type(c.weapons) == "table" and c.weapons[holdKind] or nil
+    local attackRange = Num(w and w.attackRange, def.attackRange)
+    local cooldown = math.max(1, math.floor(Num(w and w.attackCooldown, def.attackCooldown)))
+    local speed = Num(w and w.speed, def.speed)
+    local damage = math.max(1, math.floor(Num(w and w.damage, c.damage)))
+    local dx = px - rec.x
+    local dist = math.abs(dx)
+    local dy = math.abs(py - rec.y)
+    if dist > unit * 0.06 then rec.facing = (dx > 0) and 1 or -1 end
+    local attackPx = attackRange * unit
+    local reachEps = unit * 0.002
+    if visibleNow and dy <= unit * 1.6 and dist <= attackPx + reachEps and MCFMob.HasSight(rec, px, py, unit) then
+        rec.pathFrame, rec.pathNextX, rec.pathDir = nil, nil, nil
+        if (tonumber(rec.cd) or 0) <= 0 then
+            rec.cd = cooldown
+            rec.attackFrame = f
+            rec.strikeDamage = damage
+            rec.swingAnim = (holdKind == "spear") and "piglin_thrust_spear" or "piglin_swing_sword"
+        end
+        rec.anim = (holdKind == "spear") and "piglin_ready_spear" or "piglin_ready_sword"
+        return
+    end
+    local stopDist = attackPx * 0.88
+    local repath = math.max(1, math.floor(Num(c.repathFrames, 8)))
+    if rec.pathFrame == nil or f - rec.pathFrame >= repath or rec.pathFrame > f then
+        rec.pathFrame = f
+        local maxSteps = math.max(1, math.floor(Num(c.chasePathMax, 24)))
+        local steps, nx = MON.PathSteps(rec.x, rec.y, px, py, MCFMob.DimOf(rec), maxSteps)
+        rec.pathSteps = steps
+        rec.pathNextX = nx
+        if type(nx) ~= "number" then rec.pathDir = nil end
+    end
+    local dirToTarget = (dx >= 0) and 1 or -1
+    local moveDir = dirToTarget
+    local nx = rec.pathNextX
+    local step = speed * unit / 25
+    if type(nx) == "number" then
+        local ndx = nx - rec.x
+        if math.abs(ndx) > step * 0.5 then rec.pathDir = (ndx > 0) and 1 or -1 end
+        if rec.pathDir ~= nil then moveDir = rec.pathDir end
+    end
+    if moveDir == dirToTarget and dist > stopDist then
+        local remain = dist - stopDist
+        if step > remain then step = remain end
+    elseif dy <= unit * 1.6 and dist <= stopDist then
+        step = 0
+    end
+    if step < 0 then step = 0 end
+    local walkAnim = (holdKind == "spear") and "piglin_walk_spear" or "piglin_walk_sword"
+    local readyAnim = (holdKind == "spear") and "piglin_ready_spear" or "piglin_ready_sword"
+    if step > 0.5 and speed > 0 then
+        rec.wantX = rec.x + moveDir * step
+        rec.anim = walkAnim
+    else
+        rec.anim = readyAnim
+    end
+end
+-- 弩型猪灵的视线内端弩、装填、上膛保持与发射状态机。
+local function PiglinCrossbowCombat(rec, def, env, c, w, px, py, visibleNow)
+    local unit = env.unit
+    local f = env.frame
+    local dir = (px >= rec.x) and 1 or -1
+    local dx = px - rec.x
+    local dist = math.abs(dx)
+    local sightRange = Num(w.sightRange, 14) * unit
+    local engage = visibleNow and dist <= sightRange
+    local loadFrames = math.max(1, math.floor(Num(w.loadFrames, 30)))
+    local loadedHold = math.max(1, math.floor(Num(w.loadedHoldFrames, 12)))
+    local cooldown = math.max(1, math.floor(Num(w.attackCooldown, 50)))
+    if engage and dist > unit * 0.06 then rec.facing = (dx > 0) and 1 or -1 end
+    if not engage then
+        rec.aiming = false
+        rec.drawStart = nil
+        if rec.bowPhase == "load" then rec.bowPhase = nil end
+        rec.holdStage = (rec.bowPhase == "loaded") and 4 or 0
+        if px ~= nil and dist <= Num(c.aggroRange, 16) * unit then
+            local step = Num(w.speed, 0.7) * unit / 25
+            rec.wantX = rec.x + dir * step
+            rec.anim = "monster_walk"
+        else
+            rec.anim = "piglin_idle_xbow"
+        end
+        return
+    end
+    rec.aiming = true
+    rec.bowAimLocalDeg = CrossbowAimAngle(rec, px, py, unit, w)
+    if rec.bowPhase == nil then
+        if (tonumber(rec.cd) or 0) > 0 then
+            rec.bowPhase = "cooldown"
+        else
+            rec.bowPhase = "load"
+            rec.phaseStart = f
+        end
+    end
+    if rec.bowPhase == "load" then
+        local startF = tonumber(rec.phaseStart) or f
+        local n = math.max(0, f - startF)
+        local prog = n / loadFrames
+        rec.holdStage = (prog < 0.34) and 1 or ((prog < 0.67) and 2 or 3)
+        rec.anim = "piglin_aim_xbow"
+        if n >= loadFrames then
+            rec.bowPhase = "loaded"
+            rec.phaseStart = f
+            rec.holdStage = 4
+        end
+    elseif rec.bowPhase == "loaded" then
+        rec.holdStage = 4
+        rec.anim = "piglin_aim_xbow"
+        if f - (tonumber(rec.phaseStart) or f) >= loadedHold then
+            MON.FireArrow(rec, def, w, px, py, f, unit)
+            rec.bowPhase = "cooldown"
+            rec.phaseStart = f
+            rec.cd = cooldown
+            rec.arrowFrame = f
+            rec.holdStage = 0
+        end
+    else
+        rec.holdStage = 0
+        rec.anim = "piglin_aim_xbow"
+        if (tonumber(rec.cd) or 0) <= 0 then
+            rec.bowPhase = "load"
+            rec.phaseStart = f
+            rec.holdStage = 1
+        end
+    end
+    -- 目标贴得过近时边退边装填（保持端弩姿态，不打断当前上膛流程）
+    local keepPx = Num(w.keepDist, 3.5) * unit
+    if rec.bowPhase == "load" and dist < keepPx then
+        local step = Num(w.speed, 0.7) * unit / 25
+        rec.wantX = rec.x - dir * step
+        rec.anim = "piglin_walk_xbow"
+    end
+end
+-- 猪灵：主动索敌按手持武器作战（金剑近战 / 金矛突刺 / 弩远程），待机保持默认手持；空闲时进行拾取与易物。
+function MON.PiglinBehavior(rec, def, env)
+    if rec.alive ~= true then return end
+    MON.StepPiglinBarter(rec, def, env)
+    local unit = tonumber(env.unit) or CellSize()
+    local c = Cfg("piglin") or {}
+    local f = tonumber(env.frame) or 0
+    rec.swingAnim = rec.swingAnim or "piglin_swing_sword"
+    local holdKind = tostring(rec.holdKind or "sword")
+    local idleAnim = (holdKind == "spear") and "piglin_idle_spear"
+        or (holdKind == "crossbow" and "piglin_idle_xbow" or "piglin_idle_sword")
+    local find = env.nearestHostile or env.nearest
+    local pid, tx, ty = find()
+    local aggroPx = Num(c.aggroRange, 16) * unit
+    if type(MCFMob) == "table" and type(MCFMob.IsInfiniteAggro) == "function" and MCFMob.IsInfiniteAggro() then
+        aggroPx = math.huge
+    end
+    local px, py = nil, nil
+    local visibleNow = false
+    if pid ~= nil and tonumber(tx) ~= nil and tonumber(ty) ~= nil then
+        local dxT, dyT = tx - rec.x, ty - rec.y
+        if math.abs(dxT) <= aggroPx and math.abs(dyT) <= aggroPx * 0.75
+            and MCFMob.HasSight(rec, tx, ty, unit) then
+            px, py = tx, ty
+            visibleNow = true
+            rec.lastSeenFrame = f
+            rec.lastSeenX, rec.lastSeenY = tx, ty
+            rec.target = tonumber(pid) or pid
+        end
+    end
+    if px == nil and rec.target ~= nil and rec.lastSeenFrame ~= nil
+        and (f - rec.lastSeenFrame) <= Num(c.loseSightFrames, 100) and (f - rec.lastSeenFrame) >= 0 then
+        local memP = FindPlayerRecord(tonumber(rec.target))
+        if PlayerRecordAlive(memP) and math.floor(tonumber(memP.worldIndex) or 0) == MCFMob.DimOf(rec) then
+            px, py = tonumber(rec.lastSeenX), tonumber(rec.lastSeenY)
+        end
+    end
+    if px == nil or rec.target == nil then
+        rec.target = nil
+        rec.targetMob = nil
+        rec.climbWanted = nil
+        rec.aiming = false
+        rec.holdStage = 0
+        rec.drawStart = nil
+        rec.pathFrame, rec.pathNextX, rec.pathDir = nil, nil, nil
+        rec.anim = idleAnim
+        local lookFn = env.nearestAny or env.nearest
+        local _, nx = lookFn()
+        local lookRange = Num(c.idleLookRange, 16) * unit
+        if nx ~= nil and math.abs(nx - rec.x) <= lookRange and math.abs(nx - rec.x) > unit * 0.05 then
+            rec.facing = (nx > rec.x) and 1 or -1
+        end
+        return
+    end
+    rec.targetMob = nil
+    rec.climbWanted = nil
+    if holdKind == "spear" then
+        rec.aiming = false
+        rec.holdStage = 0
+    elseif holdKind == "crossbow" then
+        local w = type(c.weapons) == "table" and c.weapons.crossbow or {}
+        PiglinCrossbowCombat(rec, def, env, c, w, px, py, visibleNow)
+        return
+    else
+        rec.aiming = false
+        rec.holdStage = 0
+        holdKind = "sword"
+    end
+    PiglinMeleeCombat(rec, def, env, c, holdKind, px, py, visibleNow)
 end
 function MON.ArcherBehavior(rec, def, env)
     if rec.alive ~= true then return end
@@ -2380,7 +3093,7 @@ local function NaturalKinds()
     naturalKinds = out
     return out
 end
-local function SpawnOnSurface(frame, anywhere, dim, pool)
+local function SpawnOnSurface(frame, anywhere, dim, pool, weights)
     local d = math.floor(tonumber(dim) or 0)
     local cells = SpawnPoints(frame, anywhere == true, d)
     local n = #cells
@@ -2404,6 +3117,25 @@ local function SpawnOnSurface(frame, anywhere, dim, pool)
             why = "near-player"
         else
             local kind = pool[HostPick(box, 1, nKind, 2)] or fallbackKind
+            if type(weights) == "table" then
+                local totalW = 0 -- 当前种类池权重总和（仅房主端计算）
+                for i = 1, nKind do
+                    local w = tonumber(weights[tostring(pool[i])]) or 0
+                    if w > 0 then totalW = totalW + w end
+                end
+                if totalW > 0 then
+                    local hitW = HostPick(box, 1, math.floor(totalW), 2)
+                    local accW = 0 -- 累加权重游标
+                    for i = 1, nKind do
+                        local w = tonumber(weights[tostring(pool[i])]) or 0
+                        if w > 0 then accW = accW + w end
+                        if hitW <= accW then
+                            kind = pool[i]
+                            break
+                        end
+                    end
+                end
+            end
             local dir = (HostPick(box, 1, 2, 3) == 1) and 1 or -1
             if SendNaturalSpawn(kind, cell.x, cell.y, dir, d) then
                 LogLine("spawn request " .. tostring(kind)
@@ -2539,7 +3271,7 @@ function MON.UpdateNetherSpawn(frame, modeId)
     if #pool == 0 then return end
     local spawned = 0
     for _ = 1, want do
-        if SpawnOnSurface(f, true, dim, pool) == nil then break end
+        if SpawnOnSurface(f, true, dim, pool, cfg.weights) == nil then break end
         spawned = spawned + 1
     end
     if spawned > 0 then
@@ -2695,3 +3427,237 @@ LogLine("module loaded kinds=" .. tostring(#MCFMonsterKinds) .. " cap=" .. tostr
         and MCFNetherMonsterSpawn.enabled == true and "on" or "off")
     .. " piglinAggro=passive"
     .. " sync=event-v2")
+-- 专项掉落结算（猪灵 / 僵尸猪灵）：常见掉落、玩家击杀稀有掉落、手持装备、额外附加掉落、
+-- 万圣节开关掉落与猪灵捡到的非金锭物品。所有随机只从共享随机池预抽固定数量骰子，全端结果一致。
+function MON.DropSpecialLoot(rec, rx, dropY, u, up, dim, spawnFn)
+    if type(rec) ~= "table" or type(spawnFn) ~= "function" then return 0 end
+    local rules = type(MCFMobLootRules) == "table" and MCFMobLootRules or nil
+    if type(rules) ~= "table" or type(rules.perMonster) ~= "table" then return 0 end
+    local keyName = (tostring(rec.def) == "monster_zombified_piglin") and "zombified_piglin" or "piglin"
+    local per = rules.perMonster[keyName]
+    if type(per) ~= "table" then return 0 end
+    local drawN = math.max(16, math.min(256, math.floor(tonumber(rules.lootPoolDraws) or 96)))
+    local rv = {} -- 预抽的随机池骰子缓存，数量固定与分支无关
+    for i = 1, drawN do
+        local v = 0.5
+        if type(MCFRandPool) == "table" and type(MCFRandPool.Take) == "function" then
+            local ok, val = pcall(MCFRandPool.Take)
+            if ok and type(val) == "number" and val == val then v = val end
+        end
+        rv[i] = math.max(0, math.min(0.999999999, v))
+    end
+    local ri = 0 -- 当前取骰游标（仅本函数内部使用）
+    -- 取下一个预抽随机数（超出缓存时重复末位，保证不越界）。
+    local function NextRand()
+        ri = ri + 1
+        if ri > #rv then return rv[#rv] or 0.5 end
+        return rv[ri]
+    end
+    local lootingLv = math.max(0, math.floor(tonumber(rec.lootingLv) or 0))
+    local lvCap = math.max(0, math.floor(tonumber(rules.lootingMaxLevel) or 5))
+    if lootingLv > lvCap then lootingLv = lvCap end
+    local rateMulPerLv = tonumber(rules.lootingRateMulPerLevel) or 0.8
+    local lootingMul = 1 + rateMulPerLv * lootingLv
+    local maxBonusPerLv = tonumber(rules.lootingCommonMaxBonusPerLevel) or 1
+    local killedByPlayer = (rec.killedByPlayer == true)
+    local baseX = tonumber(rx) or 0
+    local baseY = tonumber(dropY) or 0
+    local unit = tonumber(u) or CellSize()
+    local spawned = 0 -- 本只怪成功生成的掉落堆数
+    local slotIdx = 0 -- 掉落槽序号，用于生成唯一去重键与摊开位置
+    local hallowCfg = type(rules.halloween) == "table" and rules.halloween or {}
+    -- 结算单行掉落配置：按概率与数量区间抽数，带耐久与附魔后写入掉落表。
+    local function RollRow(row, overrideChance, groupTag)
+        if type(row) ~= "table" then return end
+        if row.playerOnly == true and not killedByPlayer then return end
+        local item = row.item
+        if row.useHeldWeapon == true then item = WeaponItemFor(rec) end
+        if not ItemAvailable(item) then return end
+        local chance = tonumber(overrideChance) or tonumber(row.chance)
+        if chance ~= nil then
+            local p = chance
+            if row.lootingRate ~= false then p = p * lootingMul end
+            if p < 0 then p = 0 elseif p > 1 then p = 1 end
+            if NextRand() >= p then return end
+        end
+        local lo = math.max(0, math.floor(tonumber(row.min) or (chance ~= nil and 1 or 0)))
+        local hi = math.max(lo, math.floor(tonumber(row.max) or lo))
+        if row.lootingMaxBonus == true then hi = hi + math.floor(maxBonusPerLv * lootingLv) end
+        if hi < lo then hi = lo end
+        local count = lo
+        if hi > lo then
+            count = lo + math.floor(NextRand() * (hi - lo + 1))
+            if count > hi then count = hi end
+        end
+        if count <= 0 then return end
+        local dur = nil
+        if row.durMode == "weapon" then
+            dur = tonumber(rec.weaponDur)
+            if dur ~= nil then dur = math.max(1, math.floor(dur)) end
+        elseif row.durMode == "random" then
+            local maxDur = ItemMaxDur(item)
+            if maxDur > 0 then
+                dur = math.floor(maxDur * (0.3 + 0.7 * NextRand()) + 0.5)
+                if dur < 1 then dur = 1 elseif dur > maxDur then dur = maxDur end
+            end
+        end
+        local ench = nil
+        if row.enchMode == "weapon" then ench = rec.weaponEnch end
+        slotIdx = slotIdx + 1
+        local ox = ((slotIdx - 1) % 5 - 2) * 0.14 * unit
+        local key = "loot:" .. tostring(rec.id) .. ":" .. tostring(groupTag or "g") .. ":" .. tostring(slotIdx)
+        local okI = MCF_Invoke(spawnFn, item, count, baseX + ox, baseY, key, 0, 0, 6, 0.85, dim, dur, ench)
+        if okI then spawned = spawned + 1 end
+    end
+    local groupOrder = { "common", "rare", "gear", "extra", "halloween" } -- 固定组顺序保证各端遍历一致
+    for g = 1, #groupOrder do
+        local gName = groupOrder[g]
+        local runGroup = true
+        if gName == "halloween" and rules.halloweenEnabled ~= true then runGroup = false end
+        local rows = per[gName]
+        if runGroup and type(rows) == "table" then
+            for i = 1, #rows do
+                local row = rows[i]
+                local ovChance = nil
+                if type(row) == "table" and row.useHalloweenChance ~= nil then
+                    ovChance = tonumber(hallowCfg[tostring(row.useHalloweenChance)]) or tonumber(row.chance)
+                end
+                RollRow(row, ovChance, gName)
+            end
+        end
+    end
+    -- 猪灵隐藏背包里的非金锭金物品 100% 原样掉出（含金物品本身的耐久与附魔）
+    if keyName == "piglin" and type(rec.pickedItems) == "table" then
+        local list = rec.pickedItems
+        for i = 1, #list do
+            local p = list[i]
+            if type(p) == "table" and type(p.item) == "string" and ItemAvailable(p.item) then
+                local count = math.max(1, math.floor(tonumber(p.count) or 1))
+                slotIdx = slotIdx + 1
+                local ox = ((slotIdx - 1) % 5 - 2) * 0.14 * unit
+                local key = "loot:" .. tostring(rec.id) .. ":pk" .. tostring(i)
+                local okI = MCF_Invoke(spawnFn, p.item, count, baseX + ox, baseY, key, 0, 0, 6, 0.85, dim, p.dur, p.ench)
+                if okI then spawned = spawned + 1 end
+            end
+        end
+        rec.pickedItems = nil
+    end
+    return spawned
+end
+-- 取动画时长（秒）：读编译后动画的 T（60fps 帧数），取不到时按 0.6 秒兜底。
+local function AnimDurationSec(animName)
+    if type(MCFActors) == "table" and type(MCFActors.Anim) == "table"
+        and type(MCFActors.Anim.Get) == "function" then
+        local ok, comp = pcall(MCFActors.Anim.Get, animName)
+        if ok and type(comp) == "table" and tonumber(comp.T) ~= nil and tonumber(comp.T) > 0 then
+            return tonumber(comp.T) / 60
+        end
+    end
+    return 0.6
+end
+-- 猪灵 / 僵尸猪灵的表现层每帧驱动：SetHold 持武器（与玩家同款附件）、出刀/突刺动作、矛俯仰锁与弩瞄准。
+-- 只修改本机显示用的 actor 字段，不写共享 data，因此不参与同步。
+function MON.UpdateMobView(rec, view, frameDt, now)
+    if type(rec) ~= "table" or type(view) ~= "table" then return end
+    local actor = view.actor
+    if type(actor) ~= "table" then return end
+    local dt = tonumber(frameDt) or 0
+    if dt < 0 then dt = 0 elseif dt > 0.1 then dt = 0.1 end
+    local isZombiePig = (rec.def == "monster_zombified_piglin")
+    local holdKind = isZombiePig and "sword" or tostring(rec.holdKind or "sword")
+    -- 1) 选动画并推进本地动画时钟；攻击动画按共享 rec.attackFrame 触发、播放一次再回待机/备战
+    local atkF = tonumber(rec.attackFrame)
+    if atkF ~= nil and atkF ~= view.lastSwingFrame then
+        view.lastSwingFrame = atkF
+        view.activeSwingAnim = tostring(rec.swingAnim or (isZombiePig and "zombified_swing"
+            or (holdKind == "spear" and "piglin_thrust_spear" or "piglin_swing_sword")))
+        view.swingElapsed = 0
+    end
+    view.swingElapsed = (tonumber(view.swingElapsed) or 0) + dt
+    local want = tostring(rec.anim or "idle")
+    local isSwing = false
+    if view.activeSwingAnim ~= nil then
+        if view.swingElapsed <= AnimDurationSec(view.activeSwingAnim) then
+            want = view.activeSwingAnim
+            isSwing = true
+        else
+            view.activeSwingAnim = nil
+        end
+    end
+    if want == "idle" then
+        want = isZombiePig and "zombified_idle"
+            or (holdKind == "spear" and "piglin_idle_spear"
+                or (holdKind == "crossbow" and "piglin_idle_xbow" or "piglin_idle_sword"))
+    elseif want == "walk" then
+        want = isZombiePig and "zombified_walk"
+            or (holdKind == "spear" and "piglin_walk_spear"
+                or (holdKind == "crossbow" and "monster_walk" or "piglin_walk_sword"))
+    end
+    view.anim = want
+    if isSwing then
+        if type(actor.Play) == "function" and actor.animName ~= want then
+            MCF_Invoke(actor.Play, actor, want)
+        end
+        actor.speed = 1
+        if type(actor.Tick) == "function" then MCF_Invoke(actor.Tick, actor, dt, now) end
+    else
+        local isWalk = (want == "piglin_walk_sword" or want == "piglin_walk_spear"
+            or want == "piglin_walk_xbow" or want == "zombified_walk" or want == "monster_walk")
+        if type(actor.DriveAnim) == "function" then
+            MCF_Invoke(actor.DriveAnim, actor, want, dt, now, isWalk)
+        else
+            if type(actor.Play) == "function" and actor.animName ~= want then
+                MCF_Invoke(actor.Play, actor, want)
+            end
+            actor.speed = 1
+            if type(actor.Tick) == "function" then MCF_Invoke(actor.Tick, actor, dt, now) end
+        end
+    end
+    -- 2) 瞄准与矛俯仰锁（必须在 ApplyPose 前写好）
+    actor.aimActive = false
+    actor.drawActive = (rec.aiming == true)
+    actor.raisedPose = false
+    if rec.aiming == true and tonumber(rec.bowAimLocalDeg) ~= nil then
+        actor.bowAimLocalDeg = rec.bowAimLocalDeg
+    end
+    local spearPitch = nil
+    if want == "piglin_idle_spear" then
+        spearPitch = 35
+    elseif want == "piglin_walk_spear" or want == "piglin_ready_spear" then
+        spearPitch = 12
+    elseif want == "piglin_thrust_spear" then
+        spearPitch = -2
+    end
+    actor.spearPitchOverride = spearPitch
+    -- 3) SetHold 同步手持物品 / 类别 / 阶段贴图 / 附魔光效；签名变化才重建附件
+    local item, kind, stage = "golden_sword", "sword", 0
+    if not isZombiePig then
+        local c = Cfg("piglin") or {}
+        local w = type(c.weapons) == "table" and c.weapons[holdKind] or nil
+        if holdKind == "spear" then
+            item = (type(w) == "table" and w.item) or "golden_spear"
+            kind = "tool"
+        elseif holdKind == "crossbow" then
+            item = (type(w) == "table" and w.item) or "crossbow"
+            kind = "bow"
+            stage = math.floor(tonumber(rec.holdStage) or 0)
+            if stage < 0 then stage = 0 elseif stage > 4 then stage = 4 end
+        else
+            item = (type(w) == "table" and w.item) or "golden_sword"
+            kind = "sword"
+        end
+    else
+        local zc = Cfg("zombified_piglin") or {}
+        item = tostring(zc.weaponItem or "golden_sword")
+        kind = "sword"
+    end
+    local glint = false
+    if type(rec.weaponEnch) == "table" and next(rec.weaponEnch) ~= nil then glint = true end
+    local sig = tostring(item) .. "|" .. tostring(kind) .. "|" .. tostring(stage) .. "|" .. tostring(glint)
+    if view.holdSig ~= sig and type(actor.SetHold) == "function" then
+        actor.holdGlint = glint
+        actor.holdItem = nil
+        MCF_Invoke(actor.SetHold, actor, item, nil, 0, kind, stage)
+        view.holdSig = sig
+    end
+end

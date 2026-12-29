@@ -517,15 +517,15 @@ local DEATH_SOURCE_TEXT = {
 local MOB_SOURCE_TEXT = {
     Chinese = {
         zombie = "僵尸", skeleton = "骷髅", creeper = "苦力怕",
-        spider = "蜘蛛", piglin = "猪灵", spider_boss = "蜘蛛Boss",
+        spider = "蜘蛛", piglin = "猪灵", zombified_piglin = "僵尸猪灵", spider_boss = "蜘蛛Boss",
     },
     English = {
         zombie = "a zombie", skeleton = "a skeleton", creeper = "a creeper",
-        spider = "a spider", piglin = "a piglin", spider_boss = "a spider boss",
+        spider = "a spider", piglin = "a piglin", zombified_piglin = "a zombified piglin", spider_boss = "a spider boss",
     },
     Russian = {
         zombie = "зомби", skeleton = "скелет", creeper = "крипер",
-        spider = "паук", piglin = "пиглин", spider_boss = "паук-босс",
+        spider = "паук", piglin = "пиглин", zombified_piglin = "зомбифицированный пиглин", spider_boss = "паук-босс",
     },
 }
 local function SourceLabel(source, lang)
@@ -1270,4 +1270,3 @@ function mcf_players_shared_refund(pid, slot, item)  -- 共同放置失败时返
     MCFNet.BumpInventory(record)
     return true
 end
-

@@ -109,7 +109,7 @@ Grid.config.Night = {
             lava_f1 = 255, lava_f2 = 255, lava_f3 = 255, lava_fall = 255,
             glowstone = 255, shroomlight = 255,
             end_rod = 238, furnace_lit = 221,
-            torch = 238,
+            torch = 238, jack_o_lantern = 255,
             nether_portal = 187, crying_obsidian = 170,
             ender_chest = 119, magma_block = 51,
             brewing_stand = 17,

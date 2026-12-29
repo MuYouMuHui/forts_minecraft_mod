@@ -98,6 +98,7 @@ Grid.ExpConfig = {
         monster_creeper = { 2, 4 },
         monster_spider = { 2, 4 },
         monster_piglin = { 3, 6 },
+        monster_zombified_piglin = { 4, 6 },
         iron_golem = { 3, 5 },
         animal_cow = { 1, 3 },
         animal_pig = { 1, 3 },
@@ -108,7 +109,6 @@ Grid.ExpConfig = {
 -- 床战局保持"等级直加 / 商店货币 mcfLevel"口径，两者互不影响。
     SurvivalBar = true,
 }
-
 -- 《我的世界》经验公式：升级所需点数（0-15 级 2L+7；16-30 级 5L²-51L+161；
 -- 31 级起 9L²-158L+222）。LevelFromTotal / TotalForLevel 互为正反算，纯函数无状态。
 local function ExpStepCost(level)

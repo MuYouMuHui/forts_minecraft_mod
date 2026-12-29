@@ -288,6 +288,21 @@ MCFItems.Config = {
             sprite = "MCF_ICON_PUMPKIN", blockIcon = "MCF_ICON_PUMPKIN",
             description = "草地上自然生长的方块。按 空-南瓜-空 / 铁块-铁块-铁块 / 空-铁块-空 摆成十字可召唤铁傀儡。",
         },
+        jack_o_lantern = {
+            label = "南瓜灯", maxStack = 64, category = "block",
+            sprite = "MCF_ICON_JACK_O_LANTERN", blockIcon = "MCF_ICON_JACK_O_LANTERN",
+            description = "南瓜与火把合成的发光方块，亮度与荧石相同（15 级），用斧采集。",
+        },
+        leather = {
+            label = "皮革", maxStack = 64, category = "item",
+            sprite = "MCF_ICON_LEATHER", blockIcon = "MCF_ICON_LEATHER",
+            description = "耐用的皮革材料，可通过下界猪灵以物易物获得。",
+        },
+        nether_brick = {
+            label = "下界砖", maxStack = 64, category = "item",
+            sprite = "MCF_ICON_NETHER_BRICK", blockIcon = "MCF_ICON_NETHER_BRICK",
+            description = "单块下界砖，由下界岩烧炼而成；四块摆成 2×2 可合成下界砖块。",
+        },
         melon = {
             label = "西瓜", maxStack = 64, category = "block",
             sprite = "MCF_ICON_MELON", blockIcon = "MCF_ICON_MELON",
@@ -1182,7 +1197,6 @@ do
         sprite = "MCF_ICON_HEAVY_CORE",
         description = "合成重锤的稀有核心。",
     }
-
 -- 下界 / 末地维度方块物品（_MCF_nether、_MCF_end 的方块掉落物）
 -- ★ 只有对应维度拓展真的注册了方块之后才挂进物品表。
 --   这两个拓展的方块 / 贴图（MCFN_* / MCFE_*、MCF_ICON_*）都在它们自己的模组里，

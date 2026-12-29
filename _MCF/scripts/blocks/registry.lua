@@ -899,6 +899,21 @@ do
         end
     end
 end
+if Blocks.byName["jack_o_lantern"] == nil then
+    Blocks.AutoRegister({
+        name = "jack_o_lantern",
+        sprite = "MCF_BLOCK_JACK_O_LANTERN",
+        hardness = 1.0,
+        resistance = 1.0,
+        material = "wood",
+        category = "block",
+        tool = "axe",
+        tier = 0,
+        solid = true,
+        solidHeight = 1,
+        drop = "jack_o_lantern",
+    })
+end
 -- 接线到统一注册器 ----------------------------------------------------------
 -- 外部模组写 mcf_register_block{ id="mymod:marble", hardness=2.5 } 之后，
 -- 内容落到这里，变成一个真正的方块类型（自动分配数字 id，同名幂等）。

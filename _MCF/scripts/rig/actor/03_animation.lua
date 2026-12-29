@@ -134,8 +134,9 @@ function __MCF_SCOPE.ActorMT:PlaceAttachments(nowSec, facing, sup, unit, ox, oy)
                         pitchKey = "SpearChargePitch" .. tostring(stage)
                     end
                 end
-                if pitchKey ~= nil then
-                    local pitch = tonumber(__MCF_SCOPE.ComponentSetting(pitchKey))
+                -- spearPitchOverride 允许指定武器的生物锁定枪尖仰角，玩家不设置该字段
+                if pitchKey ~= nil or tonumber(self.spearPitchOverride) ~= nil then
+                    local pitch = tonumber(self.spearPitchOverride) or (pitchKey ~= nil and tonumber(__MCF_SCOPE.ComponentSetting(pitchKey)) or nil)
                     if pitch ~= nil then
                         local armRot = tonumber(ps.rot) or 0
                         baseAngle = pitch - 45 - armRot

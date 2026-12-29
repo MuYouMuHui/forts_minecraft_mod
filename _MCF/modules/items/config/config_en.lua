@@ -65,6 +65,9 @@ MCFItems.Config.ItemsEn = {
     cherry_planks = { label = "Cherry Planks", description = "Craft a cherry log into 4 planks." },
     iron_block = { label = "Block of Iron", description = "Compress 9 ingots into a block, or unpack it back." },
     pumpkin = { label = "Pumpkin", description = "Grows on grass. Place above a 3-wide iron T to build an Iron Golem." },
+    jack_o_lantern = { label = "Jack o'Lantern", description = "A glowing carved pumpkin crafted from a pumpkin and a torch. Emits light level 15 and is mined with an axe." },
+    leather = { label = "Leather", description = "A durable hide material, obtained through piglin bartering." },
+    nether_brick = { label = "Nether Brick", description = "A single Nether brick smelted from netherrack. Craft four in a 2x2 square into Nether Bricks." },
     melon = { label = "Melon", description = "Grows on grass. Drops 3-7 melon slices when mined, or itself with Silk Touch." },
 -- 16 colors of concrete: solid, evenly colored building blocks mined with a pickaxe
     white_concrete = { label = "White Concrete", description = "A solid, evenly colored building block. Mine with a pickaxe." },

@@ -173,42 +173,97 @@ MCFMonsterConfig = {
             { item = "spider_eye", min = 0, max = 1 },
         },
     },
-    -- 猪灵：拿金剑砍人，走得比僵尸快（下界怪的口径）。
-    -- 伤害 5→3、间隔 22→28 帧：5 点伤害 4 下就砍死人，是"瞬秒"的主犯之一。
+    -- 猪灵：按生成时抽到的武器主动索敌（金剑近战 / 金矛中距刺击 / 弩远程射击）。
+    -- 手持外观统一走玩家同款 SetHold 附件，皮肤内不再挂静态 hold 部件。
     piglin = {
         name = "Piglin",
         height = 1.9,
-        -- 14（原 9）：9 只比僵尸多 1 点，铁剑 3 刀就倒，"下界精英"完全没有分量。
-        -- 14 = 木剑 7 / 铁剑 5 / 钻石 4 / 战斧 3 / 满弓 3 / 投掷三叉戟 2。
-        -- 它不穿甲（MCFMonsterArmored 只含僵尸 / 骷髅），所以刀数不含减伤折扣。
         hp = 14,
-        speed = 0.6,
-        damage = 3,
-        aggroRange = 16,
-        attackRange = 1.2,
-        attackCooldown = 28,
-        -- 被动仇恨：未受击时不主动索敌；被玩家攻击后按仇恨视野扩散并追击，离开维度即清除。
-        hateSightCells = 16,   -- 仇恨视野半径（格，以被攻击猪灵为中心的水平距离）
-        hateSightDyCells = 8,  -- 仇恨视野高度带（格）
-        hateSpeed = 0.9,       -- 仇恨追击速度（格/秒，基础 speed 0.6）
-        hatePathMax = 24,      -- 追击寻路最大步数（格）
-        hateRepathFrames = 8,  -- 追击重算路径间隔（物理帧）
-        -- 手持金剑：effects/tool_mcf_sword.lua（剑柄在下，剑身竖直）
-        -- 握点取剑柄中段（贴图 180px 高、握点在第 140px 行）：holdLen = 1.05 - 2*(40/180*1.05) ≈ 0.58
-        -- 这样手心压住剑柄中段，而不是捏着最底端的剑首
-        -- holdTilt = 绕手心再偏的角度：-125° 让待机/行走时剑尖斜朝前下方约 35°，挥砍从下后方扫向前上方
-        hold = "mcf_sword",
-        holdLen = 0.58,
-        holdTilt = -125,
-        loot = {
-            { item = "gold_ingot", min = 0, max = 1 },
-            { item = "golden_sword", min = 0, max = 1 },  -- 手上那把剑有概率掉下来
+        speed = 0.6,           -- 基础移动速度兜底（格/秒），实际追击读各武器 speed
+        damage = 3,            -- 实体注册默认近战伤害兜底；单次出手伤害写 rec.strikeDamage
+        aggroRange = 16,       -- 主动索敌水平半径（格）
+        attackRange = 1.2,     -- 默认近战出手距离兜底（格）
+        attackCooldown = 28,   -- 默认近战冷却兜底（物理帧）
+        armorChance = 0,       -- 猪灵不穿护甲遮罩
+        idleLookRange = 16,    -- 待机时转头看向玩家的最大距离（格）
+        loseSightFrames = 100, -- 失去视线后保留追击记忆的时间（物理帧，100 = 4 秒）
+        chasePathMax = 24,     -- BFS 追击寻路最大步数（格）
+        repathFrames = 8,      -- 追击路径重算间隔（物理帧）
+        weapons = {
+            sword = {
+                item = "golden_sword",
+                weight = 50,            -- 刷新武器权重（权重和不必等于 100）
+                damage = 3,             -- 劈砍伤害
+                attackRange = 1.2,      -- 出手距离（格，中心到中心）
+                attackCooldown = 28,    -- 出手冷却（物理帧）
+                speed = 0.85,           -- 追击移动速度（格/秒）
+                durMinPct = 0.3,        -- 生成时武器剩余耐久下限占满耐久比例
+                durMaxPct = 1.0,        -- 生成时武器剩余耐久上限占满耐久比例
+                enchChance = 0.25,      -- 生成时携带随机附魔的概率
+                enchPool = "sword",      -- 附魔词条池键（对应 MCFPiglinLootRules.enchPools）
+            },
+            spear = {
+                item = "golden_spear",
+                weight = 25,
+                damage = 3,
+                attackRange = 2.0,      -- 长矛出手距离比金剑远
+                attackCooldown = 36,
+                speed = 0.85,
+                durMinPct = 0.3,
+                durMaxPct = 1.0,
+                enchChance = 0.15,
+                enchPool = "spear",
+            },
+            crossbow = {
+                item = "crossbow",
+                weight = 25,
+                damage = 4,             -- 弩箭伤害（写入 mobShot 射弹记录）
+                arrowSpeed = 22,        -- 弩箭初速（格/秒，FireArrow 读 arrowSpeed）
+                muzzleUp = 1.25,        -- 出手点离脚底的抬升高度（格）
+                muzzleForward = 0.6,    -- 出手点向正前方偏移（格）
+                aimUp = 1.0,            -- 瞄准目标的胸口高度（格）
+                attackCooldown = 50,    -- 发射后到下一次装填完成的间隔（物理帧）
+                loadFrames = 30,        -- 装填拉弦耗时（物理帧）
+                loadedHoldFrames = 12,  -- 上膛后保持瞄准再发射的时间（物理帧）
+                sightRange = 14,        -- 端弩射击最大水平距离（格）
+                keepDist = 3.5,         -- 距离小于此值边退边射（格）
+                speed = 0.7,            -- 端弩移动速度（格/秒）
+                durMinPct = 0.3,
+                durMaxPct = 1.0,
+                enchChance = 0.2,
+                enchPool = "crossbow",
+            },
         },
+        loot = {}, -- 掉落由 MCFMobLootRules 专项结算，这里保留表兼容实体元数据
+    },
+    -- 僵尸猪灵：默认中立被动，被玩家攻击后扩散仇恨给附近同类并抬臂近战反击。
+    zombified_piglin = {
+        name = "Zombified Piglin",
+        height = 1.9,
+        hp = 16,
+        speed = 0.55,
+        damage = 3,            -- 挥剑伤害
+        aggroRange = 16,
+        attackRange = 1.2,     -- 近战出手距离（格）
+        attackCooldown = 32,   -- 挥剑冷却（物理帧）
+        armorChance = 0,
+        weaponItem = "golden_sword", -- 手持与稀有掉落的武器物品名
+        idleLookRange = 16,    -- 待机转头看向玩家的最大距离（格）
+        durMinPct = 0.3,
+        durMaxPct = 1.0,
+        weaponEnchChance = 0.25,
+        enchPool = "sword",
+        hateSightCells = 16,   -- 仇恨扩散水平半径（格，以被打个体为中心）
+        hateSightDyCells = 8,  -- 仇恨扩散高度带（格）
+        hateSpeed = 0.95,      -- 仇恨追击速度（格/秒）
+        hatePathMax = 24,      -- 追击寻路最大步数（格）
+        hateRepathFrames = 8,  -- 追击寻路重算间隔（物理帧）
+        loot = {},
     },
 }
 -- 自然生成的抽取顺序（固定数组，各端遍历顺序一致 —— pairs 的顺序不可靠，
 -- 用它抽签会让不同端刷出不同的怪）。
-MCFMonsterKinds = { "zombie", "skeleton", "creeper", "spider", "spider_boss", "piglin" }
+MCFMonsterKinds = { "zombie", "skeleton", "creeper", "spider", "spider_boss", "piglin", "zombified_piglin" }
 -- 手动生成（Y 键）的抽取池：Boss 与猪灵不进入随机池
 MCFMonsterManualKinds = { "zombie", "skeleton", "creeper", "spider" }
 -- 自然刷新开关（按种类）：false = 不参与自然刷怪；这里只管主世界池，猪灵同时不在 Y 键池。
@@ -221,6 +276,7 @@ MCFMonsterNaturalSpawn = {
     spider = true,
     spider_boss = false,
     piglin = false,
+    zombified_piglin = false,
 }
 -- 下界自然刷怪（用户需求 2026-12-29："下界没有猪灵生成"）：只在下界维度里自然生成猪灵。
 -- 与主世界刷怪完全分开：独立状态 data.mcfMonsters.nether、独立存活上限（只统计下界里的怪）、
@@ -235,7 +291,8 @@ MCFNetherMonsterSpawn = {
     enabled = true,        -- 总开关：false = 下界也不自然刷猪灵
     dimKey = "nether",     -- 维度注册表（_MCF_nether/config/dim.lua）里的 key
     fallbackDim = 1,       -- 取不到维度定义时的兜底索引（下界在本框架固定 fixed = 1）
-    kinds = { "piglin" },  -- 下界自然刷新种类池（固定数组顺序，各端抽签口径一致）
+    kinds = { "piglin", "zombified_piglin" }, -- 下界自然刷新种类池（固定数组顺序）
+    weights = { piglin = 60, zombified_piglin = 40 }, -- 下界自然刷新生成权重（仅房主端抽取）
     cap = 6,               -- 下界存活怪物上限（只统计下界，与主世界 MON.CAP = 8 互不影响）
     initial = 3,           -- 首次在下界触发时的首撒数量
     perTick = 1,           -- 之后每个补刷间隔生成几只
@@ -299,7 +356,6 @@ MCFMonsterSpawnOnPlayer = {
     enabled = false,
     kind = "spider",
 }
-
 -- >>> GENERATED PARTS (tools/build_monster_parts.py) >>>
 -- 由 AI_WORK/_MCF/tools/build_monster_parts.py 生成：每个部件的贴图像素高 / MC 像素高。
 -- pxH 是特效文件里的 canvas，必须等于 PNG 实际高度，缩放才准。
@@ -353,5 +409,150 @@ MCFMonsterParts = {
         head = { pxW = 152, pxH = 152, mcW = 8.000, mcH = 8.000 },
         leg = { pxW = 76, pxH = 228, mcW = 4.000, mcH = 12.000 },
     },
+    zombified_piglin = {
+        arm = { pxW = 76, pxH = 228, mcW = 4.000, mcH = 12.000 },
+        body = { pxW = 76, pxH = 228, mcW = 4.000, mcH = 12.000 },
+        head = { pxW = 152, pxH = 152, mcW = 8.000, mcH = 8.000 },
+        leg = { pxW = 76, pxH = 228, mcW = 4.000, mcH = 12.000 },
+    },
 }
 -- <<< GENERATED PARTS <<<
+-- 生物掉落与抢夺加成配置（专项结算对象：猪灵、僵尸猪灵；其它怪仍走各自 loot 表）
+-- 抢夺等级 L 的收益：概率类掉率 = 基础概率 × (1 + lootingRateMulPerLevel × L)；
+-- 标了 lootingMaxBonus 的数量型掉落下限不变、上限每级 + lootingCommonMaxBonusPerLevel。
+MCFMobLootRules = {
+    playerCreditFrames = 125,          -- 玩家伤害归属窗口（物理帧，125 = 5 秒）：被玩家打后 5 秒内死亡算玩家击杀
+    lootingMaxLevel = 5,               -- 参与加成的抢夺等级上限
+    lootingRateMulPerLevel = 0.8,      -- 每级抢夺给概率掉率乘的加成（L3 = 3.4 倍：金锭 2.5%→8.5%，装备 8.5%→28.9%）
+    lootingCommonMaxBonusPerLevel = 1, -- 常见掉落每级最大数量增量（L3 时 0~1 变 0~4）
+    lootPoolDraws = 96,                -- 每只专项怪掉落前固定从共享随机池预抽的骰子数（全端消耗次数恒定）
+    weaponEnchMaxLvCap = 2,            -- 怪物自带武器附魔的等级上限（按各词条 maxLv 再夹紧）
+    halloweenEnabled = false,          -- 万圣节掉落总开关（默认关闭；不读本地时钟避免多端日期不同步）
+    halloween = {
+        pumpkinChance = 0.04,          -- 万圣节掉南瓜基础概率
+        lanternChance = 0.04,          -- 万圣节掉南瓜灯基础概率
+    },
+    -- 怪物自带武器附魔词条池（权重抽签）
+    enchPools = {
+        sword = {
+            { id = "sharpness", weight = 30, maxLv = 5 },
+            { id = "smite", weight = 12, maxLv = 5 },
+            { id = "fire_aspect", weight = 15, maxLv = 2 },
+            { id = "knockback", weight = 12, maxLv = 2 },
+            { id = "looting", weight = 10, maxLv = 3 },
+            { id = "unbreaking", weight = 21, maxLv = 3 },
+        },
+        spear = {
+            { id = "sharpness", weight = 40, maxLv = 5 },
+            { id = "unbreaking", weight = 60, maxLv = 3 },
+        },
+        crossbow = {
+            { id = "quick_charge", weight = 30, maxLv = 3 },
+            { id = "piercing", weight = 25, maxLv = 4 },
+            { id = "multishot", weight = 15, maxLv = 1 },
+            { id = "unbreaking", weight = 30, maxLv = 3 },
+        },
+    },
+    -- 每种怪的掉落行组，按固定顺序 common -> rare -> gear -> extra -> halloween 结算。
+    -- 行字段：item（或 useHeldWeapon=true 取手持武器）/ chance（0~1 概率，可省）/ min、max（数量区间）/
+    --   playerOnly（仅玩家击杀）/ lootingMaxBonus（上限吃抢夺加成）/ lootingRate=false（概率不吃抢夺倍率）/
+    --   durMode="weapon"（用怪身上武器耐久）| "random"（随机耐久）/ enchMode="weapon"（保留怪身上武器附魔）。
+    perMonster = {
+        zombified_piglin = {
+            common = {
+                { item = "rotten_flesh", min = 0, max = 1, lootingMaxBonus = true },
+                { item = "gold_nugget", min = 0, max = 1, lootingMaxBonus = true },
+            },
+            rare = {
+                { item = "gold_ingot", chance = 0.025, min = 1, max = 1, playerOnly = true },
+                { useHeldWeapon = true, chance = 0.085, min = 1, max = 1, playerOnly = true,
+                  durMode = "weapon", enchMode = "weapon" },
+            },
+            extra = {
+                -- 额外附加掉落：基础金锭附加小概率与金粒补充包，概率同样吃抢夺倍率
+                { item = "gold_ingot", chance = 0.04, min = 1, max = 1, lootingRate = true },
+                { item = "gold_nugget", min = 0, max = 1, lootingMaxBonus = true },
+            },
+            halloween = {
+                { item = "pumpkin", min = 1, max = 1, playerOnly = true, useHalloweenChance = "pumpkinChance" },
+                { item = "jack_o_lantern", min = 1, max = 1, playerOnly = true, useHalloweenChance = "lanternChance" },
+            },
+        },
+        piglin = {
+            common = {
+                { item = "gold_nugget", min = 0, max = 1, lootingMaxBonus = true },
+            },
+            gear = {
+                -- 主装备掉落：掉落当前手持的金剑 / 金矛 / 弩，保留其随机耐久与附魔
+                { useHeldWeapon = true, chance = 0.085, min = 1, max = 1, playerOnly = true,
+                  durMode = "weapon", enchMode = "weapon" },
+            },
+            extra = {
+                -- 额外附加掉落：金锭小概率与额外金粒
+                { item = "gold_ingot", chance = 0.05, min = 1, max = 1, playerOnly = true },
+                { item = "gold_nugget", min = 0, max = 1, lootingMaxBonus = true },
+            },
+        },
+    },
+}
+-- 猪灵以物易物与金物品拾取配置
+MCFPiglinBarter = {
+    enabled = true,
+    pickupIntervalFrames = 5,    -- 每只猪灵每隔几物理帧扫描一次地面物品（错相按 rec.seq 分摊）
+    pickupRangeCells = 1.6,      -- 水平拾取半径（格）
+    pickupDyCells = 1.2,         -- 竖直拾取高度差（格）
+    extraDelaySeconds = 0.5,     -- 在物品自身拾取延迟之外追加的等待（秒），避免刚丢出就被秒捡
+    goldIngotItem = "gold_ingot",-- 用于以物易物的物品名
+    maxIngotBank = 8,            -- 单只猪灵最多收纳的待易物金锭数
+    barterDelayFrames = 150,     -- 易物返还间隔（物理帧，150 = 6 秒）：每消耗 1 个金锭返还 1 件战利品
+    maxPickedStacks = 8,         -- 隐藏背包最多存几组不同的非金锭金物品（按物品+耐久+附魔分包）
+    maxStackCount = 16,          -- 每组非金锭金物品最多存多少个
+    -- 可拾取进隐藏背包的金质物品（gold_ingot 进易物金锭库，其余进隐藏背包并在死亡时掉出）
+    goldItems = {
+        gold_ingot = true,
+        gold_nugget = true,
+        golden_sword = true,
+        golden_spear = true,
+        golden_helmet = true,
+        golden_chestplate = true,
+        golden_leggings = true,
+        golden_boots = true,
+        golden_apple = true,
+        golden_carrot = true,
+        glistering_melon_slice = true,
+    },
+    -- 易物返还池（按 weight 权重抽取；min~max 数量）
+    loot = {
+        { item = "quartz", weight = 20, min = 2, max = 6 },
+        { item = "glowstone_dust", weight = 20, min = 2, max = 6 },
+        { item = "magma_cream", weight = 20, min = 1, max = 3 },
+        { item = "ender_pearl", weight = 20, min = 2, max = 4 },
+        { item = "string", weight = 20, min = 3, max = 9 },
+        { item = "leather", weight = 20, min = 2, max = 4 },
+        { item = "nether_brick", weight = 20, min = 2, max = 5 },
+        { item = "crying_obsidian", weight = 20, min = 1, max = 3 },
+        { item = "fire_charge", weight = 20, min = 1, max = 3 },
+        { item = "water_bottle", weight = 20, min = 1, max = 1 },
+        { item = "iron_boots", weight = 6, min = 1, max = 1, durMinPct = 0.4 },
+        { item = "potion_fire_resistance", weight = 8, min = 1, max = 1 },
+        { item = "splash_potion_fire_resistance", weight = 8, min = 1, max = 1 },
+        { enchantBook = true, weight = 8, min = 1, max = 1 },
+    },
+    -- 附魔书返还候选词条（level 上限取 maxLv 与 bookLevelCap 的较小值）
+    enchantBooks = {
+        { id = "sharpness", maxLv = 5 },
+        { id = "smite", maxLv = 5 },
+        { id = "protection", maxLv = 4 },
+        { id = "fire_aspect", maxLv = 2 },
+        { id = "looting", maxLv = 3 },
+        { id = "knockback", maxLv = 2 },
+        { id = "efficiency", maxLv = 5 },
+        { id = "unbreaking", maxLv = 3 },
+        { id = "power", maxLv = 5 },
+        { id = "flame", maxLv = 1 },
+        { id = "infinity", maxLv = 1 },
+        { id = "feather_falling", maxLv = 4 },
+    },
+    bookLevelCap = 2,            -- 普通易物书最高给几级
+    bookMaxLevelChance = 0.25,   -- 直接给该词条满级版（ench_book_<id>）的概率
+}

@@ -1480,7 +1480,13 @@ function M.LootStep(frame, unit)
             local rx, ry = tonumber(rec.x), tonumber(rec.y)
             if rx ~= nil and ry ~= nil then
                 local dropY = DropSpawnY(rx, ry, u, up)
-                if type(items) == "function" and type(loot) == "table" then
+                local isPiglinLoot = (rec.def == "monster_piglin" or rec.def == "monster_zombified_piglin")
+                if isPiglinLoot and type(MCFMonsters) == "table"
+                    and type(MCFMonsters.DropSpecialLoot) == "function" then
+                    local okL, nDrop = MCF_Invoke(MCFMonsters.DropSpecialLoot, rec, rx, dropY, u, up,
+                        M.DimOf(rec), items)
+                    if okL and tonumber(nDrop) ~= nil then spawned = spawned + nDrop end
+                elseif type(items) == "function" and type(loot) == "table" then
                     local seq = tonumber(rec.seq) or 0
                     for k = 1, #loot do
                         local row = loot[k]
@@ -1792,7 +1798,7 @@ local function ApplyLocalHit(rec, view)
     if f == nil or view.lastHitFrame == f then return end
     view.lastHitFrame = f
     local def = M.Def(rec.def)
-    if def == nil or def.attackDamage <= 0 then return end
+    if def == nil or (def.attackDamage <= 0 and tonumber(rec.strikeDamage) == nil) then return end
     --  只有"目标就是本机人物"才结算
     if type(MCFPlayers) ~= "table" then return end
     local pid = nil
@@ -1825,7 +1831,7 @@ local function ApplyLocalHit(rec, view)
         local sec = tonumber(MCFSkyBurn.contactBurnSeconds)
         if sec ~= nil and sec > 0 and M.IsBurning(rec.id, frameNow) then burnSec = sec end
     end
-    local hit=(rec.bmTag and tonumber(rec.bmStrike)) or def.attackDamage -- 出手帧记录的伤害
+    local hit = (rec.bmTag and tonumber(rec.bmStrike)) or tonumber(rec.strikeDamage) or def.attackDamage -- 出手帧伤害：支持按武器覆写
     if burnSec ~= nil then
         MCF_Invoke(vitals.HurtLocal, actor, hit, source, frameNow, 0, burnSec)
     else
@@ -1969,31 +1975,33 @@ function M.Draw(nowSec, dt)
                     else
                         actor.speedX = 0
                     end
-                    local want = rec.anim or "idle"
-                    view.anim = want
---  与玩家同一个动画驱动：换动作 / 播放速度 / 时钟推进。
---  只有当前播的就是该生物的 walk 动作时才按走路口径算播放速度。
-                    local def = M.Def(rec.def)
-                    local moving = (def ~= nil) and (want == def.anims.walk)
-                    -- 仅指定步幅的皮肤按渲染位置推进。物理帧之间重复绘制时脚不空转，
-                    -- 横向被墙挡住时按攀爬距离推进。这里不改共享位置和物理速度。
-                    local stride = moving and actor.skin and actor.skin.walkStride
-                    if stride and stride > 0 then
-                        if actor.animName ~= want then MCF_Invoke(actor.Play, actor, want) end
-                        local distance = math.abs(actor.x - prevX)
-                        if distance == 0 and def.climb then
-                            distance = math.max(0, (actor.y - prevY) * actor.upSign)
-                        end
-                        if actor.comp then
-                            local cycles = (distance / (actor.unit * stride)) % 1
-                            actor.speed = 1
-                            MCF_Invoke(actor.Tick, actor, cycles * actor.comp.T / MCFActors.ActorSettings.ANIM_FPS, now)
-                        end
-                    elseif type(actor.DriveAnim) == "function" then
-                        MCF_Invoke(actor.DriveAnim, actor, want, frameDt, now, moving)
+                    local isPiglinFamily = (rec.def == "monster_piglin" or rec.def == "monster_zombified_piglin")
+                    if isPiglinFamily and type(MCFMonsters) == "table"
+                        and type(MCFMonsters.UpdateMobView) == "function" then
+                        MCF_Invoke(MCFMonsters.UpdateMobView, rec, view, frameDt, now)
                     else
-                        MCF_Invoke(actor.Play, actor, want)
-                        MCF_Invoke(actor.Tick, actor, frameDt, now)
+                        local want = rec.anim or "idle"
+                        view.anim = want
+                        local def = M.Def(rec.def)
+                        local moving = (def ~= nil) and (want == def.anims.walk)
+                        local stride = moving and actor.skin and actor.skin.walkStride
+                        if stride and stride > 0 then
+                            if actor.animName ~= want then MCF_Invoke(actor.Play, actor, want) end
+                            local distance = math.abs(actor.x - prevX)
+                            if distance == 0 and def.climb then
+                                distance = math.max(0, (actor.y - prevY) * actor.upSign)
+                            end
+                            if actor.comp then
+                                local cycles = (distance / (actor.unit * stride)) % 1
+                                actor.speed = 1
+                                MCF_Invoke(actor.Tick, actor, cycles * actor.comp.T / MCFActors.ActorSettings.ANIM_FPS, now)
+                            end
+                        elseif type(actor.DriveAnim) == "function" then
+                            MCF_Invoke(actor.DriveAnim, actor, want, frameDt, now, moving)
+                        else
+                            MCF_Invoke(actor.Play, actor, want)
+                            MCF_Invoke(actor.Tick, actor, frameDt, now)
+                        end
                     end
                     ApplyLocalHit(rec, view)
 --  骷髅拉弓分级贴图：必须在 ApplyPose 之前把 part.effect 换成当前那一段
@@ -2291,6 +2299,35 @@ end
 --  dmg = 正整数；dir = ±1，击退方向（指向远离攻击者的一侧）；windH/windU 为可选风爆初速（格/秒），
 --  quiet = true 时只掉血（灼烧这类持续伤害），不给击退与受击僵直；
 --  fireCause = true 时这一下算火属性击杀（火焰附加武器 / 死亡瞬间仍在燃烧）。
+-- 读取玩家主手物品的抢夺附魔等级：直接读共享玩家记录的 hotbarIndex 与背包槽附魔，全端一致。
+local function PlayerLootingLevel(pid)
+    local id = tonumber(pid)
+    if id == nil or id < 1 or id > 159999 or id ~= math.floor(id) then return 0 end
+    if type(data) ~= "table" or type(data.mcfPlayers) ~= "table" then return 0 end
+    local byId = data.mcfPlayers.byId
+    if type(byId) ~= "table" then return 0 end
+    local prec = byId[tostring(id)]
+    if type(prec) ~= "table" or type(prec.slots) ~= "table" then return 0 end
+    local base = 27
+    if type(MCFPlayers) == "table" and tonumber(MCFPlayers.MAIN_COUNT) ~= nil then
+        base = math.floor(tonumber(MCFPlayers.MAIN_COUNT))
+    end
+    local idx = math.floor(tonumber(prec.hotbarIndex) or 1)
+    if idx < 1 then idx = 1 end
+    local slot = base + idx
+    local entry = prec.slots[slot]
+    if type(entry) ~= "table" then return 0 end
+    local ench = entry.ench
+    if type(ench) == "string" and type(MCF_ENCH) == "table"
+        and type(MCF_ENCH.Unpack) == "function" then
+        local okU, u = pcall(MCF_ENCH.Unpack, ench)
+        ench = (okU and type(u) == "table") and u or nil
+    end
+    if type(ench) ~= "table" then return 0 end
+    local lv = math.floor(tonumber(ench.looting) or 0)
+    if lv < 0 then lv = 0 end
+    return lv
+end
 function M.ApplyHit(id, damage, dir, quiet, fireCause, srcPid, windH, windU)
     local rec = M.Get(id)
     if type(rec) ~= "table" or rec.alive ~= true then return false end
@@ -2301,14 +2338,19 @@ function M.ApplyHit(id, damage, dir, quiet, fireCause, srcPid, windH, windU)
     if n <= 0 then return false end
     local def = M.Def(rec.def)
     local f = math.floor(Num(data.mcfFrame, 0))
---  猪灵被动仇恨：玩家主动命中（非灼烧）时记录攻击者并扩散给仇恨视野内的猪灵
-    if rec.def == "monster_piglin" and quiet ~= true and srcPid ~= nil then
-        local attacker = tonumber(srcPid) -- 发起攻击的玩家编号
+--  玩家主动命中（非灼烧）时记录伤害归属与主手抢夺等级；僵尸猪灵额外向同伴扩散仇恨
+    if quiet ~= true and srcPid ~= nil then
+        local attacker = tonumber(srcPid)
         if attacker ~= nil and attacker == math.floor(attacker)
-            and attacker >= 1 and attacker <= 159999
-            and type(MCFMonsters) == "table"
-            and type(MCFMonsters.OnPiglinAttacked) == "function" then
-            MCF_Invoke(MCFMonsters.OnPiglinAttacked, rec, attacker, f)
+            and attacker >= 1 and attacker <= 159999 then
+            rec.lastPlayerPid = attacker
+            rec.lastPlayerHitFrame = f
+            rec.lastLootingLv = PlayerLootingLevel(attacker)
+            if rec.def == "monster_zombified_piglin"
+                and type(MCFMonsters) == "table"
+                and type(MCFMonsters.OnZombifiedPiglinAttacked) == "function" then
+                MCF_Invoke(MCFMonsters.OnZombifiedPiglinAttacked, rec, attacker, f)
+            end
         end
     end
 --  穿了护甲的怪先过一遍减伤：减完至少留 1 点，否则满甲怪等于无敌
@@ -2339,6 +2381,22 @@ function M.ApplyHit(id, damage, dir, quiet, fireCause, srcPid, windH, windU)
         rec.diedFrame = nil
 --  火属性击杀写进共享记录：掉落轮据此把肉换成烤熟的（quiet 只有灼烧 / 岩浆接触，同样算火）
         rec.deathFire = (quiet == true or fireCause == true) and true or nil
+        local lootRules = (type(MCFMobLootRules) == "table") and MCFMobLootRules or nil
+        local creditFrames = math.max(0, math.floor(Num(lootRules and lootRules.playerCreditFrames, 125)))
+        local directAttacker = tonumber(srcPid)
+        local directPlayer = quiet ~= true and directAttacker ~= nil
+            and directAttacker >= 1 and directAttacker <= 159999
+        local lastP = tonumber(rec.lastPlayerPid)
+        local lastF = tonumber(rec.lastPlayerHitFrame)
+        local recentPlayer = lastP ~= nil and lastP >= 1 and lastP <= 159999
+            and lastF ~= nil and (f - lastF) >= 0 and (f - lastF) <= creditFrames
+        if directPlayer or recentPlayer then
+            rec.killedByPlayer = true
+            rec.killerPid = directPlayer and directAttacker or lastP
+            local lvNow = tonumber(rec.lastLootingLv) or 0
+            if lvNow <= 0 and rec.killerPid ~= nil then lvNow = PlayerLootingLevel(rec.killerPid) end
+            rec.lootingLv = math.max(0, math.floor(lvNow))
+        end
         MobLogLimited("kill:" .. tostring(id), "mob killed id=" .. tostring(id)
             .. " def=" .. tostring(rec.def) .. " dim=" .. tostring(M.DimOf(rec)))
         return true
