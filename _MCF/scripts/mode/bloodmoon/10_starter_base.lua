@@ -82,6 +82,7 @@ local function BaseLayout(cols)
     end
     return out, thick, gap
 end
+B.BaseLayout = BaseLayout
 -- 清除一格方块（静默，不掉落）
 local function ClearCell(col, row)
     if type(Blocks) ~= "table" or type(Blocks.At) ~= "function"

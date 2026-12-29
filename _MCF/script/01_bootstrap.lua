@@ -190,6 +190,7 @@ __MCF_SCOPE.SID.Load("scripts/mode/bloodmoon/08_tick.lua")
 __MCF_SCOPE.SID.Load("scripts/mode/bloodmoon/11_shop_ui.lua")
 __MCF_SCOPE.SID.Load("scripts/mode/bloodmoon/12_debug.lua")
 __MCF_SCOPE.SID.Load("scripts/mode/bloodmoon/13_special_ai.lua")
+__MCF_SCOPE.SID.Load("scripts/mode/bloodmoon/14_defense.lua")
 __MCF_SCOPE.SID.Load("scripts/terrain/draw.lua")  -- 地形轮廓绘制（顶点 + 地表线）
 -- 弓箭射弹系统：注册表 / 对象 / 物理 / 命中 / 绘制 / 结算 / 同步
 __MCF_SCOPE.SID.Load("scripts/ranged.lua")

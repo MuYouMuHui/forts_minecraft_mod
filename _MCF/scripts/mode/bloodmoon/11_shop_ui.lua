@@ -31,7 +31,7 @@ local ANCHOR_BR = (type(ANCHOR_BOTTOM_RIGHT) == "number") and ANCHOR_BOTTOM_RIGH
 local UTF8_CHAR = "[%z\1-\127\194-\244][\128-\191]*"
 local parentMemo = {}
 local DEFAULTS = {
-    PageCategories = { "supply", "buff", "gear", "food", "item" },
+    PageCategories = { "supply", "buff", "defense", "gear", "armor", "food", "item" },
     Cols = 6, Rows = 6, ItemSlots = 34, PrevPos = 31, NextPos = 36, SlotCount = 36,
     x = 18, y = 75, cell = 48, icon = 44,
     padX = 14, padY = 14, titleH = 58, footerH = 32,
@@ -776,7 +776,7 @@ function S.Refresh()
                     S.SetColourIf(S.ROOT, iconName, sku.blocked and m.DisabledTint or m.White)
                     local n = math.max(1, math.floor(tonumber(sku.count) or 1))
                     local badge = ""
-                    if sku.kind == "buff" and sku.max_level ~= nil then
+                    if (sku.kind == "buff" or sku.kind == "defense") and sku.max_level ~= nil then
                         badge = tostring(sku.level or 0) .. "/" .. tostring(sku.max_level)
                     elseif n > 1 then
                         badge = tostring(n)
@@ -898,7 +898,7 @@ function S.SkuTipRows(sku)
     local style = m.TextStyle
     local rows = {}
     local title = TextKey(sku.name_key, sku.id)
-    if sku.kind == "buff" and sku.max_level ~= nil then
+    if (sku.kind == "buff" or sku.kind == "defense") and sku.max_level ~= nil then
         title = title .. string.format("  (%d/%d)", tonumber(sku.level) or 0, tonumber(sku.max_level) or 1)
     end
     rows[#rows + 1] = { text = title, colour = sku.blocked and m.Muted or m.White, style = style }

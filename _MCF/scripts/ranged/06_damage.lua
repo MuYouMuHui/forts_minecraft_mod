@@ -72,6 +72,13 @@ function DM.DamageFor(rec, charge)
         dmg = dmg * (tonumber(rec and rec.critScale) or 1.25)
     end
 -- 取整并保证至少 1 点（与 vitals 的"至少 1 点"口径一致）
+-- 血月箭矢强化：仅玩家射出的箭享受团队箭伤增益（怪物射出的箭不受影响）
+    if rec == nil or rec.mobShot ~= true then
+        local bmArState = (type(MCFPlayers) == "table" and type(MCFPlayers.Internal) == "table") and MCFPlayers.Internal.State or nil
+        local bmArBuffs = (type(bmArState) == "table" and type(bmArState.bloodmoonBuffs) == "table") and bmArState.bloodmoonBuffs or nil
+        local bmArrowDmg = bmArBuffs and tonumber(bmArBuffs.arrow_dmg) or 0
+        if bmArrowDmg > 0 then dmg = dmg * (1 + math.min(5, bmArrowDmg)) end
+    end
     local out = math.floor(dmg + 0.5)
     if out < 1 then out = 1 end
     return out, crit
@@ -333,6 +340,11 @@ function DM.OnHitMob(rec, hit, frame)
         burning = (okB and b == true)
     end
     local srcPid = (rec.mobShot == true) and -1 or tonumber(rec.owner)
+    if srcPid ~= -1 and type(hit.mob) == "table" and hit.mob.def == "iron_golem"
+        and type(MCFGolem) == "table" and type(MCFGolem.IsPlayerDamageImmune) == "function" then
+        local okImm, immune = MCF_Invoke(MCFGolem.IsPlayerDamageImmune)
+        if okImm and immune == true then return end
+    end
     local ok, done = MCF_Invoke(MCFMob.RequestHit, hit.mob, dmg, dir, false, burning or flameLv > 0, srcPid)
     if not ok or done ~= true then
         PJ.Warn("mobhitfail", "RequestHit failed: " .. tostring(done))

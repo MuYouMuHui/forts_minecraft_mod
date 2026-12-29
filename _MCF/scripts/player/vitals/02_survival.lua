@@ -502,6 +502,19 @@ function __MCF_SCOPE.V.StepEffects(rec, v, frame)
         v.regenLevel = 0
         v.regenCarry = 0
     end
+-- 血月永久回血：团队再生增益按物理帧累加，与药水再生独立叠加
+    local bmRegenState = (type(MCFPlayers) == "table" and type(MCFPlayers.Internal) == "table") and MCFPlayers.Internal.State or nil
+    local bmRegenBuffs = (type(bmRegenState) == "table" and type(bmRegenState.bloodmoonBuffs) == "table") and bmRegenState.bloodmoonBuffs or nil
+    local bmRegenRate = bmRegenBuffs and tonumber(bmRegenBuffs.regen_hp) or 0
+    if bmRegenRate > 0 and v.dead ~= true and (tonumber(v.hp) or 0) > 0
+        and (tonumber(v.hpMax) or 0) > 0 and v.hp < v.hpMax then
+        v.bmRegenCarry = (tonumber(v.bmRegenCarry) or 0) + math.min(20, bmRegenRate) / __MCF_SCOPE.FPS
+        if v.bmRegenCarry >= 1 then
+            local bmHeal = math.floor(v.bmRegenCarry)
+            v.bmRegenCarry = v.bmRegenCarry - bmHeal
+            v.hp = math.min(v.hpMax, v.hp + bmHeal)
+        end
+    end
 -- 3) 抗性 / 抗火到期清零（读取端也按 until 判，这里让 HUD 与数据一致）
     if (tonumber(v.resistLevel) or 0) > 0 and frame >= (tonumber(v.resistUntil) or 0) then
         v.resistLevel = 0
@@ -823,6 +836,17 @@ function __MCF_SCOPE.V.OnHit(params, frame, hitAttacker, hitMobDef)  -- hitAttac
         protEPF = math.max(0, math.floor(tonumber(__MCF_SCOPE.V.GetProtectionEPF(pid, source)) or 0))
     end
     local final, detail = __MCF_SCOPE.V.VanillaDamage(dmg, armor, toughness, protEPF, resistLvl, bypass)
+-- 血月团队伤害抗性与爆炸抗性：与护甲/抗性药水叠乘，爆炸来源再叠一层爆炸抗性
+    local bmResState = (type(MCFPlayers) == "table" and type(MCFPlayers.Internal) == "table") and MCFPlayers.Internal.State or nil
+    local bmResBuffs = (type(bmResState) == "table" and type(bmResState.bloodmoonBuffs) == "table") and bmResState.bloodmoonBuffs or nil
+    if bmResBuffs ~= nil and source ~= "rod" then
+        local bmDr = math.min(0.75, math.max(0, tonumber(bmResBuffs.damage_resist) or 0))
+        if source == "explosion" then
+            local bmBr = math.min(0.85, math.max(0, tonumber(bmResBuffs.blast_resist) or 0))
+            bmDr = 1 - (1 - bmDr) * (1 - bmBr)
+        end
+        final = final * (1 - math.min(0.85, bmDr))
+    end
 -- 取整保持"至少 1 点"：模组血量是整数，原版可以为小数（唯一刻意偏差）
 -- ★ 例外：钓鱼竿拉拽（source = "rod"）原版口径是 0 伤害纯位移，
 -- 保持 0 不抬高（击退块的下面对 rod 来源单独放行，见 hasKb 门）。
@@ -1009,6 +1033,14 @@ function __MCF_SCOPE.V.OnHit(params, frame, hitAttacker, hitMobDef)  -- hitAttac
                 local power = tonumber(s.rodPullDistance) or 2.5
                 kbSpeed = (tonumber(s.knockbackDamping) or 7) * power
                 kbLift = power
+            end
+-- 血月抗击退：缩减击退初速度与抬升（钓鱼竿拉拽不减免）
+            local bmKbState = (type(MCFPlayers) == "table" and type(MCFPlayers.Internal) == "table") and MCFPlayers.Internal.State or nil
+            local bmKbBuffs = (type(bmKbState) == "table" and type(bmKbState.bloodmoonBuffs) == "table") and bmKbState.bloodmoonBuffs or nil
+            local bmKbRes = bmKbBuffs and math.min(0.85, math.max(0, tonumber(bmKbBuffs.kb_resist) or 0)) or 0
+            if bmKbRes > 0 and source ~= "rod" then
+                if type(kbSpeed) == "number" then kbSpeed = kbSpeed * (1 - bmKbRes) end
+                if type(kbLift) == "number" then kbLift = kbLift * (1 - bmKbRes) end
             end
             local dir = (kx ~= nil) and { x = kx, y = ky } or (tonumber(kb) or 0)
 -- ★ 击退调试：应用参数落盘

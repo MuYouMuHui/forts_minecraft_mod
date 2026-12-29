@@ -187,12 +187,19 @@ MCFMonsterConfig = {
         aggroRange = 16,
         attackRange = 1.2,
         attackCooldown = 28,
+        -- 被动仇恨：未受击时不主动索敌；被玩家攻击后按仇恨视野扩散并追击，离开维度即清除。
+        hateSightCells = 16,   -- 仇恨视野半径（格，以被攻击猪灵为中心的水平距离）
+        hateSightDyCells = 8,  -- 仇恨视野高度带（格）
+        hateSpeed = 0.9,       -- 仇恨追击速度（格/秒，基础 speed 0.6）
+        hatePathMax = 24,      -- 追击寻路最大步数（格）
+        hateRepathFrames = 8,  -- 追击重算路径间隔（物理帧）
         -- 手持金剑：effects/tool_mcf_sword.lua（剑柄在下，剑身竖直）
-        -- 剑柄要落在手心 → holdLen = 贴图整个高度（1.05 = 特效文件里的 length）
-        -- holdTilt = 绕手心再偏的角度：剑尖翘向斜前上方，不顺着小臂成一条直线
+        -- 握点取剑柄中段（贴图 180px 高、握点在第 140px 行）：holdLen = 1.05 - 2*(40/180*1.05) ≈ 0.58
+        -- 这样手心压住剑柄中段，而不是捏着最底端的剑首
+        -- holdTilt = 绕手心再偏的角度：-125° 让待机/行走时剑尖斜朝前下方约 35°，挥砍从下后方扫向前上方
         hold = "mcf_sword",
-        holdLen = 1.05,
-        holdTilt = -45,
+        holdLen = 0.58,
+        holdTilt = -125,
         loot = {
             { item = "gold_ingot", min = 0, max = 1 },
             { item = "golden_sword", min = 0, max = 1 },  -- 手上那把剑有概率掉下来
@@ -204,7 +211,9 @@ MCFMonsterConfig = {
 MCFMonsterKinds = { "zombie", "skeleton", "creeper", "spider", "spider_boss", "piglin" }
 -- 手动生成（Y 键）的抽取池：Boss 与猪灵不进入随机池
 MCFMonsterManualKinds = { "zombie", "skeleton", "creeper", "spider" }
--- 自然刷新开关（按种类）：false = 不参与自然刷怪；猪灵同时不在 Y 键池，只保留注册
+-- 自然刷新开关（按种类）：false = 不参与自然刷怪；这里只管主世界池，猪灵同时不在 Y 键池。
+-- ★ 主世界自然池里 piglin 仍为 false（主世界不刷猪灵）；下界的猪灵自然生成走下面的
+--   MCFNetherMonsterSpawn，按维度独立开关 / 上限 / 节奏，不受这张表影响。
 MCFMonsterNaturalSpawn = {
     zombie = true,
     skeleton = true,
@@ -212,6 +221,26 @@ MCFMonsterNaturalSpawn = {
     spider = true,
     spider_boss = false,
     piglin = false,
+}
+-- 下界自然刷怪（用户需求 2026-12-29："下界没有猪灵生成"）：只在下界维度里自然生成猪灵。
+-- 与主世界刷怪完全分开：独立状态 data.mcfMonsters.nether、独立存活上限（只统计下界里的怪）、
+-- 独立冷却，主世界 CAP / nextFrame / seeded 都不受影响；抽签仍只在房主端做，落点 / 种类 /
+-- 朝向通过共同事件 MCF_SpawnMonster 下发（载荷首字段 dim = 下界索引），各端生成同一只。
+-- 下界没有昼夜（config/night.lua 的 DisabledDims 含 nether），所以不套主世界的"夜晚才刷 /
+-- 白天只认岩石面"规则：只要下界生成完、有玩家在下界，就按 gapFrames 节奏在任意实心方块
+-- 顶面补刷（仍要求头顶 2 格净空、不贴液体，并跳过天花板基岩盖顶面这种地图外表面）。
+-- 两只间距 / 离玩家 6 格 X·Y 矩形带 / 落点表 TTL 沿用主世界同一口径（MON.MIN_GAP /
+-- MON.MIN_PLAYER_GAP / MON.SCAN_TTL）。
+MCFNetherMonsterSpawn = {
+    enabled = true,        -- 总开关：false = 下界也不自然刷猪灵
+    dimKey = "nether",     -- 维度注册表（_MCF_nether/config/dim.lua）里的 key
+    fallbackDim = 1,       -- 取不到维度定义时的兜底索引（下界在本框架固定 fixed = 1）
+    kinds = { "piglin" },  -- 下界自然刷新种类池（固定数组顺序，各端抽签口径一致）
+    cap = 6,               -- 下界存活怪物上限（只统计下界，与主世界 MON.CAP = 8 互不影响）
+    initial = 3,           -- 首次在下界触发时的首撒数量
+    perTick = 1,           -- 之后每个补刷间隔生成几只
+    gapFrames = 400,       -- 补刷间隔（物理帧，与主世界 MON.GAP_FRAMES 同值）
+    requirePlayer = true,  -- true = 只在下界里有在线存活玩家时才刷（没人不空刷）
 }
 -- 自然生成的地面（用户口径 2026-12-09）：**所有岩石和矿物**都算 ——
 --   代码按 registry 的 category 判：rock / metal / ore（石头、深板岩、deepslate_top、各种 _ore 矿）。
@@ -240,6 +269,7 @@ MCFMonsterArmorWeights = {
 -- 着火期间每秒掉 damagePerSecond 点血；躲到有遮蔽的地方后余焰还会烧 seconds 秒。
 MCFSkyBurn = {
     ids = { zombie = true, skeleton = true },
+    bloodmoonIds = { bm_zombie = true, bm_skeleton = true, bm_zombie_tnt = true, bm_sapper = true, bm_scout = true, bm_golem = true, bm_boss = true },
     height = 10,             -- 头顶往上数几格（格）
     seconds = 3.0,           -- 走进遮蔽后余焰持续多久（秒）
     damagePerSecond = 1,     -- 每秒伤害（整数，走怪物受击通道，不吃护甲减伤以外的加成）

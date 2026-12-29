@@ -1117,10 +1117,24 @@ function E.Explode(opts)
                         local mdxBox = math.max(0, math.abs(mdx) - 0.25)
                         local mdist = math.sqrt(mdxBox * mdxBox + mdyBox * mdyBox)
                         if mdist <= radius then
-                            local dmg = math.floor(maxDamage * (1 - 0.7 * (mdist / radius)) + 0.5)
+                            local falloff = 1 - 0.7 * (mdist / radius)
+                            local dmg = math.floor(maxDamage * falloff + 0.5)
                             if dmg < 1 then dmg = 1 end
                             local dirSign = (mdx >= 0) and 1 or -1
-                            MCF_Invoke(MB.RequestHit, m.id, dmg, dirSign, false, false, -1)
+                            if kind == "wind_charge" then
+                                -- 风弹吹怪：与玩家同一套爆心径向向量与衰减，经 RequestHit 共同事件分发各端
+                                local wcy = mdyUp + mh * 0.5
+                                local wl = math.sqrt(mdx * mdx + wcy * wcy)
+                                local wx, wy = mdx, wcy
+                                if wl < 1e-4 then wx, wy, wl = 0, 1, 1 end
+                                local nx, ny = wx / wl, wy / wl
+                                local wh = math.floor((tonumber(params.MobPushSpeedCells) or 65) * math.abs(nx) * falloff + 0.5)
+                                local wu = math.floor((tonumber(params.MobLiftCells) or 26) * ny * falloff + 0.5)
+                                dirSign = (nx >= 0) and 1 or -1
+                                MCF_Invoke(MB.RequestHit, m.id, dmg, dirSign, false, false, -1, wh, wu)
+                            else
+                                MCF_Invoke(MB.RequestHit, m.id, dmg, dirSign, false, false, -1)
+                            end
                             hits = hits + 1
                             KBLog(string.format(
                                 "  mob %s dx=%.2f dyUp=%.2f dist=%.2f HIT dmg=%d dir=%d",

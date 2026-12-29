@@ -361,7 +361,7 @@ __MCF_SCOPE.State = {
 -- true = 死亡即终局，复活倒计时与复活入口全部失效
     noRespawn = false,
 -- 血月筑城跨脚本增益：近战倍率 / 移速倍率 / 等待黎明复活标记
-    bloodmoonBuffs = { melee_dmg = 0, move_speed = 0 },
+    bloodmoonBuffs = { melee_dmg = 0, move_speed = 0, armor = 0, toughness = 0, regen_hp = 0, damage_resist = 0, blast_resist = 0, kb_resist = 0, arrow_dmg = 0 },
     bloodmoonHold = false,
 -- 生成时绑定的队伍 id（GetLocalTeamId）；nil = 还没生成过
     boundTeamId = nil,
@@ -620,10 +620,11 @@ function mcf_players_no_respawn()
     if __MCF_SCOPE.State.noRespawn == true then return 1 end
     return 0
 end
--- 跨模组入口：血月筑城增益（近战/移速加成 + 是否处于等待黎明复活状态）
--- 可接收 { melee, speed, hold } 或按位置展开为三个参数
-function mcf_players_set_bloodmoon_buffs(a, b, c)
-    local melee, speed, hold, armor, tough = a, b, c, 0, 0
+-- 跨模组入口：血月筑城团队永久增益（近战/移速/护甲/韧性/回血/减伤/抗击退/箭伤 + 等待黎明标记）
+-- 兼容位置参数展开或 { melee_dmg, move_speed, ... } 表传入
+function mcf_players_set_bloodmoon_buffs(a, b, c, d, e, f, g, h, i, j)
+    local melee, speed, hold, armor, tough = a, b, c, d, e
+    local regen, dmgRes, blastRes, kbRes, arrowDmg = f, g, h, i, j
     if type(a) == "table" then
         melee = a[1] or a.melee_dmg or a.melee
         speed = a[2] or a.move_speed or a.speed
@@ -631,12 +632,25 @@ function mcf_players_set_bloodmoon_buffs(a, b, c)
         if hold == nil then hold = a.hold end
         armor = a[4] or a.armor or 0
         tough = a[5] or a.toughness or 0
+        regen = a[6] or a.regen_hp or 0
+        dmgRes = a[7] or a.damage_resist or 0
+        blastRes = a[8] or a.blast_resist or 0
+        kbRes = a[9] or a.kb_resist or 0
+        arrowDmg = a[10] or a.arrow_dmg or 0
     end
     melee = math.max(0, math.min(5, tonumber(melee) or 0))
     speed = math.max(0, math.min(5, tonumber(speed) or 0))
     armor = math.max(0, math.min(40, tonumber(armor) or 0))
     tough = math.max(0, math.min(20, tonumber(tough) or 0))
-    __MCF_SCOPE.State.bloodmoonBuffs = { melee_dmg = melee, move_speed = speed, armor = armor, toughness = tough }
+    regen = math.max(0, math.min(20, tonumber(regen) or 0))
+    dmgRes = math.max(0, math.min(0.75, tonumber(dmgRes) or 0))
+    blastRes = math.max(0, math.min(0.85, tonumber(blastRes) or 0))
+    kbRes = math.max(0, math.min(0.85, tonumber(kbRes) or 0))
+    arrowDmg = math.max(0, math.min(5, tonumber(arrowDmg) or 0))
+    __MCF_SCOPE.State.bloodmoonBuffs = {
+        melee_dmg = melee, move_speed = speed, armor = armor, toughness = tough,
+        regen_hp = regen, damage_resist = dmgRes, blast_resist = blastRes, kb_resist = kbRes, arrow_dmg = arrowDmg,
+    }
     __MCF_SCOPE.State.bloodmoonHold = (tonumber(hold) == 1 or hold == true)
     return 1
 end

@@ -1150,7 +1150,7 @@ do
         maxStack = 64,
         category = "item",
         sprite = "MCF_ICON_WIND_CHARGE",
-        description = "右键投出:命中产生风爆,把范围内玩家(包括自己)猛地推开,不破坏方块。",
+        description = "右键投出：命中产生风爆，把范围内生物（怪物与玩家，含自己）按径向大力吹飞卷起，不破坏方块。",
     }
 -- 材料链:线 / 旋风棒 / 沉重核心(配方在 _MCF_world)
     Items["string"] = {

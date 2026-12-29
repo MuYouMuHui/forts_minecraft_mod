@@ -715,7 +715,7 @@ function B.GetPlan(rec, tx, ty, frame, opts)
     if acts == nil then
         B.plans[id] = nil
         B.planMiss[id] = { frame = f, tc = tc, tr = tr, budget = budget, rev = curRev,
-            retry = f + retryFrames, detour = detour, allowMobDig = allowMobDig }
+            retry = f + retryFrames, detour = detour, allowMobDig = allowMobDig, noPath = true }
         return nil
     end
     -- 半截路终点就在脚边（列差<=1 且同行）算原地打转：不当可执行计划，走短退避交给脱困阶梯接管
@@ -726,7 +726,7 @@ function B.GetPlan(rec, tx, ty, frame, opts)
     if noGain then
         B.plans[id] = nil
         B.planMiss[id] = { frame = f, tc = tc, tr = tr, budget = budget, rev = curRev,
-            retry = f + partialRetry, detour = detour, allowMobDig = allowMobDig }
+            retry = f + partialRetry, detour = detour, allowMobDig = allowMobDig, noPath = true }
         return nil
     end
     plan = { id = id, frame = f, sc = col, sr = row, tc = tc, tr = tr, budget = budget, rev = curRev,

@@ -66,6 +66,7 @@ function B.OnDebugEvent(params)
     elseif cmd == "clear" then
         local n = B.CleanupMobs()
         st.batchesLeft = 0
+        st.bmRefillTimer = 2147483647
         B.NotifyText("bm_debug_clear", "Debug: cleared this night's enemies", "bm_debug")
         B.Log("debug clear mobs=" .. tostring(n))
     elseif cmd == "boss" then

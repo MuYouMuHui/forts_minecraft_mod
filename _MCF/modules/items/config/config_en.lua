@@ -438,8 +438,8 @@ do
     }
     EN.wind_charge = {
         label = "Wind Charge",
-        description = "Right-click to throw: bursts into a gust on impact, shoving nearby players"
-            .. " (yourself included) away without breaking blocks.",
+        description = "Right-click to throw: bursts into a radial gust on impact, launching creatures"
+            .. " (mobs and players, yourself included) high and away without breaking blocks.",
     }
     EN.string = {
         label = "String",

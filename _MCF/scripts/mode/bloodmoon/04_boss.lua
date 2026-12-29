@@ -29,6 +29,7 @@ end
 function B.UpdateBoss(frame)
     local st = B.Shared(false)
     if st == nil or st.finished == true or st.bossId == nil or not B.IsNightPhase() then return end
+    if B.IsBlockProtected() then return end -- 白天保护期不召唤增援也不重击拆墙
     local rec = BossRec(st)
     if rec == nil then
         st.boss = nil

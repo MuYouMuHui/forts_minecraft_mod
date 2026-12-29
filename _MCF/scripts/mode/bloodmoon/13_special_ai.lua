@@ -360,14 +360,12 @@ function B.SkeletonBehavior(rec, def, env)
     if rec.alive ~= true then return end
     local unit = tonumber(env.unit) or B.Unit()
     local f = tonumber(env.frame) or 0
+    if type(B.LaunchControl) == "function" and B.LaunchControl(rec, f, unit) then rec.anim = def.anims.idle; return end
     local scfg = B.Config().Skeleton or {}
     rec.targetMob = nil
     rec.wantX = rec.x
-    if not B.IsNightPhase() then
-        rec.drawStart, rec.drawProgress = nil, 0
-        rec.anim = def.anims.idle
-        return
-    end
+    local nightNow = B.IsNightPhase() -- 是否夜晚阶段
+    if nightNow and type(B.SpecialTntFlee) == "function" and B.SpecialTntFlee(rec, def, f, unit) then return end
     local pid, px, py = env.nearest()
     if px == nil or py == nil then
         rec.drawStart, rec.drawProgress = nil, 0
@@ -381,6 +379,11 @@ function B.SkeletonBehavior(rec, def, env)
     if dist > unit * 0.05 then rec.facing = dir end
     local mobScale = math.max(0.5, tonumber(rec.bmScale) or 1)
     local kc = B.KindCfg(rec.tag, mobScale)
+    if not nightNow then
+        -- 白天不射箭，持续向玩家靠近追击
+        B.SkeletonApproach(rec, def, px, py, f, unit, kc, scfg)
+        return
+    end
     if rec.drawStart ~= nil then
         local drawFrames = math.max(1, math.floor(tonumber(scfg.DrawFrames) or 12))
         local n = math.max(0, f - (tonumber(rec.drawStart) or f))
@@ -463,6 +466,7 @@ function B.CreeperBehavior(rec, def, env)
     if rec.alive ~= true then return end
     local unit = tonumber(env.unit) or B.Unit()
     local f = tonumber(env.frame) or 0
+    if type(B.LaunchControl) == "function" and B.LaunchControl(rec, f, unit) then rec.anim = def.anims.idle; return end
     local up = B.UpSign()
     local cc = B.Config().Creeper or {}
     local dt = 1 / (B.FPS or 25)
@@ -473,8 +477,10 @@ function B.CreeperBehavior(rec, def, env)
     end
     local maxFall = math.max(1, tonumber(cc.MaxFallSpeed) or 22) * unit
     rec.targetMob = nil
+    local nightNow = B.IsNightPhase() -- 是否夜晚阶段
+    if nightNow and rec.bmFlying ~= true and type(B.SpecialTntFlee) == "function" and B.SpecialTntFlee(rec, def, f, unit) then return end
     if rec.bmFlying == true then
-        if not B.IsNightPhase() then
+        if not nightNow then
             rec.bmFlying = false
             rec.bmFlyExpVy = nil
             rec.wantX = rec.x
@@ -500,14 +506,6 @@ function B.CreeperBehavior(rec, def, env)
         rec.wantX = rec.x + stepX
         rec.grounded = false
         rec.anim = def.anims.walk
-        return
-    end
-    if not B.IsNightPhase() then
-        rec.wantX = rec.x
-        rec.anim = def.anims.idle
-        rec.fuseStart = nil
-        rec.bmBlockFrames = 0
-        rec.bmProgX = rec.x
         return
     end
     local pid, tx, ty = env.nearest()
@@ -537,7 +535,7 @@ function B.CreeperBehavior(rec, def, env)
         end
         return
     end
-    if distCells <= fuseRange and math.abs(ty - rec.y) <= math.max(1, tonumber(cc.FuseReachY) or 2.5) * unit then
+    if nightNow and distCells <= fuseRange and math.abs(ty - rec.y) <= math.max(1, tonumber(cc.FuseReachY) or 2.5) * unit then
         rec.fuseStart = f
         rec.bmBlockFrames = 0
         rec.wantX = rec.x
@@ -557,7 +555,7 @@ function B.CreeperBehavior(rec, def, env)
             if B.SolidAt(c, r + i * up) then clear = false; break end
         end
     end
-    if wantLaunch and clear and rec.grounded ~= false and not slowed then
+    if nightNow and wantLaunch and clear and rec.grounded ~= false and not slowed then
         local minFrames = math.max(1, math.ceil((tonumber(cc.MinFlightSeconds) or 1.2) * 25))
         local maxHoriz = math.max(1, tonumber(cc.MaxHorizSpeed) or 22)
         local distW = tx - rec.x
@@ -589,7 +587,7 @@ function B.CreeperBehavior(rec, def, env)
         rec.anim = def.anims.walk
         return
     end
-    local speed = kc.speed * (slowed and 0.2 or 1)
+    local speed = kc.speed * (slowed and (tonumber(rec.bmSlowMul) or 0.2) or 1)
     local step = math.max(0, speed) * unit / (B.FPS or 25)
     local stopGap = math.max(0, math.abs(dx) - fuseRange * 0.7 * unit)
     rec.wantX = rec.x + dir * math.min(step, stopGap)
@@ -630,32 +628,118 @@ local function TntCellFree(col, row, mobId)
     return true
 end
 -- 手持 TNT 僵尸遇阻分支：前方有墙且有可放的空格时优先放置点燃 TNT，返回 true 表示本帧接管动作
--- 手持 TNT 僵尸：仅在触发阻挡/卡滞放 TNT 时接管本帧动作；其余情况返回 false 交回普通僵尸寻路与放置方块逻辑
+-- 查询目标格附近是否已有有效危险区，避免重复叠放 TNT
+local function DangerNearCell(col, row)
+    local st = B.Shared(false)
+    if st == nil or type(st.bmTntDangers) ~= "table" then return false end
+    local unit = B.Unit()
+    local wx, wy = B.WorldOf(col, row)
+    if wx == nil then return false end
+    local f = math.floor(tonumber(data and data.mcfFrame) or 0)
+    for i = 1, #st.bmTntDangers do
+        local d = st.bmTntDangers[i]
+        if type(d) == "table" and (tonumber(d.untilF) or 0) > f then
+            local dx, dy = (tonumber(d.x) or 0) - wx, (tonumber(d.y) or 0) - wy
+            local r = math.max(1, tonumber(d.r) or 4) * unit * 0.6
+            if dx * dx + dy * dy <= r * r then return true end
+        end
+    end
+    return false
+end
+-- 读取当前仍有效的 TNT 危险区（引信到期自动失效，各端读同一共享表）
+local function ActiveTntDangers()
+    local st = B.Shared(false)
+    if st == nil or type(st.bmTntDangers) ~= "table" then return nil end
+    local f = math.floor(tonumber(data and data.mcfFrame) or 0)
+    local list = st.bmTntDangers
+    for i = #list, 1, -1 do
+        local d = list[i]
+        if type(d) ~= "table" or (tonumber(d.untilF) or 0) <= f then
+            table.remove(list, i)
+        end
+    end
+    if #list == 0 then return nil end
+    return list
+end
+-- 取怪物当前位置所处危险半径内的危险区（超出半径返回 nil）
+local function DangerAtPoint(x, y, unit)
+    local list = ActiveTntDangers()
+    if list == nil then return nil end
+    local best, bestD2 = nil, math.huge
+    for i = 1, #list do
+        local d = list[i]
+        local dx, dy = (tonumber(d.x) or 0) - x, (tonumber(d.y) or 0) - y
+        local d2 = dx * dx + dy * dy
+        local radius = math.max(1, tonumber(d.r) or 4) * unit
+        if d2 <= radius * radius and d2 < bestD2 then
+            bestD2, best = d2, d
+        end
+    end
+    return best
+end
+-- 让处于 TNT 危险半径内的怪物立即远离爆心到安全半径之外；返回 true 表示本帧移动已被避险接管
+function B.TntDangerFlee(rec, def, f, unit)
+    if type(rec) ~= "table" or rec.alive ~= true then return false end
+    if tonumber(rec.dim or 0) ~= 0 then return false end
+    local d = DangerAtPoint(tonumber(rec.x) or 0, tonumber(rec.y) or 0, unit)
+    if d == nil then
+        rec.bmTntFlee = nil
+        return false
+    end
+    local dx = (tonumber(rec.x) or 0) - (tonumber(d.x) or 0) -- 与爆心的有向水平差
+    local away = (dx >= 0) and 1 or -1 -- 撤离方向
+    local radiusCells = math.max(1, tonumber(d.r) or 4) -- 安全半径（格）
+    local margin = tonumber((B.Config().TntZombie or {}).TntEscapeMargin) or 0.75
+    local safeDist = (radiusCells + math.max(0, margin)) * unit -- 撤离目标距离
+    local curDist = math.abs(dx) -- 当前距爆心距离
+    local kc = B.KindCfg(rec.tag)
+    local fleeSpeed = math.max(3.2, (tonumber(kc and kc.speed) or 1.5) * 1.5) -- 撤离速度（格/秒）
+    local step = fleeSpeed * unit / (B.FPS or 25) -- 每帧步长
+    rec.bmTntFlee = tonumber(d.x) or 0
+    rec.bmTntFleeUntil = tonumber(d.untilF)
+    local fleeX = (tonumber(d.x) or 0) + away * safeDist -- 撤离目标 x
+    rec.facing = -away
+    rec.target = nil
+    rec.targetMob = nil
+    rec.fuseStart = nil
+    rec.drawStart = nil
+    rec.drawProgress = 0
+    rec.anim = def.anims.walk or def.anims.idle
+    local moveLen = math.min(step, math.max(unit * 0.05, safeDist - curDist))
+    rec.wantX = rec.x + away * moveLen
+    return true
+end
+-- 非僵尸特殊兵种共用的地面避险入口
+function B.SpecialTntFlee(rec, def, f, unit)
+    if rec.grounded == false or rec.bmFlying == true then return false end
+    return B.TntDangerFlee(rec, def, f, unit)
+end
+-- 判断是否满足无法突破条件：持续无推进超时，或寻路明确无解持续超过缓冲帧数
+local function TntBreakNeeded(rec, f)
+    local tz = B.Config().TntZombie or {}
+    local stuckLimit = math.max(20, math.floor(tonumber(tz.TntStuckFrames) or 40))
+    local noPathHold = math.max(5, math.floor(tonumber(tz.TntNoPathHoldFrames) or 25))
+    local st = B.aiState and B.aiState[tostring(rec.id)] or nil
+    local stall = (type(st) == "table") and (tonumber(st.bmStallFrames) or 0) or 0
+    if stall >= stuckLimit or (tonumber(rec.stuck) or 0) >= stuckLimit then return true end
+    local miss = B.planMiss and B.planMiss[tostring(rec.id)] or nil
+    local shared = B.Shared(false)
+    local curRev = tonumber(shared and shared.blockRev) or 0
+    if type(miss) == "table" and miss.noPath == true and tonumber(miss.rev) == curRev then
+        local held = f - (tonumber(miss.frame) or f)
+        if held >= noPathHold then return true end
+    end
+    return false
+end
+-- 手持 TNT 僵尸：仅在寻路无解或持续卡住无法推进时放置 TNT，其余情况交回普通僵尸行为
 function B.TntZombieStep(rec, def, f, unit, c, r, up, dir, slowed, tx, speed)
     if type(rec) ~= "table" or rec.bmTag ~= "bm_zombie_tnt" then return false end
     B.TntZombiePrepare(rec)
     if (tonumber(rec.bmTntLeft) or 0) <= 0 or c == nil or r == nil then return false end
-    if slowed or rec.grounded == false then return false end
-    tx = tonumber(tx) or rec.x
-    local tz = B.Config().TntZombie or {}
-    local lastX = tonumber(rec.bmTntLastX) or rec.x
-    rec.bmTntLastX = rec.x
-    local aheadN = math.max(1, math.floor(tonumber(tz.WallAheadCells) or 2))
-    local wallAhead = B.SolidAt(c, r + up) == true
-    for i = 1, aheadN do
-        local fc = c + dir * i
-        if B.SolidAt(fc, r) or B.SolidAt(fc, r + up) then wallAhead = true; break end
-    end
-    local moved = math.abs(rec.x - lastX)
-    if math.abs(tx - rec.x) > unit * 1.5 and moved < unit * 0.008 then
-        rec.bmTntStuck = (tonumber(rec.bmTntStuck) or 0) + 1
-    else
-        rec.bmTntStuck = 0
-    end
-    local stuckLimit = math.max(1, math.floor(tonumber(tz.TntStuckFrames) or 12))
-    if not (wallAhead or (tonumber(rec.bmTntStuck) or 0) >= stuckLimit) then
-        return false
-    end
+    if slowed then return false end
+    if DangerAtPoint(rec.x, rec.y, unit) ~= nil then return false end
+    if not TntBreakNeeded(rec, f) then return false end
+    local tz = B.Config().TntZombie or {} -- TNT 僵尸配置
     local front = c + dir
     local front2 = c + dir * 2
     local cands = {
@@ -665,7 +749,7 @@ function B.TntZombieStep(rec, def, f, unit, c, r, up, dir, slowed, tx, speed)
     local tc, tr = nil, nil
     for i = 1, #cands do
         local cc, rr = cands[i][1], cands[i][2]
-        if TntCellFree(cc, rr, rec.id) then
+        if TntCellFree(cc, rr, rec.id) and not DangerNearCell(cc, rr) then
             tc, tr = cc, rr
             break
         end
@@ -725,6 +809,14 @@ function B.OnTntPlaceEvent(packet)
         end
         rec.bmTntLeft = math.max(0, math.floor(tonumber(rec.bmTntLeft) or 1) - 1)
         if rec.bmTntLeft <= 0 then rec.skin = SKIN_ZOMBIE end
+        local unit = B.Unit()
+        local wx, wy = B.WorldOf(col, row)
+        st.bmTntDangers = st.bmTntDangers or {}
+        st.bmTntDangers[#st.bmTntDangers + 1] = {
+            x = wx or (col * unit), y = wy or (row * unit),
+            r = math.max(1, tonumber(tz.TntEscapeRadius) or 4),
+            untilF = nowF + math.max(1, math.floor(fuse * (B.FPS or 25) + 0.5)),
+        }
         st.blockRev = (tonumber(st.blockRev) or 0) + 1
         B.Log("tnt placed " .. tostring(col) .. "," .. tostring(row) .. " by " .. tostring(rec.id))
         return true

@@ -144,7 +144,7 @@ function actors_reset()
     State.ctrlDown = false
     State.shiftDown = false
     State.nowSec = 0
-    State.bloodmoonBuffs = { melee_dmg = 0, move_speed = 0 }
+    State.bloodmoonBuffs = { melee_dmg = 0, move_speed = 0, armor = 0, toughness = 0, regen_hp = 0, damage_resist = 0, blast_resist = 0, kb_resist = 0, arrow_dmg = 0 }
     State.bloodmoonHold = false
     Control.Clear()
     return true

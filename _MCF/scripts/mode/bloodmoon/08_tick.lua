@@ -10,6 +10,8 @@ function B.Tick(frame)
     local st = B.Shared(false)
     if st ~= nil and st.finished ~= true then
         if type(B.UpdateBoss) == "function" then B.UpdateBoss(frame) end
+        if type(B.UpdateDefenses) == "function" then B.UpdateDefenses(frame) end
+        if type(B.CheckWallIntegrity) == "function" then B.CheckWallIntegrity(frame) end
         if type(B.ScanKills) == "function" then B.ScanKills(frame) end
     end
     if type(B.PhaseToast) == "function" then B.PhaseToast() end

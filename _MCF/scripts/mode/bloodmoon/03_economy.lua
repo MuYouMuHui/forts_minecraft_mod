@@ -76,6 +76,10 @@ B.ItemExists = ItemExists
 local function ArmorSlotOf(item)
     local def = (type(MCFItems) == "table" and type(MCFItems.items) == "table") and MCFItems.items[item] or nil
     local a = type(def) == "table" and def.armor or nil
+    if a == nil and type(MCFItems) == "table" and type(MCFItems.Config) == "table" and type(MCFItems.Config.Items) == "table" then
+        local c = MCFItems.Config.Items[item]
+        if type(c) == "table" then a = c.armor end
+    end
     if a == "head" or a == "chest" or a == "legs" or a == "feet" then return a end
     local names = { iron_helmet = "head", diamond_helmet = "head", golden_helmet = "head",
         iron_chestplate = "chest", diamond_chestplate = "chest",
@@ -116,17 +120,23 @@ end
 -- 把近战/移速/等待黎明标记推给人物脚本（_MCF_actors 与 _MCF 的 data 隔离）
 function B.PushBuffs(clear)
     local melee, speed, hold, armor, tough = 0, 0, 0, 0, 0
+    local regen, dmgRes, blastRes, kbRes, arrowDmg = 0, 0, 0, 0, 0
     local st = B.Shared(false)
     if clear ~= true and st ~= nil then
         melee = B.BuffValue("melee_dmg")
         speed = B.BuffValue("move_speed")
         armor = B.BuffValue("armor")
         tough = B.BuffValue("toughness")
+        regen = B.BuffValue("regen_hp")
+        dmgRes = B.BuffValue("damage_resist")
+        blastRes = B.BuffValue("blast_resist")
+        kbRes = B.BuffValue("kb_resist")
+        arrowDmg = B.BuffValue("arrow_dmg")
         if st.finished ~= true then hold = 1 end
     end
     if type(MCF_CallScript) ~= "function" then return false end
     local ok = MCF_Invoke(MCF_CallScript, MCF_Target("_mcf_actors"), -1,
-        "mcf_players_set_bloodmoon_buffs", { melee, speed, hold, armor, tough }, nil)
+        "mcf_players_set_bloodmoon_buffs", { melee, speed, hold, armor, tough, regen, dmgRes, blastRes, kbRes, arrowDmg }, nil)
     return ok == true
 end
 -- 同队阵亡队友：按玩家 id 升序取第一个（保证所有端选到同一人）
@@ -457,9 +467,7 @@ function B.ApplyBuy(shopId, buyerPid)
         st.cooldowns[shopId]=(data.mcfFrame or 0)+math.floor(def.cooldown*B.FPS)
     end
     st.lastBuyPid=buyer
-    if def.effect == "melee_dmg" or def.effect == "move_speed" or def.effect == "armor" or def.effect == "toughness" then
-        B.PushBuffs()
-    end
+    if def.kind == "buff" then B.PushBuffs() end
     if buyer == B.LocalPid() then
         local name = Text(def.name_key, def.id)
         local fmt = Text("bm_msg_buy_ok", "Purchased: %s")
@@ -485,6 +493,13 @@ function B.OnBuyEvent(params)
     if shopId == nil or shopId == "" then return false end
     return B.ApplyBuy(shopId, tonumber(pid) or 0)
 end
+-- 夜烬综合收益倍率：难度收益倍率叠加夜烬猎手团队增益
+function B.EconomyGoldMul()
+    local reward = tonumber(B.DiffMul().reward) or 1
+    local gain = tonumber(B.BuffValue("ember_gain")) or 0
+    local mul = reward * (1 + gain)
+    return mul > 0 and mul or 0
+end
 -- 击杀扫描：各端按 id 排序做同一份确定性结算，不再只由主机加钱
 function B.ScanKills(frame)
     local st = B.Shared(false)
@@ -508,7 +523,7 @@ function B.ScanKills(frame)
     local cfg = B.Config()
     local zc = cfg.Zombie or {}
     local bc = cfg.Boss or {}
-    local rewardMul = tonumber(B.DiffMul().reward) or 1
+    local rewardMul = B.EconomyGoldMul()
     for i = 1, #ids do
         local rec = list[ids[i].id]
         if type(rec) == "table" and rec.alive == false and rec.bmScored ~= true then
@@ -519,11 +534,31 @@ function B.ScanKills(frame)
             if rec.tag == "bm_boss" then gold = tonumber(bc.goldDrop) or 60 end
             gold = math.floor(gold * rewardMul + 0.5)
             st.kills = (tonumber(st.kills) or 0) + 1
+            st.nightKills = (tonumber(st.nightKills) or 0) + 1
             B.AddGold(gold)
             if rec.tag == "bm_boss" then
                 st.boss = nil
                 st.bossId = nil
                 B.Log("boss defeated")
+            end
+        end
+    end
+    local milestones = (type(cfg.Economy) == "table") and cfg.Economy.KillMilestones or nil
+    if type(milestones) == "table" then
+        st.milestoneDone = type(st.milestoneDone) == "table" and st.milestoneDone or {}
+        local nightKills = tonumber(st.nightKills) or 0
+        for i = 1, #milestones do
+            local m = milestones[i]
+            local need = type(m) == "table" and math.floor(tonumber(m.kills) or 0) or 0
+            if need > 0 and st.milestoneDone[i] ~= true and nightKills >= need then
+                st.milestoneDone[i] = true
+                local bonusG = math.floor((tonumber(m.bonus) or 0) * rewardMul + 0.5)
+                if bonusG > 0 then
+                    B.AddGold(bonusG)
+                    local mFmt = Text("bm_milestone_toast", "Night hunt milestone: %d kills! Team Embers +%d")
+                    B.NotifyRaw(string.format(mFmt, need, bonusG), "bm_milestone_toast")
+                    B.Log("kill milestone nightKills=" .. tostring(need) .. " gold=" .. tostring(bonusG))
+                end
             end
         end
     end

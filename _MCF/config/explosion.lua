@@ -84,6 +84,8 @@ MCFExplosion.config = {
         BreaksBlocks = false,  -- 原版风爆不破坏方块
         Radius = 2.4,          -- 原版玩家发射风爆半径（格）
         KnockbackScale = 2.0,  -- 需求：冲击力度 = 火焰弹 ×1.5（1.3 × 1.5 ≈ 2.0）
+        MobPushSpeedCells = 65, -- 风弹对怪水平初速系数（格/秒）：乘径向分量与距离衰减，近怪水平位移约5~7格（普通近战约0.7格）
+        MobLiftCells = 26, -- 风弹对怪竖直初速上限（格/秒）：乘径向竖直分量与距离衰减，重力40下把怪弹离地面，向下为负
         ThrowSpeed = 15,       -- 初速（格/秒）：比火焰弹出手快（原版风弹更快）
         Gravity = 0,           -- 零重力直线飞行（原版口径）
         Life = 6,

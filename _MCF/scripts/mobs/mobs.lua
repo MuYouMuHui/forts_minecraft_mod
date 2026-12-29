@@ -1103,13 +1103,48 @@ local function BurnDps(st, f, cfg)
     return dps
 end
 function M.StepBurn(rec, def, f, unit)
-    if rec.bmTag then return end
     if rec.alive ~= true then
         if type(M.burn) == "table" then M.burn[rec.id] = nil end
         return
     end
     if M.burn == nil then M.burn = {} end
     local cfg = MCFSkyBurn
+    if rec.bmTag then
+        -- 血月怪阳光灼烧：计时写共享 rec 保证各端同步掉血；苦力怕免疫阳光
+        local immuneSun = (rec.bmTag == "bm_creeper") or type(cfg) ~= "table"
+            or type(cfg.bloodmoonIds) ~= "table" or cfg.bloodmoonIds[rec.bmTag] ~= true
+        local nightNow = NightHours(f)
+        local wet = BodyHasLiquid(rec, unit, "water")
+        local lit = false
+        if not immuneSun and not nightNow and not wet
+            and type(Grid) == "table" and type(Grid.Grid) == "table"
+            and type(Grid.Grid.CellFromWorld) == "function" then
+            local h = tonumber(def.height) or 1.9
+            local up = UpSign()
+            local col, row = Grid.Grid.CellFromWorld(rec.x, rec.y + up * h * unit)
+            if col ~= nil and SkyOpen(col, row, up, math.floor(tonumber(cfg.height) or 10)) then lit = true end
+        end
+        if lit then
+            local hold = math.max(25, math.floor((tonumber(cfg.seconds) or 3) * 25))
+            rec.bmSkyBurnUntil = f + hold
+        elseif (wet or nightNow) and rec.bmSkyBurnUntil ~= nil then
+            rec.bmSkyBurnUntil, rec.bmSkyBurnAt = nil, nil
+            ClearBurnSource(rec.id, "skyUntilF")
+        end
+        local skyUntil = tonumber(rec.bmSkyBurnUntil) or 0
+        if skyUntil > f then
+            SetBurnSource(rec.id, "skyUntilF", skyUntil)
+            if rec.bmSkyBurnAt == nil or rec.bmSkyBurnAt <= f then
+                rec.bmSkyBurnAt = f + 25
+                local dps = math.max(1, math.floor((tonumber(cfg.damagePerSecond) or 1) + 0.5))
+                M.ApplyHit(rec.id, dps, 1, true, true)
+            end
+        elseif rec.bmSkyBurnUntil ~= nil then
+            rec.bmSkyBurnUntil, rec.bmSkyBurnAt = nil, nil
+            ClearBurnSource(rec.id, "skyUntilF")
+        end
+        return
+    end
 --  阳光灼烧：只认白名单里的亡灵（config 写短名、实体 id 带 monster_ 前缀，两种都认）
     local key = tostring(def.id or "")
     local short = string.match(key, "^monster_(.+)$") or key
@@ -1196,7 +1231,7 @@ local function SiegeLava(rec,f,unit)
     end
     if rec.bmBurnUntil and rec.alive then
         SetBurnSource(rec.id,"lavaUntilF",rec.bmBurnUntil)
-    elseif M.burn then M.burn[rec.id]=nil end
+    elseif M.burn and M.burn[rec.id] then M.burn[rec.id].lavaUntilF=nil; SyncBurnUntil(M.burn[rec.id]) end
 end
 -- 血月怪单独结算，其余生物保留既有规则。
 function M.StepLava(rec, def, f, unit)
@@ -2253,10 +2288,10 @@ function M.BarLift(rec)
     return h * unit + 40
 end
 --  受击结算：只由共同事件 MCF_MobHit 触发，各端读同一份 data 扣同一次血。
---  dmg = 正整数；dir = ±1，击退方向（指向远离攻击者的一侧）；
+--  dmg = 正整数；dir = ±1，击退方向（指向远离攻击者的一侧）；windH/windU 为可选风爆初速（格/秒），
 --  quiet = true 时只掉血（灼烧这类持续伤害），不给击退与受击僵直；
 --  fireCause = true 时这一下算火属性击杀（火焰附加武器 / 死亡瞬间仍在燃烧）。
-function M.ApplyHit(id, damage, dir, quiet, fireCause, srcPid)
+function M.ApplyHit(id, damage, dir, quiet, fireCause, srcPid, windH, windU)
     local rec = M.Get(id)
     if type(rec) ~= "table" or rec.alive ~= true then return false end
     if rec.def == "iron_golem" and type(MCFGolem) == "table" and quiet ~= true and MCFGolem.IsPlayerDamageImmune() then
@@ -2266,6 +2301,16 @@ function M.ApplyHit(id, damage, dir, quiet, fireCause, srcPid)
     if n <= 0 then return false end
     local def = M.Def(rec.def)
     local f = math.floor(Num(data.mcfFrame, 0))
+--  猪灵被动仇恨：玩家主动命中（非灼烧）时记录攻击者并扩散给仇恨视野内的猪灵
+    if rec.def == "monster_piglin" and quiet ~= true and srcPid ~= nil then
+        local attacker = tonumber(srcPid) -- 发起攻击的玩家编号
+        if attacker ~= nil and attacker == math.floor(attacker)
+            and attacker >= 1 and attacker <= 159999
+            and type(MCFMonsters) == "table"
+            and type(MCFMonsters.OnPiglinAttacked) == "function" then
+            MCF_Invoke(MCFMonsters.OnPiglinAttacked, rec, attacker, f)
+        end
+    end
 --  穿了护甲的怪先过一遍减伤：减完至少留 1 点，否则满甲怪等于无敌
     local reduce = ArmorReduction(rec.armor, rec.bmTag ~= nil)
     if reduce > 0 then n = math.max(1, math.floor(n * (1 - reduce) + 0.5)) end
@@ -2282,6 +2327,11 @@ function M.ApplyHit(id, damage, dir, quiet, fireCause, srcPid)
     if quiet ~= true then
         rec.kbVX = d * KB_SPEED_CELLS * unit
         rec.kbUp = KB_SPEED_CELLS * KB_UP_RATIO
+        local wh, wu = tonumber(windH), tonumber(windU)
+        if wh ~= nil and wu ~= nil then
+            rec.kbVX = d * wh * unit
+            rec.kbUp = wu
+        end
     end
     if rec.hp <= 0 then
         rec.hp = 0
@@ -2302,9 +2352,17 @@ function M.ApplyHit(id, damage, dir, quiet, fireCause, srcPid)
     end
     return true
 end
+--  解析可选第6段风爆初速 h:u（格/秒整数）：非法或超范围（h 0..200，u -100..200）返回 nil。
+local function DecodeWindTag(tag)
+    local a, b = string.match(tostring(tag or ""), "^(%d+):(%-?%d+)$")
+    if a == nil or b == nil then return nil end
+    local h, u = tonumber(a), tonumber(b)
+    if h < 0 or h > 200 or u < -100 or u > 200 then return nil end
+    return h, u
+end
 --  共同事件入口（根 script.lua 的 MCF_MobHit 转进来）。
 --  五段包：mob_id|dmg|dir|flags|src；flags 可为空、q、f，src 为玩家编号或 -1。
---  兼容旧三段包、旧四段 |q / |f 包，以及旧四段包尾直接带数字来源的普通命中包。
+--  兼容旧三段包、旧四段 |q / |f 包、旧四段包尾来源包与旧五段包；可选第6段为风爆 h:u（格/秒整数）。
 function M.OnHitEvent(packet)
     local packetStr = tostring(packet or "")
     local parts = {}
@@ -2312,13 +2370,14 @@ function M.OnHitEvent(packet)
         parts[#parts + 1] = part
     end
     local count = #parts
-    if count < 3 or count > 5 then return false end
+    if count < 3 or count > 6 then return false end
     local id, dmg, dir = parts[1], parts[2], parts[3]
     if id == nil or dmg == nil or dir == nil then return false end
     if id:match("^mob_%d+$") == nil then return false end
     if dmg:match("^%-?%d+$") == nil or dir:match("^%-?%d+$") == nil then return false end
     local flagStr = ""
     local attackerPid = -1
+    local windH, windU = nil, nil
     if count == 4 then
         flagStr = parts[4]
         if flagStr:match("^[qf]+$") == nil then
@@ -2328,7 +2387,7 @@ function M.OnHitEvent(packet)
             if attackerPid ~= -1 and (attackerPid < 1 or attackerPid > 159999) then return false end
             flagStr = ""
         end
-    elseif count == 5 then
+    elseif count == 5 or count == 6 then
         flagStr = parts[4]
         if flagStr ~= "" and flagStr:match("^[qf]+$") == nil then return false end
         local srcStr = parts[5]
@@ -2336,15 +2395,19 @@ function M.OnHitEvent(packet)
         attackerPid = tonumber(srcStr)
         if attackerPid == nil or attackerPid ~= math.floor(attackerPid) then return false end
         if attackerPid ~= -1 and (attackerPid < 1 or attackerPid > 159999) then return false end
+        if count == 6 then
+            windH, windU = DecodeWindTag(parts[6])
+            if windH == nil then return false end
+        end
     end
     local quiet = flagStr:find("q", 1, true) ~= nil
 --  带 q 的只有灼烧 / 岩浆接触，本身也是火属性；f 由出手端按火焰附加 / 死亡时仍在燃烧写入
     local fireCause = quiet or flagStr:find("f", 1, true) ~= nil
-    return M.ApplyHit(id, tonumber(dmg), tonumber(dir), quiet, fireCause, attackerPid)
+    return M.ApplyHit(id, tonumber(dmg), tonumber(dir), quiet, fireCause, attackerPid, windH, windU)
 end
 --  请求结算一次受击：近战 / 远程 / 灼烧共用这一个出口。
 --  发包走共同事件 MCF_MobHit；事件层不可用时退回本机 ApplyHit。
-function M.RequestHit(id, damage, dir, quiet, fireCause, srcPid)
+function M.RequestHit(id, damage, dir, quiet, fireCause, srcPid, windH, windU)
     if type(id) ~= "string" or id == "" then return false end
     local n = math.floor(Num(damage, 0))
     if n <= 0 then return false end
@@ -2368,10 +2431,15 @@ function M.RequestHit(id, damage, dir, quiet, fireCause, srcPid)
     end
     local d = (tonumber(dir) == -1) and -1 or 1
     local fire = (fireCause == true)
+    local wh, wu = nil, nil
+    if windH ~= nil and windU ~= nil and tonumber(windH) ~= nil and tonumber(windU) ~= nil then
+        local s1, s2 = math.floor(tonumber(windH)), math.floor(tonumber(windU))
+        wh, wu = DecodeWindTag(tostring(s1) .. ":" .. tostring(s2))
+    end
     if type(Grid) == "table" and type(Grid.Api) == "table"
         and type(Grid.Api.SendEventLater) == "function"
         and type(MCF_Target) == "function" then
---  五段包：mob_id|伤害|击退方向|标记|来源；标记为空串、q 或 f，来源为玩家编号或 -1。
+--  默认五段包 mob_id|伤害|击退方向|标记|来源；可选第6段风爆 h:u（格/秒整数）。
         local flag = ""
         if quiet == true then
             flag = "q"
@@ -2380,8 +2448,9 @@ function M.RequestHit(id, damage, dir, quiet, fireCause, srcPid)
         end
         local sp = tostring(attackerPid)
         local payload = id .. "|" .. tostring(n) .. "|" .. tostring(d) .. "|" .. flag .. "|" .. sp
+        if wh ~= nil then payload = payload .. "|" .. tostring(wh) .. ":" .. tostring(wu) end
         local ok, sent = pcall(Grid.Api.SendEventLater, "MCF_MobHit", payload, MCF_Target("_mcf"))
         if ok and sent == true then return true end
     end
-    return M.ApplyHit(id, n, d, quiet, fire or (quiet == true), attackerPid)
+    return M.ApplyHit(id, n, d, quiet, fire or (quiet == true), attackerPid, wh, wu)
 end

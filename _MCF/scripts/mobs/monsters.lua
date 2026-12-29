@@ -836,6 +836,7 @@ end
 local BEHAVIOR_OF = {
     skeleton = "monster_archer",
     creeper = "monster_creeper",
+    piglin = "monster_piglin",
 }
 local function RegisterMob(key, c)
     if type(MCFMob) ~= "table" or type(MCFMob.Register) ~= "function" then return nil end
@@ -887,7 +888,8 @@ local function RegisterMob(key, c)
         attackRange = Num(c.attackRange, 1.15),
         attackCooldown = Num(c.attackCooldown, 25),
         -- 追击半径 = 索敌半径 + 2 格：追到视野边缘就停，不会跨半个地图追杀
-        roamRange = Num(c.aggroRange, 16) + 2,
+        -- 猪灵走被动仇恨行为，roamRange = 0 不套默认拴绳，避免追击时被夹回出生点
+        roamRange = (key == "piglin") and 0 or (Num(c.aggroRange, 16) + 2),
         stepDownCells = 3,
         loot = c.loot,   -- 掉落表：由 mobs.Update 的掉落轮统一结算（确定性）
         climb = c.climb == true,
@@ -918,6 +920,7 @@ function MON.Ensure()
     if type(MCFMob.RegisterBehavior) == "function" then
         MCFMob.RegisterBehavior("monster_archer", MON.ArcherBehavior)
         MCFMob.RegisterBehavior("monster_creeper", MON.CreeperBehavior)
+        MCFMob.RegisterBehavior("monster_piglin", MON.PiglinBehavior)
     end
     local n = 0
     for i = 1, #MCFMonsterKinds do
@@ -1099,6 +1102,7 @@ local function SendNaturalSpawn(kind, x, y, dir, dim, test)
     box.pending[#box.pending + 1] = {
         x = x,
         f = math.floor(tonumber(data.mcfFrame) or 0),
+        dim = d,
     }
     -- 房主本机也立即落一只，并用 token 去重；事件以后回环也不会生成第二只。
     local okApply, applied = pcall(MON.OnSpawnEvent, packet)
@@ -1114,15 +1118,24 @@ local function SendNaturalSpawn(kind, x, y, dir, dim, test)
     end
     return true
 end
--- 存活的怪物数量（含各维度）
-function MON.Count()
+-- 存活的怪物数量：不传 dim = 含各维度（手动生成上限用）；
+-- 传 dim（数字）= 只统计该维度（主世界 / 下界自然刷怪各自按维度算上限）。
+function MON.Count(dim)
+    local want = tonumber(dim)
+    if want ~= nil then want = math.floor(want) end
     local list = (type(data) == "table" and type(data.mcfMobs) == "table")
         and data.mcfMobs.list or nil
     if type(list) ~= "table" then return 0 end
     local n = 0
     for _, rec in pairs(list) do
         if type(rec) == "table" and rec.tag == "monster" and rec.alive == true then
-            n = n + 1
+            if want == nil then
+                n = n + 1
+            else
+                local d = tonumber(rec.dim)
+                if d == nil then d = tonumber(rec.worldIndex) end
+                if math.floor(d or 0) == want then n = n + 1 end
+            end
         end
     end
     return n
@@ -1279,7 +1292,9 @@ function MON.OnSpawnEvent(packet)
             box.tokens = box.tokens or {}
             if box.tokens[token] == true then return true end
         end
-        box.seeded = true
+-- 只有主世界的自然生成才把 box.seeded 置真；下界猪灵走独立状态 box.nether，
+-- 不能因为下界先刷了一只就把主世界开局首撒（INITIAL）跳过。
+        if dim == 0 then box.seeded = true end
         local rec = MON.SpawnAt(kind, x, y, {
             facing = dir,
             dim = dim,
@@ -1576,6 +1591,176 @@ function MON.WalkStep(rec, nx, speed, unit, fallback)
     if d == 0 then return nil end
     return rec.x + d * step
 end
+-- 按玩家编号在共享玩家表中查找记录
+local function FindPlayerRecord(pid)
+    if type(data) ~= "table" or type(data.mcfPlayers) ~= "table" then return nil end
+    local byId = data.mcfPlayers.byId
+    if type(byId) ~= "table" then return nil end
+    local want = tonumber(pid)
+    if want == nil then return nil end
+    for k, p in pairs(byId) do
+        if type(p) == "table" then
+            local id = tonumber(p.id) or tonumber(k)
+            if id ~= nil and id == want then return p end
+        end
+    end
+    return nil
+end
+-- 玩家记录是否在线且存活
+local function PlayerRecordAlive(p)
+    if type(p) ~= "table" or p.online == false or p.dead == true then return false end
+    if type(MCFPlayers) == "table" and type(MCFPlayers.Roster) == "function" then
+        local ok, list = MCF_Invoke(MCFPlayers.Roster)
+        if ok and type(list) == "table" then
+            local myPid = tonumber(p.id) -- 当前校验的玩家编号
+            for i = 1, #list do
+                local e = list[i]
+                if type(e) == "table" and tonumber(e.playerId) == myPid
+                    and (e.alive == 0 or e.alive == false) then
+                    return false
+                end
+            end
+        end
+    end
+    return true
+end
+-- 清空猪灵仇恨记录与追击寻路缓存
+local function ClearPiglinHate(rec)
+    if type(rec) ~= "table" then return end
+    rec.hatePid = nil
+    rec.hateFrame = nil
+    rec.hatePathFrame = nil
+    rec.hatePathSteps = nil
+    rec.hatePathNextX = nil
+    rec.hatePathDir = nil
+end
+-- 玩家主动攻击猪灵：记录攻击者，并让仇恨视野内、与玩家同维度的猪灵一起进入仇恨
+function MON.OnPiglinAttacked(rec, pid, frame)
+    if type(rec) ~= "table" or rec.def ~= "monster_piglin" then return false end
+    local attacker = tonumber(pid) -- 攻击者玩家编号
+    if attacker == nil or attacker ~= math.floor(attacker) or attacker < 1 then return false end
+    local p = FindPlayerRecord(attacker)
+    if not PlayerRecordAlive(p) then return false end
+    local dim = MCFMob.DimOf(rec) -- 被攻击猪灵所在维度
+    if math.floor(tonumber(p.worldIndex) or 0) ~= dim then return false end
+    local c = Cfg("piglin") or {}
+    local unit = CellSize()
+    local range = Num(c.hateSightCells, 16) * unit -- 仇恨视野水平半径（像素）
+    local dyLim = Num(c.hateSightDyCells, 8) * unit -- 仇恨视野高度带（像素）
+    local list = (type(data) == "table" and type(data.mcfMobs) == "table")
+        and data.mcfMobs.list or nil
+    if type(list) ~= "table" then return false end
+    local f = tonumber(frame) or Num(data and data.mcfFrame, 0) -- 受击物理帧
+    local rx, ry = tonumber(rec.x), tonumber(rec.y)
+    if rx == nil or ry == nil then return false end
+    local n = 0 -- 本次进入仇恨的猪灵数
+    for _, m in pairs(list) do
+        if type(m) == "table" and m.alive == true and m.def == "monster_piglin"
+            and MCFMob.DimOf(m) == dim then
+            local mx, my = tonumber(m.x), tonumber(m.y)
+            if mx ~= nil and my ~= nil
+                and math.abs(mx - rx) <= range and math.abs(my - ry) <= dyLim then
+                m.hatePid = attacker
+                m.hateFrame = f
+                m.hatePathFrame = nil
+                m.hatePathSteps = nil
+                m.hatePathNextX = nil
+                m.hatePathDir = nil
+                n = n + 1
+            end
+        end
+    end
+    if n > 0 then
+        LogLine("piglin hate pid=" .. tostring(attacker) .. " count=" .. tostring(n)
+            .. " frame=" .. tostring(f))
+    end
+    return n > 0
+end
+-- 猪灵：未仇恨时被动待机；被玩家攻击后快速寻路追击仇恨玩家，玩家不在同维度即丢失仇恨
+function MON.PiglinBehavior(rec, def, env)
+    if rec.alive ~= true then return end
+    local unit = tonumber(env.unit) or CellSize()
+    local f = tonumber(env.frame) or 0
+    local c = Cfg("piglin") or {}
+    local pid = tonumber(rec.hatePid) -- 仇恨目标玩家编号
+    local px, py = nil, nil
+    if pid ~= nil then
+        local p = FindPlayerRecord(pid)
+        if PlayerRecordAlive(p) then
+            local tx, ty = tonumber(p.x), tonumber(p.y)
+            local wIdx = math.floor(tonumber(p.worldIndex) or 0) -- 玩家所在维度
+            if tx ~= nil and ty ~= nil and wIdx == MCFMob.DimOf(rec) then
+                px, py = tx, ty
+            end
+        end
+    end
+    if px == nil then
+        if rec.hatePid ~= nil then ClearPiglinHate(rec) end
+        rec.target = nil
+        rec.targetMob = nil
+        rec.climbWanted = nil
+        rec.anim = def.anims.idle
+        local find = env.nearestAny or env.nearest
+        local npid, nx = find()
+        if nx ~= nil and math.abs(nx - rec.x) > unit * 0.05 then
+            rec.facing = (nx > rec.x) and 1 or -1
+        end
+        return
+    end
+    rec.target = pid
+    rec.targetMob = nil
+    rec.climbWanted = nil
+    local dx = px - rec.x
+    local dist = math.abs(dx)
+    local dy = math.abs(py - rec.y)
+    if dist > unit * 0.05 then rec.facing = (dx > 0) and 1 or -1 end
+    local attackPx = def.attackRange * unit
+    local reachEps = unit * 0.001
+    local inBand = dy <= unit * 1.6
+    if inBand and dist <= attackPx + reachEps and MCFMob.HasSight(rec, px, py, unit) then
+        rec.hatePathFrame = nil
+        rec.hatePathSteps = nil
+        rec.hatePathNextX = nil
+        MCFMob.Attack(rec, def, env, px)
+        return
+    end
+    if def.attackDamage <= 0 or (tonumber(def.speed) or 0) <= 0 then
+        rec.anim = def.anims.idle
+        return
+    end
+    local speed = Num(c.hateSpeed, 0.9) -- 仇恨追击速度
+    if speed <= 0 then speed = tonumber(def.speed) or 0.6 end
+    local repath = math.max(1, math.floor(Num(c.hateRepathFrames, 8))) -- 寻路重算间隔（帧）
+    if rec.hatePathFrame == nil or f - rec.hatePathFrame >= repath or rec.hatePathFrame > f then
+        rec.hatePathFrame = f
+        local maxSteps = math.max(1, math.floor(Num(c.hatePathMax, 24))) -- 寻路最大步数
+        local steps, nx = MON.PathSteps(rec.x, rec.y, px, py, MCFMob.DimOf(rec), maxSteps)
+        rec.hatePathSteps = steps
+        rec.hatePathNextX = nx
+        if type(nx) ~= "number" then rec.hatePathDir = nil end
+    end
+    local step = speed * unit / 25 -- 本帧步长（像素）
+    local dirToPlayer = (dx >= 0) and 1 or -1 -- 朝玩家的方向
+    local nx = rec.hatePathNextX
+    local moveDir = dirToPlayer -- 本帧实际移动方向
+    if type(nx) == "number" then
+        local ndx = nx - rec.x
+        if math.abs(ndx) > step * 0.5 then
+            rec.hatePathDir = (ndx > 0) and 1 or -1
+        end
+        if rec.hatePathDir ~= nil then moveDir = rec.hatePathDir end
+    end
+    if moveDir == dirToPlayer and dist > attackPx then
+        local remain = dist - attackPx -- 到攻击距离还差的像素
+        if step > remain then step = remain end
+    end
+    if step > 0 then
+        rec.wantX = rec.x + moveDir * step
+        rec.anim = def.anims.walk
+    else
+        rec.anim = def.anims.idle
+    end
+end
 function MON.ArcherBehavior(rec, def, env)
     if rec.alive ~= true then return end
     local c = Cfg("skeleton") or {}
@@ -1840,19 +2025,26 @@ local function HostPick(box, lo, hi, salt)
     local seed = (f * 37 + n * 17 + (salt or 0) * 7) % 104729
     return lo + (seed % (hi - lo + 1))
 end
--- 地形探针一律在主世界跑：客户端可能正看着别的维度
-local function WithDim0(fn)
+-- 地形探针按目标维度跑：客户端可能正看着别的维度，房主扫下界时也不能被本地视角影响
+local function WithDim(dim, fn)
     if type(Blocks) ~= "table" or type(Blocks.SetViewDim) ~= "function" then return fn() end
-    if Blocks.viewDim == 0 then return fn() end
+    local want = math.floor(tonumber(dim) or 0)
+    if math.floor(tonumber(Blocks.viewDim) or 0) == want then return fn() end
     if type(Blocks.WithViewDim) ~= "function" then return nil end
-    local ok, out = pcall(Blocks.WithViewDim, 0, fn)
+    local ok, out = pcall(Blocks.WithViewDim, want, fn)
     if not ok then return nil end
     return out
 end
--- 落点表：白天只认岩石 / 矿物面，夜晚（anywhere）认任意实心方块顶面；两套缓存分开。
+-- 主世界探针的旧入口（保持既有调用口径）
+local function WithDim0(fn)
+    return WithDim(0, fn)
+end
+-- 落点表：白天只认岩石 / 矿物面，夜晚（anywhere）认任意实心方块顶面；
+-- 缓存按「维度 + 昼夜 / 任意」分开，主世界和下界的落点互不覆盖。
 local pointCaches = {}
-local function PointCache(anywhere)
-    local key = anywhere and "night" or "day"
+local function PointCache(dim, anywhere)
+    local key = tostring(math.floor(tonumber(dim) or 0)) .. ":"
+        .. (anywhere and "night" or "day")
     local c = pointCaches[key]
     if c == nil then
         c = { frame = -1e12, list = {}, warned = false, sawSolid = false }
@@ -1942,7 +2134,11 @@ local SCAN_SAMPLE_LOG = 10
 --  开局第 1 帧就扫过一次，那时地形还没铺（一个实心块都没有），
 --  如果把这个空结果缓存 400 帧，整局头十几秒都不会刷怪。
 local scanSawSolid = false
-local function ScanPoints(anywhere)
+-- minSurfaceRow：允许的最小落点行号（行号从顶部往下数）。0 = 不限制（主世界口径）；
+-- 下界传 MONSTER_HEADROOM：天花板顶面（第 0 行，上方是地图外）不是可站地面，
+-- 否则 anywhere 扫描会把每列第一个点落在下界基岩盖顶 / 地图外面，占满"每列两点"名额。
+-- dim 只用于日志标签（dim = 0 保持原有日志文字不变）。
+local function ScanPoints(anywhere, minSurfaceRow, dim)
     if type(Blocks) ~= "table" or type(Blocks.IsSolid) ~= "function"
         or type(Blocks.At) ~= "function" or type(Blocks.SolidTopY) ~= "function" then
         return {}
@@ -1953,6 +2149,7 @@ local function ScanPoints(anywhere)
     local unit = CellSize()
     local up = UpSign()
     local originX = tonumber(gg.originX) or 0
+    local minRow = math.floor(tonumber(minSurfaceRow) or 0)
     local list = {}
     local stat = { faces = 0, spacing = 0, headroom = 0, liquid = 0, capped = 0,
         topCount = 0, tops = {}, samples = {} }
@@ -1991,7 +2188,7 @@ local function ScanPoints(anywhere)
                     stat.tops[key] = (stat.tops[key] or 0) + 1
                     stat.topCount = stat.topCount + 1
                 end
-                if anywhere or MineralSurface(id, name) then
+                if (anywhere or MineralSurface(id, name)) and row >= minRow then
                     stat.faces = stat.faces + 1
                     if found >= 2 then
                         stat.capped = stat.capped + 1
@@ -2027,7 +2224,9 @@ local function ScanPoints(anywhere)
     for i = 1, math.min(#topParts, 12) do
         topStr[#topStr + 1] = tostring(topParts[i].name) .. "=" .. tostring(topParts[i].n)
     end
-    local scanTag = anywhere and "spawn scan anywhere" or "spawn scan"
+    local dimNo = math.floor(tonumber(dim) or 0)
+    local dimTag = (dimNo ~= 0) and (" dim=" .. tostring(dimNo)) or ""
+    local scanTag = (anywhere and "spawn scan anywhere" or "spawn scan") .. dimTag
     LogLine(string.format(
         scanTag .. ": cols=%d faces=%d points=%d reject:spacing=%d headroom=%d liquid=%d capped=%d",
         cols, stat.faces, #list, stat.spacing, stat.headroom, stat.liquid, stat.capped))
@@ -2036,12 +2235,17 @@ local function ScanPoints(anywhere)
     scanSawSolid = (stat.topCount > 0)
     return list
 end
-local function SpawnPoints(frame, anywhere)
+local function SpawnPoints(frame, anywhere, dim)
     local f = math.floor(Num(frame, 0))
-    local cache = PointCache(anywhere == true)
+    local d = math.floor(tonumber(dim) or 0)
+    local cache = PointCache(d, anywhere == true)
     if f - cache.frame >= MON.SCAN_TTL then
         cache.frame = f
-        local ok, list = pcall(function() return WithDim0(function() return ScanPoints(anywhere == true) end) end)
+-- 下界（d ~= 0）的 anywhere 扫描跳过地图最顶端：那是天花板基岩盖的顶面，不是可站地面
+        local minRow = (d ~= 0) and MONSTER_HEADROOM or 0
+        local ok, list = pcall(function()
+            return WithDim(d, function() return ScanPoints(anywhere == true, minRow, d) end)
+        end)
         if not ok then
             LogLine("spawn scan failed: " .. tostring(list))
             list = {}
@@ -2050,8 +2254,13 @@ local function SpawnPoints(frame, anywhere)
         cache.sawSolid = scanSawSolid
         if #list == 0 and cache.sawSolid and not cache.warned then
             cache.warned = true
-            LogLine((anywhere and "spawn scan anywhere: no solid surface available -> natural spawn paused")
-                or "spawn scan: no mineral surface available -> natural spawn paused")
+            if d == 0 then
+                LogLine((anywhere and "spawn scan anywhere: no solid surface available -> natural spawn paused")
+                    or "spawn scan: no mineral surface available -> natural spawn paused")
+            else
+                LogLine("spawn scan dim=" .. tostring(d)
+                    .. ": no solid surface available -> natural spawn paused")
+            end
         end
         if #list > 0 then cache.warned = false end
 -- 世界还没铺好（一个实心块都没看到）时别缓存 400 帧，世界铺好后尽快重扫
@@ -2064,14 +2273,19 @@ local function SpawnPoints(frame, anywhere)
     end
     return cache.list
 end
---  调试 / 离线测试入口：直接取这张图的刷怪落点表（不走 TTL 缓存）；anywhere=true 为夜晚任意顶面
-function MON.ScanPoints(anywhere)
-    local ok, list = pcall(function() return WithDim0(function() return ScanPoints(anywhere == true) end) end)
+--  调试 / 离线测试入口：直接取这张图的刷怪落点表（不走 TTL 缓存）；anywhere=true 为任意顶面
+--  dim 省略 = 主世界 0；下界传 1
+function MON.ScanPoints(anywhere, dim)
+    local d = math.floor(tonumber(dim) or 0)
+    local minRow = (d ~= 0) and MONSTER_HEADROOM or 0
+    local ok, list = pcall(function()
+        return WithDim(d, function() return ScanPoints(anywhere == true, minRow, d) end)
+    end)
     return (ok and type(list) == "table") and list or {}
 end
---  带 TTL 缓存的落点表；anywhere=true 为夜晚任意顶面
-function MON.SpawnPointsAt(frame, anywhere)
-    return SpawnPoints(frame, anywhere)
+--  带 TTL 缓存的落点表；anywhere=true 为任意顶面；dim 省略 = 主世界 0
+function MON.SpawnPointsAt(frame, anywhere, dim)
+    return SpawnPoints(frame, anywhere, dim)
 end
 --  夜晚任意顶面落点（离线测试 / 诊断用）
 function MON.ScanPointsAnywhere()
@@ -2080,7 +2294,8 @@ end
 -- 同一次刷怪别把两只怪叠在一格里。
 -- 还要看"已经发出、还没落地"的自然生成请求：房主只发事件不本地生成，
 -- 同一帧连发 INITIAL 只时，data.mcfMobs 里还看不到它们，不占位就会全叠在一格。
-local function FarFromMonsters(x, unit)
+local function FarFromMonsters(x, unit, dim)
+    local want = math.floor(tonumber(dim) or 0)
     local box = (type(data) == "table" and type(data.mcfMonsters) == "table")
         and data.mcfMonsters or nil
     local list = (type(data) == "table" and type(data.mcfMobs) == "table")
@@ -2089,13 +2304,13 @@ local function FarFromMonsters(x, unit)
     if type(list) == "table" then
         for _, rec in pairs(list) do
 --  只统计同一维度的存活怪物，动物和村民不参与刷怪间距排斥
-            local dim = nil
+            local recDim = nil
             if type(rec) == "table" then
-                dim = tonumber(rec.dim)
-                if dim == nil then dim = tonumber(rec.worldIndex) end
+                recDim = tonumber(rec.dim)
+                if recDim == nil then recDim = tonumber(rec.worldIndex) end
             end
             if type(rec) == "table" and rec.alive == true and rec.tag == "monster"
-                and (dim == nil or math.floor(dim) == 0) then
+                and math.floor(recDim or 0) == want then
                 local rx = tonumber(rec.x)
                 if rx ~= nil and math.abs(rx - x) < minGap then return false end
             end
@@ -2110,8 +2325,9 @@ local function FarFromMonsters(x, unit)
             if type(p) ~= "table" or pf == nil or nowF < pf or (nowF - pf) > 60 then
                 table.remove(pending, i)
             else
+                local pDim = math.floor(tonumber(p.dim) or 0)
                 local px = tonumber(p.x)
-                if px ~= nil and math.abs(px - x) < minGap then return false end
+                if pDim == want and px ~= nil and math.abs(px - x) < minGap then return false end
             end
         end
     end
@@ -2120,14 +2336,15 @@ end
 -- 也不许贴着玩家刷：否则一转身就有一只苦力怕贴脸炸
 --  ★ 用户口径：X / Y 各 6 格内都不刷（矩形带，不是只看水平）。
 --    只比水平时，玩家在矿洞里，正上方 / 正下方的洞段照样能刷出怪。
-local function FarFromPlayers(x, y, unit)
+local function FarFromPlayers(x, y, unit, dim)
+    local want = math.floor(tonumber(dim) or 0)
     local byId = (type(data) == "table" and type(data.mcfPlayers) == "table")
         and data.mcfPlayers.byId or nil
     if type(byId) ~= "table" then return true end
     local gap = MON.MIN_PLAYER_GAP * unit
     for _, p in pairs(byId) do
         if type(p) == "table" and p.online == true and p.dead ~= true
-            and (tonumber(p.worldIndex) or 0) == 0 then
+            and math.floor(tonumber(p.worldIndex) or 0) == want then
             local px, py = tonumber(p.x), tonumber(p.y)
             if px ~= nil and math.abs(px - x) < gap then
                 --  竖直没有数据时按"同一层"处理（宁可少刷，也别贴脸刷）
@@ -2163,29 +2380,34 @@ local function NaturalKinds()
     naturalKinds = out
     return out
 end
-local function SpawnOnSurface(frame, anywhere)
-    local cells = SpawnPoints(frame, anywhere == true)
+local function SpawnOnSurface(frame, anywhere, dim, pool)
+    local d = math.floor(tonumber(dim) or 0)
+    local cells = SpawnPoints(frame, anywhere == true, d)
     local n = #cells
     if n == 0 then return nil end
-    local pool = NaturalKinds() -- 本次抽签用的种类池
+    if type(pool) ~= "table" or #pool == 0 then
+        pool = NaturalKinds() -- 未指定种类池时回落到主世界自然池
+    end
     local nKind = #pool -- 种类池长度
     if nKind == 0 then return nil end
     local unit = CellSize()
     local why = "none"
     local box = data.mcfMonsters
+    local fallbackKind = (d == 0) and "zombie" or tostring(pool[1])
     for _ = 1, 10 do
         local cell = cells[HostPick(box, 1, n, 1)]
         if cell == nil then
             why = "nil-cell"
-        elseif not FarFromMonsters(cell.x, unit) then
+        elseif not FarFromMonsters(cell.x, unit, d) then
             why = "near-monster"
-        elseif not FarFromPlayers(cell.x, cell.y, unit) then
+        elseif not FarFromPlayers(cell.x, cell.y, unit, d) then
             why = "near-player"
         else
-            local kind = pool[HostPick(box, 1, nKind, 2)] or "zombie"
+            local kind = pool[HostPick(box, 1, nKind, 2)] or fallbackKind
             local dir = (HostPick(box, 1, 2, 3) == 1) and 1 or -1
-            if SendNaturalSpawn(kind, cell.x, cell.y, dir, 0) then
+            if SendNaturalSpawn(kind, cell.x, cell.y, dir, d) then
                 LogLine("spawn request " .. tostring(kind)
+                    .. " dim=" .. tostring(d)
                     .. " x=" .. string.format("%.0f", cell.x)
                     .. " y=" .. string.format("%.0f", cell.y))
                 return true
@@ -2194,8 +2416,138 @@ local function SpawnOnSurface(frame, anywhere)
         end
     end
 --  抽了 10 次都没落下：把原因写出来（落点表空 / 玩家 6 格内 / 贴着别的怪 / SpawnAt 失败）
-    LogLine("spawn pick failed n=" .. tostring(n) .. " reason=" .. tostring(why))
+    LogLine("spawn pick failed dim=" .. tostring(d)
+        .. " n=" .. tostring(n) .. " reason=" .. tostring(why))
     return nil
+end
+-- = 下界自然刷怪（猪灵） =====================================================
+-- 配置在 config/monsters.lua 的 MCFNetherMonsterSpawn；主世界池（MCFMonsterNaturalSpawn）
+-- 保持不变（piglin 仍为 false，主世界不刷猪灵）。
+-- 下界索引：优先取维度注册表 Dim.Def(key).index（_MCF_nether 物化后为 1），
+-- 取不到时回落到配置 fallbackDim；维度未生成完成前不扫地形、不抽签。
+local function NetherDimIndex(cfg)
+    local key = "nether"
+    if type(cfg) == "table" and type(cfg.dimKey) == "string" and cfg.dimKey ~= "" then
+        key = cfg.dimKey
+    end
+    if type(Dim) == "table" and type(Dim.Def) == "function" then
+        local ok, def = pcall(Dim.Def, key)
+        if ok and type(def) == "table" then
+            local idx = math.floor(Num(def.index, 0))
+            if idx > 0 then return idx end
+        end
+    end
+    if type(cfg) == "table" and tonumber(cfg.fallbackDim) ~= nil then
+        local idx = math.floor(tonumber(cfg.fallbackDim))
+        if idx > 0 then return idx end
+    end
+    return nil
+end
+MON.NetherDimIndex = NetherDimIndex
+-- 下界地形是否已经生成完成（Dim.Gen.Done 读 data.mcfGen.dims[dim].done；重进存档同样读这份）
+-- 调用前先查 data.mcfGen 存在，避免在没开过维度的对局里每帧无谓地建空表。
+local function NetherGenerated(dim)
+    if type(Dim) ~= "table" or type(Dim.Gen) ~= "table"
+        or type(Dim.Gen.Done) ~= "function" then
+        return false
+    end
+    if type(data) ~= "table" or type(data.mcfGen) ~= "table"
+        or type(data.mcfGen.dims) ~= "table" then
+        return false
+    end
+    local ok, done = pcall(Dim.Gen.Done, dim)
+    return ok and done == true
+end
+MON.NetherGenerated = NetherGenerated
+-- 某维度里是否有在线且存活的玩家（玩家记录里维度字段是 worldIndex，主世界为 0、下界为 1）
+local function PlayerInDim(dim)
+    local want = math.floor(tonumber(dim) or 0)
+    local byId = (type(data) == "table" and type(data.mcfPlayers) == "table")
+        and data.mcfPlayers.byId or nil
+    if type(byId) ~= "table" then return false end
+    for _, p in pairs(byId) do
+        if type(p) == "table" and p.online == true and p.dead ~= true
+            and math.floor(tonumber(p.worldIndex) or 0) == want then
+            return true
+        end
+    end
+    return false
+end
+-- 下界自然刷新种类池：只保留配置里已注册的怪物键（顺序按配置数组固定）
+local function NetherKinds(cfg)
+    local out = {}
+    local list = (type(cfg) == "table") and cfg.kinds or nil
+    if type(list) ~= "table" then return out end
+    for i = 1, #list do
+        local key = string.gsub(tostring(list[i] or ""), "^monster_", "")
+        if key ~= "" and Cfg(key) ~= nil then out[#out + 1] = key end
+    end
+    return out
+end
+-- 物理帧：下界自然补刷猪灵。只由房主端调用（MON.Update 已做 host / 网格就绪检查）。
+-- 状态放 data.mcfMonsters.nether（与主世界 box.nextFrame / seeded / credit 完全独立）：
+--   nextFrame = 下一次允许补刷的物理帧；seeded = 首撒是否已做过。
+-- 落点 / 种类 / 朝向抽好后仍走 SendNaturalSpawn(kind, x, y, dir, dim) → 共同事件，
+-- 各端按同一份参数生成同一只；抽签只动房主本地 box.pick，不碰共享随机池。
+function MON.UpdateNetherSpawn(frame, modeId)
+    local cfg = MCFNetherMonsterSpawn
+    if type(cfg) ~= "table" or cfg.enabled ~= true then return end
+    if modeId == "bedwars" then return end
+-- 血月筑城默认走自己的刷怪链；只有显式打开主世界自然刷怪的生存开关时才连带下界
+    if modeId == "bloodmoon" and (type(MCFMobSpawnConfig) ~= "table"
+        or MCFMobSpawnConfig.BloodmoonSurvivalSpawn ~= true) then
+        return
+    end
+    local dim = NetherDimIndex(cfg)
+    if dim == nil or not NetherGenerated(dim) then return end
+    if cfg.requirePlayer ~= false and not PlayerInDim(dim) then return end
+    local box = data.mcfMonsters
+    if type(box) ~= "table" then
+        box = { nextFrame = 0 }
+        data.mcfMonsters = box
+    end
+    local state = box.nether
+    if type(state) ~= "table" then
+        state = { nextFrame = 0, seeded = false }
+        box.nether = state
+    end
+    local f = math.floor(Num(frame, 0))
+    local gap = math.floor(Num(cfg.gapFrames, MON.GAP_FRAMES))
+    if gap < 1 then gap = 1 end
+    local nextF = Num(state.nextFrame, 0)
+    if nextF < 0 or nextF > f + gap * 8 then
+        state.nextFrame = 0
+        nextF = 0
+    end
+    if f < nextF then return end
+    state.nextFrame = f + gap
+    local cap = math.floor(Num(cfg.cap, 6))
+    if cap < 0 then cap = 0 end
+    local alive = MON.Count(dim)
+    if alive >= cap then return end
+    local want
+    if state.seeded ~= true then
+        state.seeded = true
+        want = math.floor(Num(cfg.initial, 3))
+    else
+        want = math.floor(Num(cfg.perTick, 1))
+    end
+    local room = cap - alive
+    if want > room then want = room end
+    if want <= 0 then return end
+    local pool = NetherKinds(cfg)
+    if #pool == 0 then return end
+    local spawned = 0
+    for _ = 1, want do
+        if SpawnOnSurface(f, true, dim, pool) == nil then break end
+        spawned = spawned + 1
+    end
+    if spawned > 0 then
+        LogLine("nether spawn dim=" .. tostring(dim)
+            .. " kind=" .. tostring(pool[1])
+            .. " count=" .. tostring(spawned)
+            .. " alive=" .. tostring(MON.Count(dim)))
+    end
 end
 -- 物理帧：全图任意地表补生成，数量到上限就停。
 -- 只跑生存 / 饥饿游戏（起床战争不刷怪，免得把商店村民拆了）。
@@ -2222,6 +2574,14 @@ function MON.Update(frame)
     if f % 100 == 0 then MON.Sweep(f) end
     -- 玩家出生位置放测试怪：房主抽签后走共同事件，各端生成同一只
     if host then MON.SpawnTestOnPlayers(f) end
+-- 下界自然刷怪（猪灵）：独立状态 / 节奏 / 上限，不受主世界 nextFrame 冷却影响。
+-- 条件与主世界刷怪入口保持一致（房主 + 网格就绪），必须在下面的 early return 之前调用。
+    if host and type(Grid) == "table" and type(Grid.Grid) == "table"
+        and Grid.Grid.ready == true then
+        local netherMode = (Grid.Mode ~= nil and type(Grid.Mode.Current) == "function")
+            and Grid.Mode.Current() or "survival"
+        MON.UpdateNetherSpawn(f, netherMode)
+    end
     local nextF = Num(box.nextFrame, 0)
     if nextF < 0 or nextF > f + MON.GAP_FRAMES * 8 then
         LogLine(string.format("reset stale nextFrame old=%s f=%d", tostring(box.nextFrame), f))
@@ -2257,14 +2617,15 @@ function MON.Update(frame)
         LogLine(string.format(
             "tick f=%d host=%s mode=%s next=%s seeded=%s alive=%d points=%s pending=%d",
             f, tostring(host), tostring(modeId), tostring(box.nextFrame),
-            tostring(box.seeded), MON.Count(),
+            tostring(box.seeded), MON.Count(0),
             tostring(type(list) == "table" and #list or "?"),
             (type(box.pending) == "table") and #box.pending or 0))
     end
     if modeId == "bedwars" then return end
     if modeId == "bloodmoon" and (type(MCFMobSpawnConfig) ~= "table"
         or MCFMobSpawnConfig.BloodmoonSurvivalSpawn ~= true) then return end
-    local alive = MON.Count()
+-- 主世界自然上限只算主世界（dim 0）：下界猪灵不占主世界的 CAP
+    local alive = MON.Count(0)
     if alive >= MON.CAP then
         box.credit = 0
         return
@@ -2330,4 +2691,7 @@ function MON.Sweep(frame)
     end
 end
 LogLine("module loaded kinds=" .. tostring(#MCFMonsterKinds) .. " cap=" .. tostring(MON.CAP)
+    .. " nether=" .. tostring(type(MCFNetherMonsterSpawn) == "table"
+        and MCFNetherMonsterSpawn.enabled == true and "on" or "off")
+    .. " piglinAggro=passive"
     .. " sync=event-v2")

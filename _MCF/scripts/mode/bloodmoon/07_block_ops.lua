@@ -243,6 +243,7 @@ function B.ApplyBlockDamage(col, row, dmg, mobId, allowBreak, allowMobDig)
         local hp = tonumber(st.wallHp[key])
         if hp == nil then hp = B.BlockMaxHp(col, row) end
         hp = hp - math.max(0, tonumber(dmg) or 0)
+        if hp <= math.max(1e-6, (tonumber(B.BlockMaxHp(col, row)) or 0) * 1e-9) then hp = 0 end
         if hp > 0 then
             st.wallHp[key] = hp
             local frameNow = math.floor(tonumber(data and data.mcfFrame) or 0)
@@ -284,48 +285,39 @@ local function MobRec(id)
     if type(rec) ~= "table" then rec = list[tonumber(key)] end
     return (type(rec) == "table") and rec or nil
 end
--- 僵尸单下挖方块的伤害
--- 口径：先按 MCF 自己的硬度表算出"玩家空手挖这块要几秒"，再折成 N 下挥爪，
--- 让总时长≈玩家空手；手持对口工具时按 TierSpeed 加速（错工具/等级不够 = 不加速）。
--- 返回 nil = 查不到硬度或模块未载入，由调用端走旧公式兜底。
-function B.DigDamage(col, row, tool)
+-- 玩家空手挖掘指定方块的秒数（硬度 / MiningSpeed）
+function B.BareHandDigSeconds(col, row)
     col, row = tonumber(col), tonumber(row)
     if col == nil or row == nil then return nil end
-    local maxHp = B.BlockMaxHp(col, row,true) -- 强化前的耐久
-    if maxHp == nil or maxHp <= 0 then return nil end
     if type(Blocks) ~= "table" or type(Blocks.Mining) ~= "table" then return nil end
     if type(Blocks.Mining.HardnessAt) ~= "function" then return nil end
     local ok, h = pcall(Blocks.Mining.HardnessAt, col, row)
     local hardness = ok and tonumber(h) or nil
-    if hardness == nil or hardness <= 0 then return nil end
-    local cfg = B.Config()
-    local ai = (type(cfg) == "table") and cfg.AI or nil
-    local dig = (type(ai) == "table" and type(ai.Dig) == "table") and ai.Dig or {}
-    local interval = math.max(0.2, tonumber(dig.Interval) or 0.85)
+    if hardness == nil or hardness <= 0 then
+        local minH = (type(Blocks.config) == "table") and tonumber(Blocks.config.MinHardness) or 0.05
+        hardness = math.max(0.05, tonumber(minH) or 0.05)
+    end
     local bare = 0.6
     if type(Blocks.config) == "table" then
         bare = math.max(0.05, tonumber(Blocks.config.MiningSpeed) or 0.6)
     end
-    -- 整体快慢旋钮：1 = 与玩家空手同速，0.5 = 慢一倍，2 = 快一倍
-    bare = bare * math.max(0.05, tonumber(dig.SpeedMul) or 1)
-    local mult = 1
-    if type(tool) == "string" and tool ~= "" and type(Blocks.SpeedMultiplier) == "function" then
-        local tc = (type(ai) == "table" and type(ai.Tool) == "table") and ai.Tool or {}
-        local tier = math.max(0, math.floor(tonumber(tc.Tier) or 1))
-        local name = B.BlockNameAt(col, row)
-        local okm, m = pcall(Blocks.SpeedMultiplier, name, tool, tier)
-        local n = okm and tonumber(m) or nil
-        if n ~= nil and n > 0 then mult = n end
-    end
-    local seconds = hardness / math.max(0.05, bare * mult)
-    local hits = math.max(1, math.ceil(seconds / interval - 0.001))
-    local dmg = math.max(1, math.ceil(maxHp / hits))
-    return dmg
+    return hardness / bare
+end
+-- 僵尸单下挖方块的伤害：按玩家空手挖掘秒数折算，不乘兵种 digMul 与工具加速
+function B.DigDamage(col, row, tool)
+    local maxHp = B.BlockMaxHp(col, row, true)
+    local seconds = B.BareHandDigSeconds(col, row)
+    if maxHp == nil or maxHp <= 0 or seconds == nil then return nil end
+    local dig = (B.Config().AI or {}).Dig or {}
+    local interval = math.max(0.2, tonumber(dig.Interval) or 0.85)
+    local intervals = math.max(0, math.floor(seconds / interval + 0.5))
+    local hits = intervals + 1
+    return maxHp / hits
 end
 -- 按共同帧复核施工者、目标格和操作间隔，不使用本机临时格编号。
 local function WorkReady(rec,col,row,when,stamp)
     if not rec or not rec.bmTag or not rec.alive or (rec.dim or 0)~=0 or B.IsBlockProtected() then return false end
-    local f=data.mcfFrame or 0 -- 到达帧
+    local f=math.floor(tonumber(data.mcfFrame) or 0) -- 到达帧
     local cfg=B.Config().AI.Squad -- 施工限制
     if not when or f<when or f-when>cfg.WorkTTL or when<(rec.bmNextWork or 0) then return false end
     if col<2 or col>B.Cols()-3 or row<1 or row>=B.Rows()-1 or stamp~=B.CellId(col,row) then return false end
@@ -344,11 +336,14 @@ function B.OnBlockHitEvent(packet)
         local ai=B.Config().AI -- 攻城节奏
         local unlock=flag=="1" -- 脱困许可
         if not B.CanMobDigCell(c,r,mob,unlock) or not B.DigClaimFree(c,r,mob,data.mcfFrame,ai.Dig.ClaimFrames) then return false end
-        local spec=B.KindCfg(rec.tag) -- 当前工具倍率
-        local amount=B.DigDamage(c,r,rec.bmTool) or spec.dmg*ai.Dig.DamageMul -- 单击拆除量
-        rec.bmNextWork=f+math.max(1,math.floor(ai.Dig.Interval*B.FPS))
-        B.MarkDigClaim(c,r,mob,data.mcfFrame)
-        B.ApplyBlockDamage(c,r,math.max(1,math.floor(amount*spec.digMul+0.5)),mob,true,unlock)
+        local amount=B.DigDamage(c,r) -- 玩家空手口径单击拆除量
+        if amount == nil then
+            local spec=B.KindCfg(rec.tag)
+            amount=math.max(1,math.floor(spec.dmg*ai.Dig.DamageMul+0.5))
+        end
+        rec.bmNextWork=f+math.max(1,math.floor(ai.Dig.Interval*B.FPS+0.5))
+        B.MarkDigClaim(c,r,mob,f)
+        B.ApplyBlockDamage(c,r,amount,mob,true,unlock)
         local st=B.Shared(false) -- 按真实命中续期
         local state=st.nav and st.nav.states[mob] -- 该怪的行动进度
         if state then state.lastDigFrame=data.mcfFrame;state.actFrames=0 end

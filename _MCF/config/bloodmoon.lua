@@ -11,6 +11,7 @@ BM.Phases = {
     Dusk = 10,       -- 黄昏预警：红光渐起，提示"准备守夜"
     Night = 150,     -- 普通夜晚：常规波次
     Bloodmoon = 120, -- 血月之夜：高压波 + 血月指挥官（Boss）
+    BloodmoonDawn = 20, -- 血月高压结束后的天亮过渡时长（秒）：保持血月状态平滑变亮至白天
     Victory = 25,    -- 胜利演出：守住最后一波后的收尾
 }
 -- 人数 × 难度系数综合倍率：同时作用于每夜出兵数量、怪物血量与怪物攻击伤害（1 人普通 = 1 倍）。
@@ -32,7 +33,7 @@ BM.Director = {
     BaseCount=8, PerWaveCount=2.0, FirstNightMul=1.0,
     BatchBase=2, BatchStepWave=4, BatchMax=4, BatchInterval=7, BatchIntervalMin=4,
     SpawnEdgeMargin=12, BloodmoonCountMul=1.25, BloodmoonGolemCount=1,
-    MaxAlive=18, RaidWarning=5, RaidAt=0.50, RaidSize=1, GolemNight=3,
+    MaxAlive=18, BloodmoonRefillAlive=8, BloodmoonRefillInterval=3, BloodmoonEmptyDelay=1.5, BloodmoonOvertimeMax=20, RaidWarning=5, RaidAt=0.50, RaidSize=1, GolemNight=3,
     EngineerEvery=5, ScoutEvery=4, GolemEvery=9, SpawnScan=10,
 }
 -- 坡顶工坊 + 外墙外 6 格院子 + 两侧石围墙（内壁贴梯子）。
@@ -76,7 +77,8 @@ BM.Creeper={
 }
 BM.TntZombie={
     hp=23,dmg=4,speed=1.55,attackInterval=1.04,attackRange=1.28,goldDrop=4,digMul=1,dirt=2,
-    TntCount=1,TntFuseSeconds=2.0,TntHoldLen=0.6,HoldZ=-0.66,TntReqInterval=10,WallAheadCells=2,TntStuckFrames=12,
+    TntCount=1,TntFuseSeconds=2.0,TntHoldLen=0.6,HoldZ=-0.66,TntReqInterval=10,
+    TntStuckFrames=40,TntNoPathHoldFrames=25,TntEscapeRadius=4,TntEscapeMargin=0.75,
 }
 BM.Roster={bm_zombie="Zombie",bm_sapper="Sapper",bm_scout="Scout",bm_golem="Golem",bm_boss="Boss",
     bm_skeleton="Skeleton",bm_creeper="Creeper",bm_zombie_tnt="TntZombie"}
@@ -84,6 +86,12 @@ BM.SpawnWeights={bm_zombie=20,bm_zombie_tnt=20,bm_skeleton=25,bm_creeper=15,bm_s
 -- 权重抽取的固定遍历次序（不得改用 pairs）
 BM.SpawnOrder={"bm_zombie","bm_zombie_tnt","bm_skeleton","bm_creeper","bm_sapper","bm_scout","bm_golem"}
 BM.Economy={StartingGold=60,WaveClearBonus=14,WaveClearBonusPerWave=3,BloodmoonClearBonus=32,MaxGold=9999,PriceStep=0.30,ReviveCostBase=36}
+-- 血月降临补贴、完美守夜奖励与单夜清剿里程碑（均受夜烬猎手增益加成）
+BM.Economy.BloodmoonEnterBonus=24
+BM.Economy.BloodmoonEnterPerNight=4
+BM.Economy.PerfectNightBonus=20
+BM.Economy.PerfectNightBonusPerNight=3
+BM.Economy.KillMilestones={{kills=15,bonus=12},{kills=30,bonus=22},{kills=50,bonus=36}}
 -- 建材整包入袋，永久升级按等级计价，应急品各自冷却。
 -- 商品配置：kind = supply 建材 / buff 强化 / gear 装备 / food 补给 / item 应急
 BM.Shop={
@@ -110,6 +118,12 @@ BM.Shop={
     {id="tough_hide",cost=36,kind="buff",effect="toughness",value=2,max_level=3,icon="MCF_ICON_DIAMOND_CHESTPLATE"},
     {id="bastion_wall",cost=42,kind="buff",effect="wall_hp",value=0.25,max_level=3,icon="MCF_ICON_IRON_BLOCK"},
     {id="berserk",cost=48,kind="buff",effect="melee_dmg",value=0.25,max_level=2,icon="MCF_ICON_DIAMOND_SWORD"},
+    {id="regen_aura",cost=44,kind="buff",effect="regen_hp",value=0.4,max_level=5,icon="MCF_ICON_POTION_REGENERATION"},
+    {id="iron_skin",cost=50,kind="buff",effect="damage_resist",value=0.08,max_level=5,icon="MCF_ICON_SHIELD"},
+    {id="blast_ward",cost=32,kind="buff",effect="blast_resist",value=0.15,max_level=4,icon="MCF_ICON_POTION_FIRE_RESISTANCE"},
+    {id="ember_hunter",cost=40,kind="buff",effect="ember_gain",value=0.12,max_level=5,icon="MCF_ICON_GOLD_INGOT"},
+    {id="steady_stance",cost=28,kind="buff",effect="kb_resist",value=0.18,max_level=4,icon="MCF_ICON_SLIME_BALL"},
+    {id="power_shot",cost=34,kind="buff",effect="arrow_dmg",value=0.20,max_level=4,icon="MCF_ICON_BOW"},
     {id="iron_sword_buy",item="iron_sword",count=1,cost=28,kind="gear",icon="MCF_ICON_IRON_SWORD"},
     {id="diamond_sword_buy",item="diamond_sword",count=1,cost=62,kind="gear",icon="MCF_ICON_DIAMOND_SWORD"},
     {id="bow_buy",item="bow",count=1,cost=26,kind="gear",icon="MCF_ICON_BOW"},
@@ -117,11 +131,38 @@ BM.Shop={
     {id="iron_pickaxe_buy",item="iron_pickaxe",count=1,cost=24,kind="gear",icon="MCF_ICON_IRON_PICKAXE"},
     {id="diamond_pickaxe_buy",item="diamond_pickaxe",count=1,cost=54,kind="gear",icon="MCF_ICON_DIAMOND_PICKAXE"},
     {id="shield_buy",item="shield",count=1,cost=22,kind="gear",icon="MCF_ICON_SHIELD"},
-    {id="iron_helmet_buy",item="iron_helmet",count=1,cost=24,kind="gear",icon="MCF_ICON_IRON_HELMET"},
-    {id="iron_chest_buy",item="iron_chestplate",count=1,cost=32,kind="gear",icon="MCF_ICON_IRON_CHESTPLATE"},
-    {id="diamond_chest_buy",item="diamond_chestplate",count=1,cost=70,kind="gear",icon="MCF_ICON_DIAMOND_CHESTPLATE"},
-    {id="iron_armor_set",kind="gear",gear_pack={"iron_helmet","iron_chestplate","iron_leggings","iron_boots"},icon="MCF_ICON_IRON_HELMET",cost=88},
-    {id="diamond_armor_set",kind="gear",gear_pack={"diamond_helmet","diamond_chestplate","diamond_leggings","diamond_boots"},icon="MCF_ICON_DIAMOND_CHESTPLATE",cost=190},
+    {id="wooden_sword_buy",item="wooden_sword",count=1,cost=6,kind="gear"},
+    {id="stone_sword_buy",item="stone_sword",count=1,cost=12,kind="gear"},
+    {id="netherite_sword_buy",item="netherite_sword",count=1,cost=96,kind="gear"},
+    {id="iron_axe_buy",item="iron_axe",count=1,cost=30,kind="gear"},
+    {id="diamond_axe_buy",item="diamond_axe",count=1,cost=68,kind="gear"},
+    {id="netherite_axe_buy",item="netherite_axe",count=1,cost=100,kind="gear"},
+    {id="iron_spear_buy",item="iron_spear",count=1,cost=24,kind="gear"},
+    {id="diamond_spear_buy",item="diamond_spear",count=1,cost=56,kind="gear"},
+    {id="netherite_spear_buy",item="netherite_spear",count=1,cost=88,kind="gear"},
+    {id="crossbow_buy",item="crossbow",count=1,cost=32,kind="gear"},
+    {id="ender_pearl_buy",item="ender_pearl",count=2,cost=26,kind="gear"},
+    {id="wind_charge_pack",item="wind_charge",count=2,cost=24,kind="gear"},
+    {id="enchanted_gapple_buy",item="enchanted_golden_apple",count=1,cost=36,kind="gear"},
+    {id="armor_copper_set",kind="armor",gear_pack={"copper_helmet","copper_chestplate","copper_leggings","copper_boots"},item="copper_chestplate",cost=42},
+    {id="armor_chainmail_set",kind="armor",gear_pack={"chainmail_helmet","chainmail_chestplate","chainmail_leggings","chainmail_boots"},item="chainmail_chestplate",cost=62},
+    {id="iron_armor_set",kind="armor",gear_pack={"iron_helmet","iron_chestplate","iron_leggings","iron_boots"},item="iron_chestplate",icon="MCF_ICON_IRON_CHESTPLATE",cost=88},
+    {id="armor_gold_set",kind="armor",gear_pack={"golden_helmet","golden_chestplate","golden_leggings","golden_boots"},item="golden_chestplate",cost=52},
+    {id="diamond_armor_set",kind="armor",gear_pack={"diamond_helmet","diamond_chestplate","diamond_leggings","diamond_boots"},item="diamond_chestplate",icon="MCF_ICON_DIAMOND_CHESTPLATE",cost=190},
+    {id="armor_netherite_set",kind="armor",gear_pack={"netherite_helmet","netherite_chestplate","netherite_leggings","netherite_boots"},item="netherite_chestplate",cost=260},
+    {id="copper_chest_buy",kind="armor",gear_pack={"copper_chestplate"},item="copper_chestplate",cost=15},
+    {id="iron_helmet_buy",kind="armor",gear_pack={"iron_helmet"},item="iron_helmet",icon="MCF_ICON_IRON_HELMET",cost=24},
+    {id="iron_chest_buy",kind="armor",gear_pack={"iron_chestplate"},item="iron_chestplate",icon="MCF_ICON_IRON_CHESTPLATE",cost=32},
+    {id="iron_legs_buy",kind="armor",gear_pack={"iron_leggings"},item="iron_leggings",cost=26},
+    {id="iron_boots_buy",kind="armor",gear_pack={"iron_boots"},item="iron_boots",cost=18},
+    {id="diamond_helmet_buy",kind="armor",gear_pack={"diamond_helmet"},item="diamond_helmet",cost=44},
+    {id="diamond_chest_buy",kind="armor",gear_pack={"diamond_chestplate"},item="diamond_chestplate",icon="MCF_ICON_DIAMOND_CHESTPLATE",cost=70},
+    {id="diamond_legs_buy",kind="armor",gear_pack={"diamond_leggings"},item="diamond_leggings",cost=58},
+    {id="diamond_boots_buy",kind="armor",gear_pack={"diamond_boots"},item="diamond_boots",cost=40},
+    {id="netherite_helmet_buy",kind="armor",gear_pack={"netherite_helmet"},item="netherite_helmet",cost=54},
+    {id="netherite_chest_buy",kind="armor",gear_pack={"netherite_chestplate"},item="netherite_chestplate",cost=86},
+    {id="netherite_legs_buy",kind="armor",gear_pack={"netherite_leggings"},item="netherite_leggings",cost=72},
+    {id="netherite_boots_buy",kind="armor",gear_pack={"netherite_boots"},item="netherite_boots",cost=48},
     {id="bread_pack",item="bread",count=8,cost=14,kind="food",icon="MCF_ICON_BREAD"},
     {id="beef_pack",item="cooked_beef",count=6,cost=18,kind="food",icon="MCF_ICON_COOKED_BEEF"},
     {id="golden_apple_pack",item="golden_apple",count=3,cost=36,kind="food",icon="MCF_ICON_GOLDEN_APPLE"},
@@ -134,6 +175,10 @@ BM.Shop={
     {id="team_mend",cost=68,kind="item",effect="team_heal",cooldown=40,icon="MCF_ICON_POTION_INSTANT_HEALTH"},
     {id="frost_nova",cost=52,kind="item",effect="frost_slow",value=6,seconds=5,cooldown=25,icon="MCF_ICON_GLASS"},
     {id="mega_blast",cost=64,kind="item",effect="mega_strike",value=90,cooldown=32,icon="MCF_ICON_FIRE_CHARGE"},
+    {id="trap_spike",cost=34,kind="defense",effect="trap_spike",max_level=5,icon="MCF_ICON_TRIDENT"},
+    {id="trap_blast",cost=58,kind="defense",effect="trap_blast",max_level=5,icon="MCF_ICON_FIRE_CHARGE"},
+    {id="trap_launch",cost=66,kind="defense",effect="trap_launch",max_level=5,icon="MCF_ICON_WIND_CHARGE"},
+    {id="trap_frost",cost=46,kind="defense",effect="trap_frost",max_level=5,icon="MCF_ICON_POTION_SLOWNESS"},
 }
 -- 统一翻译键。
 for i=1,#BM.Shop do
@@ -144,9 +189,17 @@ end
 BM.MegaStrike={Radius=18,MaxTargets=20}
 BM.FrostNova={Radius=14}
 BM.EmberStrike={Radius=10,MaxTargets=6}
+-- 自动防御陷阱参数：全部按基地独立冷却，升级提升效果并缩短冷却
+BM.Defense={
+    VerticalAboveCells=24, VerticalBelowCells=18, -- 相对基地地表的垂直覆盖范围（格）
+    Spike={DamageBase=12,DamageStep=6,KbSpeedCells=7,KbUpCells=5,RadiusBase=4.5,RadiusStep=0.3,CooldownBase=5,CooldownStep=0.5,MinCooldown=2.5},
+    Blast={DamageBase=24,DamageStep=12,RadiusBase=5.5,RadiusStep=0.5,CooldownBase=12,CooldownStep=1.4,MinCooldown=4.5},
+    Launch={DamageBase=6,DamageStep=3,UpSpeedBase=30,UpSpeedStep=3.5,PushSpeedBase=6,PushSpeedStep=0.8,StunSecondsBase=2.2,StunSecondsStep=0.25,RadiusBase=5,RadiusStep=0.4,CooldownBase=14,CooldownStep=1.5,MinCooldown=5},
+    Frost={SlowMulBase=0.35,SlowMulStep=0.04,MinSlowMul=0.15,SecondsBase=6,SecondsStep=1,RadiusBase=6,RadiusStep=0.5,CooldownBase=16,CooldownStep=1.5,MinCooldown=6},
+}
 -- 村民商店样式：6×6 自绘网格，31/36 绿色羊毛翻页槽，悬停提示框，背包联动摆位。
 BM.ShopUI={
-    PageCategories={"supply","buff","gear","food","item"}, -- 页序对应的商品类别，同类超过 34 件自动续页
+    PageCategories={"supply","buff","defense","gear","armor","food","item"}, -- 页序对应的商品类别，同类超过 34 件自动续页
     Cols=6, Rows=6, ItemSlots=34, PrevPos=31, NextPos=36, SlotCount=36,
     x=18, y=75, cell=48, icon=44,
     padX=14, padY=14, titleH=58, footerH=32,
@@ -213,8 +266,7 @@ BM.AI = {
         ProtectPlaced = true, -- 正常寻路不挖怪物垫的方块；仅困死解锁档允许拆其他僵尸的方块
     },
     Dig = {
-        Interval = 0.85,      -- 每下拍击间隔（秒）：总时长按"玩家空手挖这块"反推
-        SpeedMul = 0.59,       -- 挖方块整体快慢：1 = 与玩家空手同速，0.5 = 慢一倍
+        Interval = 0.85,      -- 每下拍击间隔（秒）：总时长按玩家空手挖这块的秒数反推
         DamageMul = 1.2,      -- 查不到硬度时的兜底：伤害 = 近战 × 这个倍率
         ClaimFrames = 25,     -- 单格挖掘认领时长（帧）：已被队友认领的格先让队友挖，避免一窝蜂抢同一格
     },
@@ -235,8 +287,10 @@ BM.AI = {
     },
     Place = {
         Enabled = true,       -- 总开关：允许僵尸垫方块搭桥 / 垫脚 / 搭高
-        Infinite = true,      -- 临时开关：无限放置（不消耗随身方块，也不受随身数量限制）
-        Block = "cobblestone",-- 身上方块列表缺失时的兜底方块（正常优先放随身携带/拾到的方块）
+        Infinite = false,     -- 无限放置开关：false = 按随身方块数量放置
+        BaseDirt = 2,         -- 僵尸出生基础携带方块数（第 1 夜）
+        PerNightDirt = 1,     -- 每过一夜僵尸携带方块增加数
+        Block = "dirt",       -- 身上方块列表缺失时的兜底方块
         Interval = 0.6,       -- 垫方块间隔（秒）
         MaxPerMob = 0,        -- 单只怪一夜最多垫几块：0 = 不限制
         MaxPerNight = 0,      -- 全队一夜最多垫几块：0 = 不限制
@@ -274,6 +328,14 @@ BM.Grid = {
     HillAmp = 6,
 }
 -- ── 阶段显示名/文案 key ──────────────────────────────────────
+-- 血月顶部独立状态面板（屏幕像素坐标，替代原先右上角裸文字条）
+BM.HudPanel = {
+    Enabled = true,
+    Width = 236, Height = 44, PadX = 10, Y = 54, RightMargin = 22,
+    RefreshFrames = 25, Style = "Fine",
+    Backdrop = { 20, 22, 28, 238 }, Border = { 108, 66, 76, 230 },
+    Line1Colour = { 242, 226, 206, 255 }, Line2Colour = { 214, 182, 116, 255 },
+}
 BM.PhaseText = {
     dawn = "bm_phase_dawn",
     prep = "bm_phase_prep",

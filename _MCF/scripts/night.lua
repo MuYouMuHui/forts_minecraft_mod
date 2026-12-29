@@ -252,20 +252,26 @@ local function ClockHourFloat(frame)
     if BloodmoonActive ~= nil then
         local okB, active = pcall(BloodmoonActive)
         if okB and active == true then
-            local prog = 0
             local B = (type(Grid) == "table") and Grid.Bloodmoon or nil
             if type(B) == "table" and type(B.Shared) == "function" then
                 local okS, st = pcall(B.Shared, false)
                 if okS and type(st) == "table" then
                     local total = tonumber(st.phaseTotal) or 0
                     local left = tonumber(st.phaseLeft) or 0
+                    local prog = 0
                     if total > 0 then
                         prog = (total - left) / total
                         if prog < 0 then prog = 0 elseif prog > 1 then prog = 1 end
                     end
+                    -- 血月天亮过渡段：03:30 -> 07:00 平滑推进，红月西沉与天色变亮同步
+                    if st.bmDawnUntil ~= nil then
+                        return (3.5 + prog * 3.5) % 24
+                    end
+                    -- 高压段走 18:00 -> 03:30，末端衔接天亮过渡段
+                    return (18 + prog * 9.5) % 24
                 end
             end
-            return (18 + prog * 12) % 24
+            return 18
         end
     end
     local h = (start + t / hourFrames + shift) % hours
@@ -1239,8 +1245,16 @@ function N.MaskState()
     local skyTop = nil
     if blood then
         local ratio = tonumber(Num("BloodSkyTop", DEFAULTS.BloodSkyTop)) or DEFAULTS.BloodSkyTop
-        if ratio < 0 then ratio = 0 elseif ratio > 1 then ratio = 1 end
-        if ratio > 0 then skyTop = ratio end
+        if type(Grid) == "table" and type(Grid.Bloodmoon) == "table" and type(Grid.Bloodmoon.Shared) == "function" then
+            local okB, stB = pcall(Grid.Bloodmoon.Shared, false)
+            if okB and type(stB) == "table" and stB.bmDawnUntil ~= nil then
+                local tTot = tonumber(stB.phaseTotal) or 1
+                local tLeft = tonumber(stB.phaseLeft) or 0
+                local tp = math.max(0, math.min(1, (tTot - tLeft) / math.max(1, tTot)))
+                ratio = ratio * (1 - tp)
+            end
+        end
+        if ratio > 0.01 then skyTop = ratio end
     end
     return {
         ok = true,
@@ -1271,6 +1285,21 @@ end
 -- 直接使用肉眼目标色。effects/mcf_night_sky_h00..h23.lua 是 24 个整日循环动画文件（每个起点对应一个整点，
 -- 每个文件被所有日期复用），星星只用 1 个静态特效 effects/mcf_night_star.lua，白天用 SetEffectPosition 移到屏幕外隐藏。
 -- 只在开局 / 换维度 / 调试跳时间 / 大幅漂移时生成一次，普通时间流逝只由引擎循环换色或 SetEffectPosition 挪星层。
+-- 天空色档文件映射：288 个时间档共用 24 个代表色特效文件（mcf_skyc_00..23.lua），同色档不重建
+local SKY_BUCKET_FILE = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5, 6, 6, 6, 7, 7, 7, 8, 8, 8,
+    9, 9, 9, 10, 10, 10, 11, 11, 11, 12, 12, 12, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13,
+    13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13,
+    13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13,
+    13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13,
+    13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13,
+    13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 14, 14, 14, 15, 15, 15, 16, 16, 16, 17, 17, 17,
+    18, 18, 18, 19, 19, 19, 20, 20, 20, 21, 21, 21, 22, 22, 22, 23, 23, 23, 24, 24, 24, 25, 25, 25,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+}
 local SKY_FX_PREFIX = "effects/mcf_night_sky_"
 local STAR_FX_FILE = "effects/mcf_night_star.lua"
 local STAR_OFFSCREEN_X = -1000000000
@@ -1532,53 +1561,45 @@ function N.UpdateSky(frame, timeDelta)
         SpawnFlat("day", "bedwars_noon")
         return
     end
-    local steps = ClockStepsCount()
-    local step = ClockStepIndex(frame)
-    if step == nil then
+    -- 静态色阶天空：同色不重生成（消除每 5 游戏分钟一次的无谓重建闪烁），跨色档时先建新再删旧
+    local hNow = ClockHourFloat(frame)
+    if hNow == nil then
         SpawnFlat("day", "day")
         return
     end
-    local needStart = (skyFx.mode ~= "anim") or skyFx.id == nil or skyFx.startStep == nil
-        or skyFx.cx ~= cx or skyFx.cy ~= cy
-    local jumpInfo = nil
-    if not needStart then
-        local prevFrame = skyFx.lastFrame
-        local prevStep = skyFx.lastStep
-        if prevFrame ~= nil and frame < prevFrame then
-            needStart = true
-            jumpInfo = " resync=restart"
-        elseif prevFrame ~= nil and prevStep ~= nil then
-            local df = frame - prevFrame
-            local hours = tonumber(Num("HoursPerDay", DEFAULTS.HoursPerDay)) or 24
-            local hourFrames = tonumber(Num("HourFrames", DEFAULTS.HourFrames)) or 500
-            local dayFrames = hours * hourFrames
-            if dayFrames < steps then dayFrames = steps end
-            local maxNormal = math.floor((df * steps) / dayFrames) + 2
-            local dstep = (step - prevStep) % steps
-            if dstep > steps * 0.5 then dstep = dstep - steps end
-            -- 正常物理帧推进的档位变化在 maxNormal 内；超过说明是 Alt+C 等显式跳时间
-            if math.abs(dstep) > maxNormal then
-                needStart = true
-                jumpInfo = " resync=jump " .. tostring(prevStep) .. "->" .. tostring(step)
-            end
-        end
+    local spanSize = tonumber(Num("SkySize", 49152)) or 49152
+    local bucket = math.floor((hNow % 24) * 12 + 0.5) % 288
+    local rC, gC, bC = SampleClock((bucket % 288) * 24.0 / 288.0)
+    local ckey = tostring(math.floor((rC or 120) + 0.5)) .. "_" .. tostring(math.floor((gC or 167) + 0.5)) .. "_" .. tostring(math.floor((bC or 255) + 0.5))
+    local key = "skyc_c_" .. ckey
+    local needSpawn = (skyFx.mode ~= "anim") or skyFx.key ~= key or skyFx.id == nil or skyFx.size ~= spanSize
+    if not needSpawn and (skyFx.cx == nil or math.abs(skyFx.cx - cx) > 64 or math.abs(skyFx.cy - cy) > 64) then
+        needSpawn = true
     end
-    if needStart then
-        local key = SkyHourKey(frame)
-        local newId = FxSpawn(SKY_FX_PREFIX .. key .. ".lua", cx, cy)
+    if needSpawn then
+        local file = string.format("effects/mcf_skyc_%02d.lua", SKY_BUCKET_FILE[bucket + 1] or 0)
+        local newId = FxSpawn(file, cx, cy)
         if newId ~= nil then
             FxCancel(skyFx.id)
             skyFx.id = newId
             skyFx.key = key
             skyFx.mode = "anim"
             skyFx.cx, skyFx.cy = cx, cy
-            skyFx.startStep = step
-            skyFx.lastFrame, skyFx.lastStep = frame, step
-            LogSky("night sky anim start step=" .. key .. " id=" .. tostring(newId)
-                .. tostring(jumpInfo or ""))
+            skyFx.size = spanSize
+            skyFx.lastFrame, skyFx.lastStep = frame, bucket
         end
-    else
-        skyFx.lastFrame, skyFx.lastStep = frame, step
+    elseif skyFx.cx ~= nil and (skyFx.cx ~= cx or skyFx.cy ~= cy) then
+        if type(SetEffectPosition) == "function" then
+            local okM, found = MCF_Invoke(SetEffectPosition, skyFx.id, { x = cx, y = cy, z = 0 })
+            if not okM or found == false then
+                skyFx.id = nil
+                skyFx.key = nil
+            else
+                skyFx.cx, skyFx.cy = cx, cy
+            end
+        else
+            skyFx.cx, skyFx.cy = cx, cy
+        end
     end
     -- 星星层：只有主世界渐变天空、开启星星才显示；整日透明动画循环播放，不按透明度档重建
     local starsOn = not (S ~= nil and S.Stars == false)
@@ -1928,7 +1949,12 @@ function N.UpdateCelestials(frame)
         local y = horizonY - arcH * math.sin(math.pi * u)
         return x, y
     end
-    -- 血月高压阶段：用红色月相血月替换当晚月亮，走月亮特效层（月亮尺寸、夜间弧线起落）
+    -- 血月红月弧线：高压段与过渡段均按 12 小时弧推进，过渡段 03:30->07:00 让红月在西侧自然落山
+    local bmDawnTrans = false
+    if type(Grid) == "table" and type(Grid.Bloodmoon) == "table" and type(Grid.Bloodmoon.Shared) == "function" then
+        local okB, stB = pcall(Grid.Bloodmoon.Shared, false)
+        bmDawnTrans = (okB and type(stB) == "table" and stB.bmDawnUntil ~= nil) or false
+    end
     local blood = (CelOpt("BloodSun") ~= false) and BloodmoonActive()
     if blood then
         CancelRec(sunFx)
@@ -1937,8 +1963,21 @@ function N.UpdateCelestials(frame)
         local bx, by = ArcPoint(u)
         local bloodPhase = math.floor(tonumber(CelOpt("BloodMoonPhase")) or 4)
         if bloodPhase < 0 or bloodPhase > 7 then bloodPhase = 4 end
-        CelShow(moonFx, CelBloodMoonFile(bloodPhase, tier), bx, by)
-        CelShow(bloodGlowFx, CelBloodGlowFile(tier), bx, by)
+        if h >= 18 or h < 6.0 then
+            CelShow(moonFx, CelBloodMoonFile(bloodPhase, tier), bx, by)
+            CelShow(bloodGlowFx, CelBloodGlowFile(tier), bx, by)
+        else
+            -- 过渡段 06:00 红月沉下地平线后立即交棒给普通暖橙太阳，避免双球同框或突切
+            CancelRec(moonFx)
+            CancelRec(bloodGlowFx)
+            local sx, sy = ArcPoint((h - 6) / 12)
+            CelShow(sunFx, CelSunFile(h < 7.0, tier), sx, sy)
+            local gk = DawnDuskGlow(h)
+            if gk > 0.12 then
+                local lv = math.max(1, math.min(5, math.ceil(gk * 5)))
+                CelShow(glowFx, string.format(GLOW_FX_FMT, lv), v.cx, horizonY)
+            end
+        end
     else
         CancelRec(bloodGlowFx)
         -- 太阳：06:00 升起，18:00 落下；清晨 / 傍晚换暖橙贴图

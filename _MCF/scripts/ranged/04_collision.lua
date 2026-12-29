@@ -325,6 +325,11 @@ function CO.HitMob(rec, x0, y0, x1, y1)
         if fromMob and m.id == rec.mobId then
             hittable = false
         end
+        if not fromMob and hittable and m.def == "iron_golem"
+            and type(MCFGolem) == "table" and type(MCFGolem.IsPlayerDamageImmune) == "function" then
+            local okImm, immune = MCF_Invoke(MCFGolem.IsPlayerDamageImmune)
+            if okImm and immune == true then hittable = false end
+        end
         if hittable then
             local mDim = math.floor(tonumber(m.dim) or 0)
             if mDim == arrowDim then

@@ -141,7 +141,7 @@ local function DigPair(rec,st,def,f,c,r,x,y,y2,unlock)
                 rec.anim=def.anims.attack
                 if rec.cd<=0 and rec.grounded~=false then
                     B.MarkDigClaim(x,dr,rec.id,f)
-                    rec.cd=math.max(1,math.floor(ai.Dig.Interval*B.FPS))
+                    rec.cd=math.max(1,math.floor(ai.Dig.Interval*B.FPS+0.5))
                     if B.IsAuthority() then B.RequestBlockHit(x,dr,nil,rec.id,unlock) end
                 end
                 return true
@@ -201,6 +201,7 @@ end
 function B.ZombieBehavior(rec,def,env)
     B.BindNav()
     local f,unit=env.frame,env.unit -- 共同帧与格宽
+    if type(B.LaunchControl)=="function" and B.LaunchControl(rec,f,unit) then rec.anim=def.anims.idle;return end
     local mobScale=math.max(0.5,tonumber(rec.bmScale) or 1) -- 本怪生成时的 人数×难度 倍率
     local ai,kc=AICfg(),KindCfg(rec.tag,mobScale) -- 攻城规则与兵种属性
     local st=StateOf(rec,f) -- 按怪物编号保存的进度
@@ -219,10 +220,11 @@ function B.ZombieBehavior(rec,def,env)
     local up=B.UpSign() -- 天空方向
     rec.target,rec.wantX,rec.anim=nil,rec.x,def.anims.idle
     local nav=B.Shared(false).nav -- 公平队列中的占位
-    if not B.IsNightPhase() or not tx or not ty then
+    if not tx or not ty then
         if nav.waiting then nav.waiting[rec.id]=nil end
         return
     end
+    local dayProtected = type(B.IsBlockProtected) == "function" and B.IsBlockProtected() -- 白天保护期：只追击不拆不放
     local c,r=B.FeetCell(rec.x,rec.y) -- 当前脚格
     local tc,tr=B.FeetCell(tx,ty) -- 目标脚格
     if not c or not tc then return end
@@ -230,13 +232,15 @@ function B.ZombieBehavior(rec,def,env)
     local dir=dx>=0 and 1 or -1 -- 追击方向
     local speed=kc.speed -- 格每秒
     local slowed = tonumber(rec.bmSlowUntil) ~= nil and tonumber(rec.bmSlowUntil) > f
-    if slowed then speed = speed * 0.2 end
+    if slowed then speed = speed * (tonumber(rec.bmSlowMul) or 0.2) end
+    if not slowed and rec.bmSlowMul ~= nil then rec.bmSlowMul = nil end
     if rec.bmTag=="bm_zombie" and B.Shared(false).phase=="bloodmoon" then speed=speed*B.Config().Zombie.bloodmoonSpeedMul end
     local boss=B.Shared(false).boss -- 蓄力期间保持预警位置
     if rec.bmTag=="bm_boss" and boss and (boss.chargeAt or boss.slamAt) then rec.anim=def.anims.attack;return end
     if rec.bmCharging then speed=B.Config().Boss.chargeSpeed end
     if B.BlockNameAt(c,r)=="cobweb" or B.BlockNameAt(c,r+up)=="cobweb" then speed=speed*ai.WebSpeed end
     rec.facing,rec.bmDmg,rec.bmTargetPid=dir,kc.dmg,pid
+    if type(B.TntDangerFlee)=="function" and B.TntDangerFlee(rec,def,f,unit) then return end
     if slowed then
         rec.wantX = rec.x
         if math.abs(dx) > unit * 0.5 then Walk(tx) end
@@ -247,7 +251,7 @@ function B.ZombieBehavior(rec,def,env)
         st.avoid,st.airX,st.noBuildUntil,st.pid=nil,nil,nil,pid
     end
     if st.avoid and (st.avoid.x~=c or st.avoid.y~=r or st.avoid.tc~=tc or st.avoid.tr~=tr or f>=st.avoid.untilF) then st.avoid=nil end
-    if ai.Pick.Enabled and (rec.bmTag=="bm_zombie" or rec.bmTag=="bm_sapper") and rec.bmDirt<ai.Pick.MaxCarry
+    if not dayProtected and ai.Pick.Enabled and (rec.bmTag=="bm_zombie" or rec.bmTag=="bm_sapper") and rec.bmDirt<ai.Pick.MaxCarry
         and (f+rec.seq)%ai.Pick.RetryFrames==0 and B.IsAuthority() then B.RequestItemPickup(rec.id) end
     local step=speed*unit/B.FPS -- 每帧最大水平位移
     -- 怪物无碰撞箱可直接互相穿过：移动只做地形碰撞与速度限制，不计算同伴碰撞箱避让
@@ -257,6 +261,26 @@ function B.ZombieBehavior(rec,def,env)
         local side=diff>0 and 1 or -1 -- 行进侧
         local len=math.min(step,math.abs(diff)) -- 本帧步长
         if math.abs(len)>0.001 then rec.wantX=rec.x+side*len;rec.anim=def.anims.walk end
+    end
+    local digActiveNow = st.lastDigFrame ~= nil and (f - tonumber(st.lastDigFrame)) <= 32
+    local anchorX = tonumber(st.bmStallX) or rec.x
+    if digActiveNow or math.abs(rec.x - anchorX) >= unit * 1.2 then
+        st.bmStallX = rec.x
+        st.bmStallFrames = 0
+    else
+        st.bmStallFrames = (tonumber(st.bmStallFrames) or 0) + 1
+    end
+    if dayProtected then
+        -- 白天保护期：继续追击玩家并近战攻击，不拆方块、不垫方块
+        if math.abs(dx)<=kc.range*unit and math.abs(ty-rec.y)<=ai.Sight.AttackDy*unit and B.LineClear(c,r,tc,tr) then
+            if type(pid) == "string" then rec.targetMob = pid else rec.target=pid end
+            if MCFMob.Attack(rec,def,env,tx) then
+                rec.bmVictim=(type(pid) == "number") and pid or nil
+                rec.bmStrike=kc.dmg
+            end
+        end
+        if math.abs(dx)>unit*0.39 then Walk(tx) end
+        return
     end
     if math.abs(dx)<=kc.range*unit and math.abs(ty-rec.y)<=ai.Sight.AttackDy*unit and B.LineClear(c,r,tc,tr) then
         if nav.waiting then nav.waiting[rec.id]=nil end
@@ -393,9 +417,13 @@ function B.OnSpawnEvent(packet)
     if tool ~= "shovel" and tool ~= "pickaxe" and tool ~= "axe" then tool = "" end
     local spec=rules[rules.Roster[tag]] or {} -- 兵种固定携带物
     local placeCfg=(type(rules.AI.Place)=="table") and rules.AI.Place or {} -- 垫方块配置
-    local infinite=placeCfg.Infinite==true -- 无限放置：随身材料按满载算且放完不扣
-    local dirt = math.min(rules.AI.Pick.MaxCarry,math.max(0,math.floor(spec.dirt or tonumber(dirtS) or 0))) -- 该兵种的初始随身材料
-    if infinite then dirt=math.max(1,math.floor(tonumber(rules.AI.Pick.MaxCarry) or 12)) end
+    local infinite=placeCfg.Infinite==true -- 无限放置开关
+    local maxCarry = math.max(1, math.floor(tonumber(rules.AI.Pick.MaxCarry) or 12)) -- 单只携带上限
+    local waveNoEarly = math.max(1, math.floor(tonumber(stage and stage.night) or tonumber(wave) or 1)) -- 当前天数（夜数）
+    local baseDirt = math.max(0, math.floor(tonumber(placeCfg.BaseDirt) or 2)) -- 基础携带方块数
+    local perNightDirt = math.max(0, math.floor(tonumber(placeCfg.PerNightDirt) or 1)) -- 每夜携带增量
+    local dirt = math.min(maxCarry, baseDirt + perNightDirt * (waveNoEarly - 1)) -- 随当前天数增长的携带方块数
+    if infinite then dirt=maxCarry end
     tool=spec.tool or tool
     local defTag = tag
     if tag == "bm_zombie" and tool == "axe" then defTag = "bm_zombie_axe" end

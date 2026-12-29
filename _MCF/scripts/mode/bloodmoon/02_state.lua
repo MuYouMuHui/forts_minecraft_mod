@@ -70,6 +70,8 @@ function B.BuildState()
     st.bossId = nil
     st.winnerTeam = nil
     st.overtime = false
+    st.bmRefillTimer = 0
+    st.bmDawnUntil = nil
     st.reviveCount = 0
     st.totalFrames = 0
     st.lastSpawnSeq = 0
@@ -261,6 +263,19 @@ local function StartNight(st, cfg, forceBloodmoon)
     st.raidWarned,st.raidLeft=false,0
     st.bloodmoonSpawned = false
     st.overtime = false
+    st.bmRefillTimer = 0
+    st.bmDawnUntil = nil
+    st.nightKills, st.milestoneDone, st.wallBreached = 0, {}, false
+    if st.phase == "bloodmoon" and st.bmSubsidyNight ~= st.night then
+        st.bmSubsidyNight = st.night
+        local eco = cfg.Economy or {}
+        local subMul = (type(B.EconomyGoldMul) == "function") and B.EconomyGoldMul() or (tonumber(B.DiffMul().reward) or 1)
+        local subGold = math.floor(((tonumber(eco.BloodmoonEnterBonus) or 24)
+            + (tonumber(eco.BloodmoonEnterPerNight) or 4) * (tonumber(st.night) or 1)) * subMul + 0.5)
+        B.AddGold(subGold)
+        local subFmt = (type(B.Text) == "function") and B.Text("bm_bloodmoon_subsidy_toast", "Blood moon subsidy: +%d Embers") or "Blood moon subsidy: +%d Embers"
+        B.NotifyRaw(string.format(subFmt, subGold), "bm_bloodmoon_subsidy_toast")
+    end
     B.Log("night " .. tostring(st.night) .. " start phase=" .. tostring(st.phase)
         .. " total=" .. tostring(st.nightTotal))
 end
@@ -439,6 +454,52 @@ local function PickWeightedKind()
 end
 B.PickWeightedKind = PickWeightedKind
 -- 每帧推进阶段（由 mode.lua 的 Update 调；所有端确定性一致）
+-- 夜间结束结算：发夜烬与清脚手架，保留场上存活怪物（不清怪）
+local function SettleNightKeepMobs(st, cfg, endedPhase, frame)
+    B.ScanKills(frame)
+    st.boss, st.nav, st.bmDigClaim, st.bmDigFrame = nil, nil, {}, {}
+    local pc = (cfg.AI and cfg.AI.Place) or {}
+    if pc.CleanupOnDawn ~= false and type(B.ClearScaffold) == "function" then B.ClearScaffold() end
+    local eco = cfg.Economy or {} -- 经济参数
+    local bonus = (tonumber(eco.WaveClearBonus) or 10)
+        + (tonumber(eco.WaveClearBonusPerWave) or 3) * (tonumber(st.night) or 1) -- 本夜结算夜烬
+    if endedPhase == "bloodmoon" then bonus = bonus + (tonumber(eco.BloodmoonClearBonus) or 35) end
+    local goldMul = (type(B.EconomyGoldMul) == "function") and B.EconomyGoldMul() or (tonumber(B.DiffMul().reward) or 1)
+    bonus = math.floor(bonus * goldMul + 0.5)
+    B.AddGold(bonus)
+    if st.wallBreached ~= true then
+        local perfectGold = math.floor(((tonumber(eco.PerfectNightBonus) or 20)
+            + (tonumber(eco.PerfectNightBonusPerNight) or 3) * (tonumber(st.night) or 1)) * goldMul + 0.5)
+        if perfectGold > 0 then
+            B.AddGold(perfectGold)
+            local pFmt = (type(B.Text) == "function") and B.Text("bm_perfect_toast", "Flawless night! Bonus Embers +%d") or "Flawless night! Bonus Embers +%d"
+            B.NotifyRaw(string.format(pFmt, perfectGold), "bm_perfect_toast")
+        end
+        B.Log("perfect night settled night=" .. tostring(st.night) .. " bonus=" .. tostring(perfectGold))
+    end
+    local target = tonumber(st.wavesTarget) or 0
+    if target > 0 and (tonumber(st.night) or 1) >= target and st.formation ~= "versus" then
+        B.FinishMatch(st, "victory")
+        B.Log("victory night=" .. tostring(st.night))
+        return true
+    end
+    return false
+end
+-- 天亮时把自然时钟偏移对齐到指定小时，防止退出血月视觉时钟后跳回半夜
+local function AlignNaturalClockToHour(frame, targetHour)
+    if type(data) ~= "table" then return end
+    local nightCfg = (Grid and Grid.config and Grid.config.Night) or {} -- 昼夜参数
+    local hourFrames = tonumber(nightCfg.HourFrames) or 500 -- 每游戏小时物理帧数
+    local startHour = tonumber(nightCfg.StartHour) or 8 -- 锚点起始小时
+    local anchor = tonumber(data.mcfNightAnchor) -- 共同昼夜锚点
+    local t = anchor and ((frame - anchor) % (24 * hourFrames)) or (frame % (24 * hourFrames))
+    local curNatural = (startHour + t / hourFrames) % 24 -- 未含偏移的自然小时
+    local prevShift = tonumber(data.mcfNightDebugOffset) or 0 -- 原有调试偏移
+    local curWithPrev = (curNatural + prevShift) % 24 -- 当前含偏移的自然小时
+    local delta = (targetHour - curWithPrev) % 24 -- 本次需要补的偏移小时
+    if delta > 12 then delta = delta - 24 end
+    data.mcfNightDebugOffset = prevShift + delta
+end
 function B.Update(frame)
     local st = B.Shared(false)
     if st == nil or st.finished == true then return end
@@ -455,7 +516,7 @@ function B.Update(frame)
             st.batchTimer=Frames(dir.RaidWarning)
             B.NotifyText("bm_raid","Sappers and scouts incoming!","bm_raid")
         end
-        if left > 0 then
+        if left > 0 and st.bmDawnUntil == nil then
             st.batchTimer = (tonumber(st.batchTimer) or 0) - 1
             if st.batchTimer <= 0 then
                 local waveNo = tonumber(st.night) or 1
@@ -495,13 +556,38 @@ function B.Update(frame)
             end
         end
         -- 波次过半或仅剩预留位置时派出指挥官，按共同帧重试。
-        if phase=="bloodmoon" and not st.bloodmoonSpawned and (st.nextBossTry or 0)<=frame
+        if phase=="bloodmoon" and st.bmDawnUntil == nil and (tonumber(st.phaseLeft) or 0) > 0 and not st.bloodmoonSpawned and (st.nextBossTry or 0)<=frame
             and ((st.batchesLeft or 0)<=math.floor((st.nightTotal or 0)*0.5)
                 or B.CountAlive()>=dir.MaxAlive-1 or st.phaseLeft<=st.phaseTotal*0.5) then
             st.nextBossTry=frame+Frames(2)
             if B.IsAuthority() then
                 local vent=B.SpawnVentFor((st.night or 1)*131+17) -- 本夜指挥官入口
                 RequestSpawn("bm_boss",vent,1,st.night)
+            end
+        end
+        -- 血月倒计时未结束时，存活怪低于阈值即持续补刷血月怪；全部清空时按空窗短延迟优先补一批
+        if phase == "bloodmoon" and st.bmDawnUntil == nil and (tonumber(st.phaseLeft) or 0) > 0 then
+            st.bmRefillTimer = math.max(0, (tonumber(st.bmRefillTimer) or 0) - 1)
+            local aliveNow = B.CountAlive() -- 当前存活血月怪数
+            local capAlive = math.max(1, math.floor(tonumber(dir.BloodmoonRefillAlive) or 8))
+            local maxAlive = math.max(1, tonumber(dir.MaxAlive) or 18) -- 同屏存活上限
+            local emptyDelay = Frames(tonumber(dir.BloodmoonEmptyDelay) or 1.5)
+            if aliveNow == 0 and st.bmRefillTimer > emptyDelay then st.bmRefillTimer = emptyDelay end
+            if aliveNow < capAlive and aliveNow < maxAlive and st.bmRefillTimer <= 0 then
+                local batchCap = math.max(1, tonumber(dir.BatchMax) or 4) -- 单批补刷上限
+                local addCount = math.min(capAlive - aliveNow, maxAlive - aliveNow, batchCap) -- 本次补刷只数
+                local seq = tonumber(st.lastSpawnSeq) or 0
+                local vents = st.vents or {}
+                for i = 1, addCount do
+                    seq = seq + 1
+                    local vent = (type(B.SpawnVentFor) == "function") and B.SpawnVentFor(seq) or nil
+                    if vent == nil then
+                        vent = vents[1 + ((seq - 1) % math.max(1, #vents))] or { col = 5, row = B.SurfaceRow(5) }
+                    end
+                    RequestSpawn(PickWeightedKind(), vent, 1, tonumber(st.night) or 1)
+                end
+                st.lastSpawnSeq = seq
+                st.bmRefillTimer = Frames(tonumber(dir.BloodmoonRefillInterval) or 3)
             end
         end
     end
@@ -517,43 +603,50 @@ function B.Update(frame)
     elseif phase == "dusk" then
         StartNight(st, cfg)
     elseif phase == "night" or phase == "bloodmoon" then
-        local alive = B.CountAlive()
-        if alive > 0 then
-            -- 时间到但还有怪：给 15 秒清场加时（只加一次，不无限续）
-            if st.overtime ~= true then
-                st.overtime = true
-                st.phaseLeft = Frames(15)
-                B.Log("overtime: alive=" .. tostring(alive))
+        local alive = B.CountAlive() -- 当前存活血月怪数
+        if phase == "bloodmoon" then
+            if st.bmDawnUntil == nil then
+                -- 血月高压结束：保持血月阶段并进入平滑天亮过渡段，倒计时结束后天亮
+                st.bmDawnUntil = 1
+                st.phaseTotal = Frames(tonumber(phases.BloodmoonDawn) or 18)
+                st.phaseLeft = st.phaseTotal
+                st.batchesLeft = 0
+                st.bmRefillTimer = 0
+                st.overtime = false
+                B.Log("bloodmoon dawn transition start")
                 return
             end
-        end
-        st.overtime=false
-        B.ScanKills(frame)
-        B.CleanupMobs()
-        st.boss,st.bossId,st.nav,st.bmDigClaim,st.bmDigFrame=nil,nil,nil,{},{}
-        B.ClearScaffold()
-        local eco = cfg.Economy or {}
-        local bonus = (tonumber(eco.WaveClearBonus) or 10)
-            + (tonumber(eco.WaveClearBonusPerWave) or 3) * (tonumber(st.night) or 1)
-        if phase == "bloodmoon" then bonus = bonus + (tonumber(eco.BloodmoonClearBonus) or 35) end
-        B.AddGold(bonus)
-        local target = tonumber(st.wavesTarget) or 0
-        if target > 0 and (tonumber(st.night) or 1) >= target
-            and st.formation ~= "versus" then
-            B.FinishMatch(st, "victory")
-            B.Log("victory night=" .. tostring(st.night))
+            -- 天亮过渡段走满：结算奖励、保留怪物、对齐自然时钟到 07:30 后进入白天备战
+            if SettleNightKeepMobs(st, cfg, "bloodmoon", frame) then return end
+            AlignNaturalClockToHour(frame, 7.0)
+            st.bmDawnUntil = nil
+            st.overtime = false
+            st.night = (tonumber(st.night) or 1) + 1
+            st.phase = "prep"
+            st.phaseTotal = Frames(tonumber(st.prepSeconds) or 180)
+            st.phaseLeft = st.phaseTotal
+            st.lastDawnRevive = tonumber(st.reviveCount) or 0
+            st.reviveCount = (tonumber(st.reviveCount) or 0) + 1
+            B.BroadcastReviveAll()
+            B.Log("bloodmoon -> prep (daylight) night=" .. tostring(st.night))
             return
         end
+        if alive > 0 and st.overtime ~= true then
+            st.overtime = true
+            st.phaseLeft = Frames(15)
+            B.Log("overtime: alive=" .. tostring(alive))
+            return
+        end
+        st.overtime = false
         st.phase = "dawn"
         st.phaseTotal = Frames(tonumber(phases.Dawn) or 12)
         st.phaseLeft = st.phaseTotal
         st.lastDawnRevive = tonumber(st.reviveCount) or 0
         st.reviveCount = (tonumber(st.reviveCount) or 0) + 1
-        st.overtime = false
-        -- 结算端按编号发送日出复活。
         B.BroadcastReviveAll()
-        B.Log("phase -> dawn (revive wave " .. tostring(st.reviveCount) .. ")")
+        B.Log("night -> dawn (revive wave " .. tostring(st.reviveCount) .. ")")
     elseif phase == "dawn" then
+        if SettleNightKeepMobs(st, cfg, "night", frame) then return end
         st.night = (tonumber(st.night) or 1) + 1
         st.phase = "prep"
         st.phaseTotal = Frames(tonumber(st.prepSeconds) or 180)
