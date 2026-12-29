@@ -942,6 +942,21 @@ local function BuildAnims()
         { t = 0, p = "body", r = 0 }, { t = 9, p = "body", r = -3, e = "out" },
         { t = 18, p = "body", r = 7, e = "in" }, { t = 36, p = "body", r = 0, e = "in_out" },
     })
+    -- 交易易物查看动画：右臂托金锭举在胸前，头前低看向金锭，缓慢轻点做查看状，双腿站定
+    local tiCfg = (type(MCFMonsterConfig) == "table" and type(MCFMonsterConfig.piglin) == "table"
+        and type(MCFMonsterConfig.piglin.tradeInspect) == "table") and MCFMonsterConfig.piglin.tradeInspect or nil
+    local tiArm = tonumber(tiCfg and tiCfg.armAngle) or 38 -- 托金锭右臂前举角
+    local tiHead = tonumber(tiCfg and tiCfg.headPitch) or 36 -- 低头前倾角（正值为低头）
+    local tiArmL = tonumber(tiCfg and tiCfg.armLAngle) or 12 -- 左臂自然微前摆角
+    local tiBody = tonumber(tiCfg and tiCfg.bodyLean) or 3 -- 身体轻微前倾角
+    RegAnim("piglin_barter_inspect", 80, true, {
+        { t = 0, p = "armR", r = tiArm }, { t = 40, p = "armR", r = tiArm + 1.5, e = "in_out" }, { t = 80, p = "armR", r = tiArm, e = "in_out" },
+        { t = 0, p = "armL", r = tiArmL }, { t = 40, p = "armL", r = tiArmL + 1.5, e = "in_out" }, { t = 80, p = "armL", r = tiArmL, e = "in_out" },
+        { t = 0, p = "head", r = tiHead }, { t = 40, p = "head", r = tiHead + 5, e = "in_out" }, { t = 80, p = "head", r = tiHead, e = "in_out" },
+        { t = 0, p = "body", r = tiBody }, { t = 40, p = "body", r = tiBody + 1, e = "in_out" }, { t = 80, p = "body", r = tiBody, e = "in_out" },
+        { t = 0, p = "legL", r = 0 }, { t = 80, p = "legL", r = 0 },
+        { t = 0, p = "legR", r = 0 }, { t = 80, p = "legR", r = 0 },
+    })
 end
 -- 实体注册：把 config 里的数值翻译成 MCFMob.Register 认识的字段。
 -- ★ 自定义字段（ranged / fuse / climb）不从这里过 —— 行为函数按 rec.def 回查 config。
@@ -2408,6 +2423,28 @@ end
 function MON.PiglinBehavior(rec, def, env)
     if rec.alive ~= true then return end
     MON.StepPiglinBarter(rec, def, env)
+    -- 交易状态：有待易物金锭且开启易物暂停攻击时，原地停手查看金锭；易完最后一锭即恢复
+    local barterCfg = (type(MCFPiglinBarter) == "table") and MCFPiglinBarter or nil
+    local ingotsNow = math.max(0, math.floor(tonumber(rec.barterIngots) or 0))
+    local trading = (barterCfg ~= nil and barterCfg.enabled == true
+        and barterCfg.pauseAttackWhileTrading ~= false and ingotsNow > 0)
+    if trading then
+        rec.trading = true
+        rec.target = nil
+        rec.targetMob = nil
+        rec.climbWanted = nil
+        rec.aiming = false
+        rec.attackFrame = nil
+        rec.holdStage = 0
+        rec.drawStart = nil
+        rec.bowPhase = nil
+        rec.pathFrame, rec.pathNextX, rec.pathDir = nil, nil, nil
+        rec.hatePathFrame, rec.hatePathNextX, rec.hatePathDir = nil, nil, nil
+        rec.wantX = nil
+        rec.anim = "piglin_barter_inspect"
+        return
+    end
+    if rec.trading == true then rec.trading = nil end
     local unit = tonumber(env.unit) or CellSize()
     local c = Cfg("piglin") or {}
     local f = tonumber(env.frame) or 0
@@ -2415,7 +2452,7 @@ function MON.PiglinBehavior(rec, def, env)
     local holdKind = tostring(rec.holdKind or "sword")
     local idleAnim = (holdKind == "spear") and "piglin_idle_spear"
         or (holdKind == "crossbow" and "piglin_idle_xbow" or "piglin_idle_sword")
-    local find = env.nearestHostile or env.nearest
+    local find = env.nearest or env.nearestHostile
     local pid, tx, ty = find()
     local aggroPx = Num(c.aggroRange, 16) * unit
     if type(MCFMob) == "table" and type(MCFMob.IsInfiniteAggro) == "function" and MCFMob.IsInfiniteAggro() then
@@ -3555,6 +3592,26 @@ local function AnimDurationSec(animName)
     end
     return 0.6
 end
+-- 判断附魔包在本局是否真正激活：只有激活时 _MCF_enchant 的 glint 光效才在装载期预加载过，未激活时不能运行时生成。
+local piglinGlintAddonCache = { f = -1, ok = false } -- 按物理帧缓存判定结果（纯本机变量，不入共享 data）
+local function PiglinEnchantAddonActive()
+    local f = tonumber(data and data.mcfFrame) or -1
+    if piglinGlintAddonCache.f == f then return piglinGlintAddonCache.ok end
+    local okAddon = false
+    if type(MCFItems) == "table" and type(MCFItems.EnchantAddonActive) == "function" then
+        local ok, res = MCF_Invoke(MCFItems.EnchantAddonActive)
+        okAddon = (ok and res == true)
+    end
+    if okAddon and type(ModActive) == "function" then
+        local ok1, r1 = MCF_Invoke(ModActive, "_MCF_enchant")
+        local ok2, r2 = MCF_Invoke(ModActive, "3850058325")
+        local ok3, r3 = MCF_Invoke(ModActive, "_mcf_enchant")
+        okAddon = (ok1 and r1 == true) or (ok2 and r2 == true) or (ok3 and r3 == true)
+    end
+    piglinGlintAddonCache.f = f
+    piglinGlintAddonCache.ok = okAddon
+    return okAddon
+end
 -- 猪灵 / 僵尸猪灵的表现层每帧驱动：SetHold 持武器（与玩家同款附件）、出刀/突刺动作、矛俯仰锁与弩瞄准。
 -- 只修改本机显示用的 actor 字段，不写共享 data，因此不参与同步。
 function MON.UpdateMobView(rec, view, frameDt, now)
@@ -3565,6 +3622,7 @@ function MON.UpdateMobView(rec, view, frameDt, now)
     if dt < 0 then dt = 0 elseif dt > 0.1 then dt = 0.1 end
     local isZombiePig = (rec.def == "monster_zombified_piglin")
     local holdKind = isZombiePig and "sword" or tostring(rec.holdKind or "sword")
+    local isTrading = (rec.trading == true) -- 是否处于易物查看状态（显示金锭低头查看姿态）
     -- 1) 选动画并推进本地动画时钟；攻击动画按共享 rec.attackFrame 触发、播放一次再回待机/备战
     local atkF = tonumber(rec.attackFrame)
     if atkF ~= nil and atkF ~= view.lastSwingFrame then
@@ -3576,7 +3634,11 @@ function MON.UpdateMobView(rec, view, frameDt, now)
     view.swingElapsed = (tonumber(view.swingElapsed) or 0) + dt
     local want = tostring(rec.anim or "idle")
     local isSwing = false
-    if view.activeSwingAnim ~= nil then
+    if isTrading then
+        view.activeSwingAnim = nil
+        want = "piglin_barter_inspect"
+    end
+    if not isTrading and view.activeSwingAnim ~= nil then
         if view.swingElapsed <= AnimDurationSec(view.activeSwingAnim) then
             want = view.activeSwingAnim
             isSwing = true
@@ -3615,9 +3677,9 @@ function MON.UpdateMobView(rec, view, frameDt, now)
     end
     -- 2) 瞄准与矛俯仰锁（必须在 ApplyPose 前写好）
     actor.aimActive = false
-    actor.drawActive = (rec.aiming == true)
+    actor.drawActive = (rec.aiming == true and not isTrading)
     actor.raisedPose = false
-    if rec.aiming == true and tonumber(rec.bowAimLocalDeg) ~= nil then
+    if not isTrading and rec.aiming == true and tonumber(rec.bowAimLocalDeg) ~= nil then
         actor.bowAimLocalDeg = rec.bowAimLocalDeg
     end
     local spearPitch = nil
@@ -3651,8 +3713,19 @@ function MON.UpdateMobView(rec, view, frameDt, now)
         item = tostring(zc.weaponItem or "golden_sword")
         kind = "sword"
     end
+    -- 附魔光效文件位于 _MCF_enchant：必须确认附魔包本局已激活（光效已预加载）才挂光效层，否则引擎报未预加载错误
     local glint = false
-    if type(rec.weaponEnch) == "table" and next(rec.weaponEnch) ~= nil then glint = true end
+    if type(rec.weaponEnch) == "table" and next(rec.weaponEnch) ~= nil then
+        local wgKey = isZombiePig and "zombified_piglin" or "piglin"
+        local wgCfg = Cfg(wgKey) or {}
+        if wgCfg.weaponGlint ~= false and PiglinEnchantAddonActive() then glint = true end
+    end
+    if isTrading then
+        item = "gold_ingot"
+        kind = "block"
+        stage = 0
+        glint = false
+    end
     local sig = tostring(item) .. "|" .. tostring(kind) .. "|" .. tostring(stage) .. "|" .. tostring(glint)
     if view.holdSig ~= sig and type(actor.SetHold) == "function" then
         actor.holdGlint = glint

@@ -234,6 +234,9 @@ MCFMonsterConfig = {
                 enchPool = "crossbow",
             },
         },
+        -- 交易查看姿态角度（headPitch 为低头前倾角，正值越大低得越狠；armAngle 为右臂托金锭前举角）
+        tradeInspect = { armAngle = 38, headPitch = 36, armLAngle = 12, bodyLean = 3 },
+        weaponGlint = true, -- 手持附魔武器光效开关（仅在附魔包本局已激活、光效已预加载时生效）
         loot = {}, -- 掉落由 MCFMobLootRules 专项结算，这里保留表兼容实体元数据
     },
     -- 僵尸猪灵：默认中立被动，被玩家攻击后扩散仇恨给附近同类并抬臂近战反击。
@@ -248,6 +251,7 @@ MCFMonsterConfig = {
         attackCooldown = 32,   -- 挥剑冷却（物理帧）
         armorChance = 0,
         weaponItem = "golden_sword", -- 手持与稀有掉落的武器物品名
+        weaponGlint = true,          -- 手持附魔武器光效开关（仅在附魔包本局已激活时生效）
         idleLookRange = 16,    -- 待机转头看向玩家的最大距离（格）
         durMinPct = 0.3,
         durMaxPct = 1.0,
@@ -498,6 +502,7 @@ MCFMobLootRules = {
 -- 猪灵以物易物与金物品拾取配置
 MCFPiglinBarter = {
     enabled = true,
+    pauseAttackWhileTrading = true, -- 交易易物期间停止攻击与追击，原地手持金锭低头查看
     pickupIntervalFrames = 5,    -- 每只猪灵每隔几物理帧扫描一次地面物品（错相按 rec.seq 分摊）
     pickupRangeCells = 1.6,      -- 水平拾取半径（格）
     pickupDyCells = 1.2,         -- 竖直拾取高度差（格）
