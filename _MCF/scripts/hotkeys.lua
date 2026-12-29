@@ -119,6 +119,9 @@ HK.SECTIONS = {
             { id = "bm_debug_clear", action = "bm_debug_clear", text = "血月调试：清空本夜敌人", kind = "debug" },
             { id = "bm_debug_boss", action = "bm_debug_boss", text = "血月调试：召唤血月指挥官", kind = "debug" },
             { id = "bm_debug_max", action = "bm_debug_max", text = "血月调试：补给站升满并推送增益", kind = "debug" },
+            { id = "bm_debug_day_dec", action = "bm_debug_day_dec", text = "血月调试：天数 -1", kind = "debug" },
+            { id = "bm_debug_day_inc", action = "bm_debug_day_inc", text = "血月调试：天数 +1", kind = "debug" },
+            { id = "bm_debug_speed", action = "bm_debug_speed", text = "血月调试：时间流速 5 倍开关", kind = "debug" },
         },
     },
 }

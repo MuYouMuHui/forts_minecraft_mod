@@ -10,6 +10,9 @@ local DEBUG_CMDS = {
     clear = true,
     boss = true,
     max = true,
+    speed = true,  -- Ctrl+Alt+J：时间流速 5 倍开关
+    daydec = true, -- Ctrl+Alt+7：天数 -1
+    dayinc = true, -- Ctrl+Alt+8：天数 +1
 }
 -- 本机发起调试命令：只发共同事件，所有端在 OnDebugEvent 里写同一份共享状态
 function B.DebugRequest(cmd, allowed)
@@ -96,6 +99,27 @@ function B.OnDebugEvent(params)
         if type(B.PushBuffs) == "function" then B.PushBuffs() end
         B.NotifyText("bm_debug_max", "Debug: all shop upgrades maxed", "bm_debug")
         B.Log("debug shop max")
+    elseif cmd == "speed" then
+        local mul = math.floor(tonumber((cfg.Debug or {}).SpeedMul) or 5)
+        if mul < 2 then mul = 5 end
+        if (tonumber(st.bmSpeedMul) or 1) > 1 then
+            st.bmSpeedMul = 1
+            B.NotifyText("bm_debug_speed_off", "Debug: time speed x1", "bm_debug")
+            B.Log("debug speed x1")
+        else
+            st.bmSpeedMul = mul
+            B.NotifyRaw(string.format(B.Text("bm_debug_speed_on", "Debug: time speed x%d"), mul), "bm_debug")
+            B.Log("debug speed x" .. tostring(mul))
+        end
+    elseif cmd == "daydec" or cmd == "dayinc" then
+        local cur = math.floor(tonumber(st.night) or 1)
+        local nxt = cur + ((cmd == "dayinc") and 1 or -1)
+        if nxt < 1 then nxt = 1 end
+        st.night = nxt
+        local key = (cmd == "dayinc") and "bm_debug_day_inc" or "bm_debug_day_dec"
+        local fmt = B.Text(key, "Debug: Day %d")
+        B.NotifyRaw(string.format(fmt, nxt), "bm_debug")
+        B.Log("debug day=" .. tostring(nxt))
     else
         return false
     end

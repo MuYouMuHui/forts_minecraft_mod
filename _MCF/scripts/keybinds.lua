@@ -60,6 +60,7 @@ KB.ORDER = {
     "run_mode", "bloodmoon_shop",
     "bm_debug_gold", "bm_debug_phase", "bm_debug_bloodmoon",
     "bm_debug_clear", "bm_debug_boss", "bm_debug_max",
+    "bm_debug_day_dec", "bm_debug_day_inc", "bm_debug_speed",
     "dim_cycle", "dim_overworld", "dim_nether", "dim_end",
     "dim_obs_prev", "dim_obs_next", "dim_obs_panel",
     "preset_survival", "preset_hunger", "preset_bedwars", "preset_bloodmoon",
@@ -172,6 +173,9 @@ Spec("bm_debug_bloodmoon", "hotkeys_row_bm_debug_bloodmoon", { default = "ctrl+a
 Spec("bm_debug_clear", "hotkeys_row_bm_debug_clear", { default = "ctrl+alt+4" })
 Spec("bm_debug_boss", "hotkeys_row_bm_debug_boss", { default = "ctrl+alt+5" })
 Spec("bm_debug_max", "hotkeys_row_bm_debug_max", { default = "ctrl+alt+6" })
+Spec("bm_debug_day_dec", "hotkeys_row_bm_debug_day_dec", { default = "ctrl+alt+7" })
+Spec("bm_debug_day_inc", "hotkeys_row_bm_debug_day_inc", { default = "ctrl+alt+8" })
+Spec("bm_debug_speed", "hotkeys_row_bm_debug_speed", { default = "ctrl+alt+j" })
 -- 维度切换：只发一个共享事件，真正的视图切换由框架在下一个物理帧执行
 -- 轮转默认 Ctrl+A（主世界 → 下界 → 末地 → 主世界）；Alt+0/1/2 可直达单个维度
 Spec("dim_cycle", "hotkeys_row_dim_cycle", { default = "ctrl+a" })

@@ -1,5 +1,5 @@
 -- scripts/mode/bloodmoon/02_state.lua —— 阶段状态机 / 波次导演 / 复活与结算
--- 阶段：prep(白天备战) → dusk(黄昏 10s) → night(普通夜 150s) 或 bloodmoon(血月夜 120s)
+-- 阶段：prep(06:00-18:00 备战，默认 48s) → night(18:00-06:00 普通夜) / bloodmoon(18:00-06:00 血月夜)，均默认 144s
 --       → dawn(日出 12s，全队复活和夜间结算) → 下一夜 … → victory / defeat
 -- 计时单位：帧（25 帧/秒），每帧减 1，只在 data.mcfBloodmoon 上写确定性状态。
 Grid = Grid or {}
@@ -73,6 +73,8 @@ function B.BuildState()
     st.bmRefillTimer = 0
     st.bmDawnUntil = nil
     st.reviveCount = 0
+    st.bmDayReviveAt = {} -- 白天阵亡复活截止帧（pid -> frame）
+    st.bmSpeedMul = 1 -- 调试倍速：阶段倒计时每帧推进倍率（1 = 正常，5 = 五倍速）
     st.totalFrames = 0
     st.lastSpawnSeq = 0
     st.ventsBuilt = false
@@ -247,8 +249,9 @@ local function StartNight(st, cfg, forceBloodmoon)
     local phase = cfg.Phases or {}
     st.nightPhase = (st.night % st.bloodmoonEvery == 0) and "bloodmoon" or "night"
     st.phase = st.nightPhase
-    local sec = (st.nightPhase == "bloodmoon") and (tonumber(phase.Bloodmoon) or 120)
-        or (tonumber(phase.Night) or 150)
+    local sec = (type(B.NightSeconds) == "function") and B.NightSeconds()
+        or ((st.nightPhase == "bloodmoon") and (tonumber(phase.Bloodmoon) or 144)
+            or (tonumber(phase.Night) or 144))
     st.phaseTotal = Frames(sec)
     st.phaseLeft = st.phaseTotal
     st.wave = 0
@@ -389,19 +392,20 @@ function B.PlayerStatus()
     end
     return byTeam, total, alive
 end
--- 胜负判定：合作看夜晚全灭；对抗先团灭的一方失败
+-- 胜负判定：白天等待 10 秒复活不参与结算；合作看夜晚全灭；对抗仅剩一队存活才分胜负
 function B.EvaluateOutcome()
     local st = B.Shared(false)
     if st == nil or st.finished == true then return end
+    if st.phase ~= "night" and st.phase ~= "bloodmoon" then return end
+    if type(st.bmDayReviveAt) == "table" and next(st.bmDayReviveAt) ~= nil then return end -- 等待白天复活期间不判负
     local byTeam, total, alive = B.PlayerStatus()
     if total <= 0 then return end
     if st.formation == "versus" then
-        local teams, aliveTeams, deadTeam = {}, {}, nil
+        local teams, aliveTeams = {}, {}
         for team, slot in pairs(byTeam) do
             if slot.total > 0 then
                 teams[#teams + 1] = team
-                if slot.alive > 0 then aliveTeams[#aliveTeams + 1] = team
-                elseif deadTeam == nil then deadTeam = team end
+                if slot.alive > 0 then aliveTeams[#aliveTeams + 1] = team end
             end
         end
         table.sort(teams)
@@ -409,14 +413,49 @@ function B.EvaluateOutcome()
         if #teams >= 2 then
             if #aliveTeams == 0 then
                 B.FinishMatch(st, "defeat")
-            elseif deadTeam ~= nil then
+            elseif #aliveTeams == 1 then
                 B.FinishMatch(st, "victory", aliveTeams[1])
             end
         end
-    elseif B.IsNightPhase(st.phase) then
-        if alive <= 0 then
-            B.FinishMatch(st, "defeat")
-            B.Log("defeat: all players down at night " .. tostring(st.night))
+    elseif alive <= 0 then
+        B.FinishMatch(st, "defeat")
+        B.Log("defeat: all players down at night " .. tostring(st.night))
+    end
+end
+-- 白天阵亡复活：06:00-18:00 内死亡后等待 10 秒自动复活；夜晚死亡不排队，等 06:00 全队复活
+function B.UpdateDayRevive(st, frame)
+    if type(st) ~= "table" or st.finished == true then return end
+    if type(st.bmDayReviveAt) ~= "table" then st.bmDayReviveAt = {} end
+    local map = st.bmDayReviveAt
+    local sec = (type(B.DayRespawnSeconds) == "function") and B.DayRespawnSeconds() or 10
+    local wait = Frames(sec)
+    local byId = (type(data) == "table" and type(data.mcfPlayers) == "table"
+        and type(data.mcfPlayers.byId) == "table") and data.mcfPlayers.byId or nil
+    if byId == nil then return end
+    local ids = {}
+    for key, rec in pairs(byId) do
+        local pid = tonumber(key) or (type(rec) == "table" and tonumber(rec.id)) or nil
+        if pid ~= nil and pid > 0 then ids[#ids + 1] = pid end
+    end
+    table.sort(ids)
+    for i = 1, #ids do
+        local pid = ids[i]
+        local rec = byId[tostring(pid)] or byId[pid] or nil
+        local eligible = type(rec) == "table" and type(rec.vitals) == "table"
+            and rec.retired ~= true and rec.online ~= false and rec.isTestDummy ~= true
+        local dead = eligible and rec.vitals.dead == true
+        if not dead then
+            map[pid] = nil
+        else
+            local due = tonumber(map[pid])
+            if due == nil then
+                if st.phase == "prep" then map[pid] = frame + wait end -- 初次阵亡：10 秒后复活
+            elseif frame >= due then
+                if B.IsAuthority() and type(B.RevivePlayer) == "function" then
+                    B.RevivePlayer(pid)
+                end
+                map[pid] = frame + 5 -- 复活事件未落地前保留标记，避免同帧误判团灭
+            end
         end
     end
 end
@@ -485,21 +524,6 @@ local function SettleNightKeepMobs(st, cfg, endedPhase, frame)
     end
     return false
 end
--- 天亮时把自然时钟偏移对齐到指定小时，防止退出血月视觉时钟后跳回半夜
-local function AlignNaturalClockToHour(frame, targetHour)
-    if type(data) ~= "table" then return end
-    local nightCfg = (Grid and Grid.config and Grid.config.Night) or {} -- 昼夜参数
-    local hourFrames = tonumber(nightCfg.HourFrames) or 500 -- 每游戏小时物理帧数
-    local startHour = tonumber(nightCfg.StartHour) or 8 -- 锚点起始小时
-    local anchor = tonumber(data.mcfNightAnchor) -- 共同昼夜锚点
-    local t = anchor and ((frame - anchor) % (24 * hourFrames)) or (frame % (24 * hourFrames))
-    local curNatural = (startHour + t / hourFrames) % 24 -- 未含偏移的自然小时
-    local prevShift = tonumber(data.mcfNightDebugOffset) or 0 -- 原有调试偏移
-    local curWithPrev = (curNatural + prevShift) % 24 -- 当前含偏移的自然小时
-    local delta = (targetHour - curWithPrev) % 24 -- 本次需要补的偏移小时
-    if delta > 12 then delta = delta - 24 end
-    data.mcfNightDebugOffset = prevShift + delta
-end
 function B.Update(frame)
     local st = B.Shared(false)
     if st == nil or st.finished == true then return end
@@ -507,6 +531,8 @@ function B.Update(frame)
     local phases = cfg.Phases or {}
     local dir = cfg.Director or {}
     st.totalFrames = (tonumber(st.totalFrames) or 0) + 1
+    -- 白天阵亡 10 秒复活计时（跨入黑夜仍继续，夜晚新死亡等 06:00 全队复活）
+    B.UpdateDayRevive(st, frame)
     local phase = st.phase
     -- 夜晚：导演分批刷怪
     if phase == "night" or phase == "bloodmoon" then
@@ -516,7 +542,7 @@ function B.Update(frame)
             st.batchTimer=Frames(dir.RaidWarning)
             B.NotifyText("bm_raid","Sappers and scouts incoming!","bm_raid")
         end
-        if left > 0 and st.bmDawnUntil == nil then
+        if left > 0 then
             st.batchTimer = (tonumber(st.batchTimer) or 0) - 1
             if st.batchTimer <= 0 then
                 local waveNo = tonumber(st.night) or 1
@@ -556,7 +582,7 @@ function B.Update(frame)
             end
         end
         -- 波次过半或仅剩预留位置时派出指挥官，按共同帧重试。
-        if phase=="bloodmoon" and st.bmDawnUntil == nil and (tonumber(st.phaseLeft) or 0) > 0 and not st.bloodmoonSpawned and (st.nextBossTry or 0)<=frame
+        if phase=="bloodmoon" and (tonumber(st.phaseLeft) or 0) > 0 and not st.bloodmoonSpawned and (st.nextBossTry or 0)<=frame
             and ((st.batchesLeft or 0)<=math.floor((st.nightTotal or 0)*0.5)
                 or B.CountAlive()>=dir.MaxAlive-1 or st.phaseLeft<=st.phaseTotal*0.5) then
             st.nextBossTry=frame+Frames(2)
@@ -566,7 +592,7 @@ function B.Update(frame)
             end
         end
         -- 血月倒计时未结束时，存活怪低于阈值即持续补刷血月怪；全部清空时按空窗短延迟优先补一批
-        if phase == "bloodmoon" and st.bmDawnUntil == nil and (tonumber(st.phaseLeft) or 0) > 0 then
+        if phase == "bloodmoon" and (tonumber(st.phaseLeft) or 0) > 0 then
             st.bmRefillTimer = math.max(0, (tonumber(st.bmRefillTimer) or 0) - 1)
             local aliveNow = B.CountAlive() -- 当前存活血月怪数
             local capAlive = math.max(1, math.floor(tonumber(dir.BloodmoonRefillAlive) or 8))
@@ -591,67 +617,37 @@ function B.Update(frame)
             end
         end
     end
-    -- 阶段倒计时
-    st.phaseLeft = (tonumber(st.phaseLeft) or 0) - 1
+    -- 阶段倒计时（调试倍速开启时每帧推进 SpeedMul 帧，时钟按 phaseLeft/phaseTotal 同步加速）
+    local speedMul = math.floor(tonumber(st.bmSpeedMul) or 1)
+    if speedMul < 1 then speedMul = 1 end
+    st.phaseLeft = (tonumber(st.phaseLeft) or 0) - speedMul
     if st.phaseLeft > 0 then return end
-    -- 阶段切换
+    -- 阶段切换：严格按 18:00 / 06:00 边界直接切换，不设黄昏/日出加时
     if phase == "prep" then
-        st.phase = "dusk"
-        st.phaseTotal = Frames(tonumber(phases.Dusk) or 10)
-        st.phaseLeft = st.phaseTotal
-        B.Log("phase -> dusk")
-    elseif phase == "dusk" then
         StartNight(st, cfg)
     elseif phase == "night" or phase == "bloodmoon" then
-        local alive = B.CountAlive() -- 当前存活血月怪数
-        if phase == "bloodmoon" then
-            if st.bmDawnUntil == nil then
-                -- 血月高压结束：保持血月阶段并进入平滑天亮过渡段，倒计时结束后天亮
-                st.bmDawnUntil = 1
-                st.phaseTotal = Frames(tonumber(phases.BloodmoonDawn) or 18)
-                st.phaseLeft = st.phaseTotal
-                st.batchesLeft = 0
-                st.bmRefillTimer = 0
-                st.overtime = false
-                B.Log("bloodmoon dawn transition start")
+        -- 合作胜利条件：完成投票轮次且至少一人存活；若 06:00 全员阵亡则判负
+        if st.formation ~= "versus" then
+            local _, _, aliveNow = B.PlayerStatus()
+            if aliveNow <= 0 then
+                B.FinishMatch(st, "defeat")
+                B.Log("defeat: all players down at dawn " .. tostring(st.night))
                 return
             end
-            -- 天亮过渡段走满：结算奖励、保留怪物、对齐自然时钟到 07:30 后进入白天备战
-            if SettleNightKeepMobs(st, cfg, "bloodmoon", frame) then return end
-            AlignNaturalClockToHour(frame, 7.0)
-            st.bmDawnUntil = nil
-            st.overtime = false
-            st.night = (tonumber(st.night) or 1) + 1
-            st.phase = "prep"
-            st.phaseTotal = Frames(tonumber(st.prepSeconds) or 180)
-            st.phaseLeft = st.phaseTotal
-            st.lastDawnRevive = tonumber(st.reviveCount) or 0
-            st.reviveCount = (tonumber(st.reviveCount) or 0) + 1
-            B.BroadcastReviveAll()
-            B.Log("bloodmoon -> prep (daylight) night=" .. tostring(st.night))
-            return
         end
-        if alive > 0 and st.overtime ~= true then
-            st.overtime = true
-            st.phaseLeft = Frames(15)
-            B.Log("overtime: alive=" .. tostring(alive))
-            return
-        end
+        if SettleNightKeepMobs(st, cfg, phase, frame) then return end
         st.overtime = false
-        st.phase = "dawn"
-        st.phaseTotal = Frames(tonumber(phases.Dawn) or 12)
+        st.bmDawnUntil = nil
+        st.night = (tonumber(st.night) or 1) + 1
+        st.phase = "prep"
+        st.phaseTotal = Frames((type(B.PrepSeconds) == "function") and B.PrepSeconds()
+            or (tonumber(st.prepSeconds) or 48))
         st.phaseLeft = st.phaseTotal
         st.lastDawnRevive = tonumber(st.reviveCount) or 0
         st.reviveCount = (tonumber(st.reviveCount) or 0) + 1
+        st.bmDayReviveAt = {}
         B.BroadcastReviveAll()
-        B.Log("night -> dawn (revive wave " .. tostring(st.reviveCount) .. ")")
-    elseif phase == "dawn" then
-        if SettleNightKeepMobs(st, cfg, "night", frame) then return end
-        st.night = (tonumber(st.night) or 1) + 1
-        st.phase = "prep"
-        st.phaseTotal = Frames(tonumber(st.prepSeconds) or 180)
-        st.phaseLeft = st.phaseTotal
-        B.Log("phase -> prep night=" .. tostring(st.night))
+        B.Log((phase == "bloodmoon" and "bloodmoon" or "night") .. " -> prep night=" .. tostring(st.night))
     else
         -- victory / defeat 演出结束：停在终态
         st.phaseLeft = 1

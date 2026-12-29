@@ -176,6 +176,8 @@ function Blocks.Register(spec)
         solid = isSolid,
 -- 碰撞体高度（格）：1 = 整格；0.5 = 半格方块（床）；0 = 不挡人
         solidHeight = solidHeight,
+-- 透明贴图需要后方矿洞背景垫底：true 时渲染层仍会在这一格后面画背景方块
+        background = spec.background == true,
 -- 方块类型：见上面的 category 说明（grass / soil / sapling / log / ...）
         category = category,
 -- 方块介绍：语言表里的 key（新增方块用；nil = 沿用物品配置表的 description）
@@ -912,6 +914,59 @@ if Blocks.byName["jack_o_lantern"] == nil then
         solid = true,
         solidHeight = 1,
         drop = "jack_o_lantern",
+    })
+end
+-- 主世界自然结构依赖的方块：末地传送门框架（带眼） / 龙蛋。
+-- 以前放在可选拓展 _MCF_end 里，玩家没启用末地拓展时主世界结构会全部回退成
+-- 黑曜石 / 深板岩原石；挪到核心并在表尾追加，保证总是注册且不打乱旧存档 id。
+-- 末地拓展启用后仍会按同名幂等注册（AutoRegister 直接返回已有 id）。
+if Blocks.byName["dragon_egg"] == nil then
+    Blocks.AutoRegister({
+        name = "dragon_egg",
+        sprite = "MCF_BLOCK_DRAGON_EGG",
+        hardness = 3.0,
+        resistance = 9.0,
+        material = "stone",
+        category = "block",
+        tool = "pickaxe",
+        tier = 1,
+        solid = true,
+        solidHeight = 1,
+        drop = "dragon_egg",
+    })
+end
+if Blocks.byName["end_portal_frame"] == nil then
+    Blocks.AutoRegister({
+        name = "end_portal_frame",
+        sprite = "MCF_BLOCK_END_PORTAL_FRAME",
+        hardness = 50.0,
+        resistance = 1200.0,
+        material = "stone",
+        category = "block",
+        tool = "pickaxe",
+        tier = 5,
+        solid = true,
+        solidHeight = 1,
+        background = true,
+        explosionProof = true,
+        drop = "end_portal_frame",
+    })
+end
+if Blocks.byName["end_portal_frame_eye"] == nil then
+    Blocks.AutoRegister({
+        name = "end_portal_frame_eye",
+        sprite = "MCF_BLOCK_END_PORTAL_FRAME_EYE",
+        hardness = 50.0,
+        resistance = 1200.0,
+        material = "stone",
+        category = "block",
+        tool = "pickaxe",
+        tier = 5,
+        solid = true,
+        solidHeight = 1,
+        background = true,
+        explosionProof = true,
+        drop = "end_portal_frame_eye",
     })
 end
 -- 接线到统一注册器 ----------------------------------------------------------

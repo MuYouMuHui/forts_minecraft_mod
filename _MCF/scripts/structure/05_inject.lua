@@ -46,7 +46,16 @@ local function SkyFirstSolid(col, rows, sign)
     return nil
 end
 -- 落点行：surface / air 贴实心格朝天空的那一侧，ceiling 贴天花板朝地心的那一侧
-local function BaseRowOf(def, col, rows, sign)
+local function BaseRowOf(def, col, rows, sign, index)
+    if def.atCenter == true and index ~= nil and type(Dim) == "table"
+        and type(Dim.Gen) == "table" and type(Dim.Gen.SurfaceRows) == "table" then
+        local cache = Dim.Gen.SurfaceRows[tostring(index)]
+        local terrainRow = type(cache) == "table" and tonumber(cache[col]) or nil
+        if terrainRow ~= nil then
+            if def.on == "ceiling" then return terrainRow - sign end
+            return terrainRow + sign
+        end
+    end
     local anchor = SkyFirstSolid(col, rows, sign)
     if anchor == nil then return nil end
 -- 需求3：天花板那一行是"硬顶"（下界是基岩盖），结构必须落在它内侧一格，
@@ -106,6 +115,30 @@ function Structure.InjectDim(dim)
     if type(noise) ~= "function" then return { placed = 0, structures = 0 } end
     local sign = SkySign()
     local placed, structures = 0, 0
+-- 中轴结构（atCenter）只在正中间列落一次，并保留中轴带避免被随机结构压掉
+    local centerCol = math.floor((cols - 1) / 2)
+    local reserved = {}
+    local i
+    for i = 1, #keys do
+        local def = Structure.Def(keys[i])
+        if type(def) == "table" and def.atCenter == true then
+            local maxW = 1
+            local vi
+            for vi = 1, #def.variants do
+                local w = tonumber(def.variants[vi].width) or 1
+                if w > maxW then maxW = w end
+            end
+            local half = math.floor(maxW / 2) + 2
+            reserved[#reserved + 1] = { centerCol - half, centerCol + half }
+        end
+    end
+    local function InReserved(col)
+        local ri
+        for ri = 1, #reserved do
+            if col >= reserved[ri][1] and col <= reserved[ri][2] then return true end
+        end
+        return false
+    end
     Blocks.EnsureDim(index)
 -- 视图切换由本函数自理，结束后 Blocks.viewDim 回到调用前的维度
     Blocks.WithViewDim(index, function()
@@ -115,13 +148,16 @@ function Structure.InjectDim(dim)
             local key = keys[i]
             local def = Structure.Def(key)
             if type(def) == "table" then
+                local centerOnly = def.atCenter == true
                 local chance = tonumber(def.chance) or 0
                 local salt = tonumber(def.salt)
                 local col
                 for col = 0, cols - 1 do
-                    if BiomeAllowed(def, terrain, col, cols)
-                        and noise(col, 9001, salt) < chance then
-                        local baseRow = BaseRowOf(def, col, rows, sign)
+                    local allowedCol = (centerOnly and col == centerCol)
+                        or ((not centerOnly) and not InReserved(col))
+                    if allowedCol and BiomeAllowed(def, terrain, col, cols)
+                        and (centerOnly or noise(col, 9001, salt) < chance) then
+                        local baseRow = BaseRowOf(def, col, rows, sign, index)
                         if baseRow ~= nil and GridGrid.InRange(col, baseRow)
                             and Structure.Place.AllowedAt(def, col, baseRow, lastCol[key]) then
                             lastCol[key] = col

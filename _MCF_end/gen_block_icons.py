@@ -90,6 +90,17 @@ ICONS = {
     "end_rod": {"rod": "ui/block/end_rod.png"},
     # 哭泣的黑曜石：六面同图
     "crying_obsidian": "ui/block/crying_obsidian.png",
+    # 新增末地 / 地牢物品
+    "dragon_egg": "ui/block/dragon_egg.png",
+    "end_portal_frame": {
+        "side": "ui/block/end_portal_frame_side.png",
+        "top": "ui/block/end_portal_frame_top.png",
+    },
+    "end_portal_frame_eye": {
+        "side": "ui/block/end_portal_frame_eye.png",
+        "front": "ui/block/end_portal_frame_eye.png",
+        "top": "ui/block/end_portal_frame_top.png",
+    },
 }
 
 

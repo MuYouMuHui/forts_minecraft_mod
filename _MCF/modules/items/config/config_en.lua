@@ -509,6 +509,10 @@ do
         { "chorus_plant", "Chorus Plant", "Branch of the End's chorus trees." },
         { "chorus_flower", "Chorus Flower", "Top of a chorus tree; drops chorus fruit." },
         { "end_rod", "End Rod", "A glowing rod that can face any direction." },
+        { "dragon_egg", "Dragon Egg", "The egg at the center of the End's dragon nest." },
+        { "end_portal_frame", "End Portal Frame", "An End portal frame without an Eye of Ender." },
+        { "end_portal_frame_eye", "End Portal Frame (Eye)", "An End portal frame fitted with an Eye of Ender." },
+        { "ender_eye", "Eye of Ender", "An Eye of Ender placed into an End portal frame." },
     }
     for i = 1, #DIM_ITEMS do
         local name = DIM_ITEMS[i][1]

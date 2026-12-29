@@ -78,6 +78,28 @@ local STRUCTURES = {
             on = "surface", mirror = true, clamp = true,
         },
     },
+-- 龙窝：末地主空岛正中的黑曜石碗形巢穴，顶端正中放龙蛋。
+-- atCenter = true 让注入器只在岛屿中轴列落一次，并保留中轴带不被随机结构占用。
+    {
+        key = "end:dragon_nest",
+        dim = 2,
+        variants = {
+            { rows = {
+                "..........E..........",
+                ".........OcO.........",
+                "...O.....OcO.....O...",
+                "..OcO...OOOOO...OcO..",
+                ".OOcOO.OOOcOOO.OOcOO.",
+                "OOcOOOOOOOcOOOOOOOcOO",
+            } },
+        },
+        palette = { O = "obsidian", c = "crying_obsidian", E = "dragon_egg" },
+        anchor = "bottom",
+        placement = {
+            salt = 8304, chance = 1.0, minGap = 0, atCenter = true,
+            on = "surface", mirror = false, clamp = true,
+        },
+    },
 }
 MCF_END_STRUCTURES = STRUCTURES
 return STRUCTURES

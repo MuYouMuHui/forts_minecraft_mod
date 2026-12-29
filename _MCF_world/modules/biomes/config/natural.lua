@@ -41,7 +41,8 @@ MCFBiomes.NaturalConfig = {
 --  地下的竖直矿道，从蓝图底行的空位向下直挖，每隔 n 行打一圈两格高的支架，
 --  井底留小屋和箱子；entrance 为真时再从地表开一条竖井直通巷道顶并搭木井架。
     structures = {
---  地下地牢：岩石里的封闭房间，靠空间遮罩隐藏，挖开墙才看得到
+--  地下地牢：岩石里的封闭石室（刷怪笼 + 箱子），从地表开一条带木石井架的竖井
+--  直通室内并铺梯子，既保证地牢本体埋在地下，又能在地表看到入口找到它。
         dungeon = {
             variants = {
                 { rows = {
@@ -79,12 +80,13 @@ MCFBiomes.NaturalConfig = {
             mirror = false,
             placement = {
                 mode = "underground",
--- 蓝图顶行在地表下多少格；wave 地形石头层固定 24 格，
--- 28 起已经进入深板岩，上限拉到 56 让地牢分布在上层到中层，
--- 不再全挤在地图最底部。空间不够时按可用深度收，收不进就跳过。
-                depth = { 28, 56 },
+-- 埋在地下浅层到中层（12~24 格），不要放到地表
+                depth = { 12, 24 },
                 spacing = 8,                  -- 与其它地牢至少隔开的空格数
-                decay = { 0.15, 0.35 },
+-- 地表入口竖井：x=1 对三套蓝图都落在室内净空列，竖井带梯子可直接上下
+                entrance = { x = 1, frame = "mossy_cobblestone", ladder = true,
+                    frameSpan = 1 },
+                decay = { 0.10, 0.25 },
             },
             loot = "dungeon",
         },
@@ -197,6 +199,39 @@ MCFBiomes.NaturalConfig = {
                 decay = { 0.30, 0.55 },
             },
             loot = "ruined_portal",
+        },
+--  末地传送门：严格按 "-***-" 生成，* 是空气，- 是无眼默认框架。
+--  两端只放默认框架，不放置末影之眼。
+--  本体埋在地下（12~24 格），由 placement.chamber 自动围出一间小苔石石室，
+--  再用 placement.entrance 从地表挖一条带梯子的井口下去，绝不放地表。
+        end_portal = {
+            variants = {
+                { rows = {
+                    "-***-",
+                } },
+            },
+            palette = {
+                ["-"] = { "end_portal_frame", "obsidian" },
+                ["*"] = "air",
+            },
+            anchor = "bottom",
+            mirror = false,
+            placement = {
+                mode = "underground",
+                depth = { 12, 24 },
+                spacing = 10,
+                chamber = {
+                    halfWidth = 3,
+                    height = 4,
+                    wall = { "mossy_cobblestone", "cobbled_deepslate" },
+                    floor = { "cobbled_deepslate", "cobblestone" },
+-- 中间 3 格往下保持空心 2 格，最底层 5 格铺岩浆
+                    pit = { width = 3, depth = 2, bottomWidth = 5, bottom = "lava" },
+                },
+                entrance = { x = 3, frame = "mossy_cobblestone", ladder = true,
+                    frameSpan = 1, bottomOffset = 0 },
+                decay = { 0, 0 },
+            },
         },
 --  村庄房子：两壁原木 + 木板屋顶/地板；屋内固定一张随机颜色床 + 一个箱子。
 --  W = 原木（两侧墙），B = 床（单字符占两格：床尾在本格、床头在右一格），C = 箱子。
@@ -318,10 +353,12 @@ MCFBiomes.NaturalConfig = {
     rules = {
         --  地牢参与时每段掷 2~3 座；间距 8 格下全图能铺 8~9 座，
         --  被跳过也会由中心向外找空位补满。
-        { structure = "dungeon",       biomes = { "*" }, min = 2, max = 3, chance = 0.65, salt = 9401 },
+        { structure = "dungeon",       biomes = { "*" }, min = 2, max = 3, chance = 1.00, salt = 9401 },
 --  废弃矿井比地牢浅，和地牢共用地下占位表，靠 spacing 互相错开
         { structure = "mineshaft",     biomes = { "*" }, min = 1, max = 2, chance = 0.60, salt = 9406 },
         { structure = "ruined_portal", biomes = { "*" }, min = 1, max = 1, chance = 0.40, salt = 9402 },
+--  主世界固定生成一座末地传送门（简化 "-***-" 形态），全图合计上限 1 座
+        { structure = "end_portal",    biomes = { "*" }, min = 1, max = 1, chance = 1.00, salt = 9407, maxTotal = 1 },
         { structure = "village_house", biomes = { "oak" }, min = 1, max = 1, chance = 0.85, salt = 9403 },
         { structure = "village_house", biomes = { "birch", "acacia", "dark_oak", "cherry", "jungle", "spruce" }, min = 0, max = 1, chance = 0.35, salt = 9404 },
         --  村落：一条结构里并排 2~3 栋房子，按群系段独立掷一次

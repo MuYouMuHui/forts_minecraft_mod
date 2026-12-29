@@ -34,52 +34,12 @@ local DIM = {
 -- notch = 岛缘缺口强度（0 = 规则边缘，>= 0.5 明显参差）：
 --   框架在 IslandContains 里按逐列噪声把岛缘啃出缺口 / 海湾，
 --   岛心（t < 0.55）不受影响，平台始终是平的。
--- ★ 两座家岛严格同尺寸同高度（公平），缺口也按同一套参数（同样的观感）；
---   中央岛恒为全图最大、缺口最猛（它是"天然遗迹"）。
+-- ★ 末地主空岛：全图只有一座完整的空岛，岛心平台放龙窝；岛外全部是真虚空。
         islands = {
--- 1 队家岛（左）
-            { center = 0.120, radius = 0.105, falloff = 0.012, salt = 6111,
-                surface = 0.26, depth = 0.34, plateau = 4, edgeDrop = 3,
-                edgeThick = 5, taper = 2.6, spike = 0.10, base = "end_stone",
-                notch = 0.55, priority = 2 },
--- 左副岛：高度错开，做资源 / 中转
-            { center = 0.305, radius = 0.055, falloff = 0.014, salt = 6121,
-                surface = 0.40, depth = 0.24, plateau = 2, edgeDrop = 3,
-                edgeThick = 3, taper = 2.4, spike = 0.16, base = "end_stone",
-                notch = 0.75 },
--- 中央主岛：全图最大、最厚，末地城地标
-            { center = 0.500, radius = 0.115, falloff = 0.014, salt = 6141,
-                surface = 0.22, depth = 0.42, plateau = 5, edgeDrop = 4,
-                edgeThick = 7, taper = 2.8, spike = 0.12, base = "end_stone",
-                notch = 0.62, priority = 3 },
--- 右副岛（与左副岛镜像同尺寸）
-            { center = 0.695, radius = 0.055, falloff = 0.014, salt = 6161,
-                surface = 0.40, depth = 0.24, plateau = 2, edgeDrop = 3,
-                edgeThick = 3, taper = 2.4, spike = 0.16, base = "end_stone",
-                notch = 0.75 },
--- 2 队家岛（右，与 1 队严格同尺寸同高度）
-            { center = 0.880, radius = 0.105, falloff = 0.012, salt = 6171,
-                surface = 0.26, depth = 0.34, plateau = 4, edgeDrop = 3,
-                edgeThick = 5, taper = 2.6, spike = 0.10, base = "end_stone",
-                notch = 0.55, priority = 2 },
--- 散落碎片岛：不承重、只做跳岛踏板，尺寸/高度全随机（salt 各自独立）。
--- 原版末地外岛就是这种"一撮一撮的小岛"，加进来才有末地的空旷感。
-            { center = 0.200, radius = 0.026, falloff = 0.020, salt = 6181,
-                surface = 0.55, depth = 0.13, plateau = 1, edgeDrop = 2,
-                edgeThick = 2, taper = 2.2, spike = 0.22, base = "end_stone",
-                notch = 0.85 },
-            { center = 0.410, radius = 0.022, falloff = 0.022, salt = 6191,
-                surface = 0.60, depth = 0.11, plateau = 1, edgeDrop = 2,
-                edgeThick = 2, taper = 2.2, spike = 0.24, base = "end_stone",
-                notch = 0.85 },
-            { center = 0.585, radius = 0.020, falloff = 0.024, salt = 6201,
-                surface = 0.58, depth = 0.10, plateau = 1, edgeDrop = 2,
-                edgeThick = 2, taper = 2.2, spike = 0.26, base = "end_stone",
-                notch = 0.85 },
-            { center = 0.790, radius = 0.024, falloff = 0.022, salt = 6211,
-                surface = 0.62, depth = 0.12, plateau = 1, edgeDrop = 2,
-                edgeThick = 2, taper = 2.2, spike = 0.22, base = "end_stone",
-                notch = 0.85 },
+            { center = 0.500, radius = 0.360, falloff = 0.012, salt = 6141,
+                surface = 0.24, depth = 0.42, plateau = 12, edgeDrop = 8,
+                edgeThick = 6, taper = 2.7, spike = 0.12, base = "end_stone",
+                notch = 0, priority = 3 },
         },
 -- 岛面装饰：末地石砖（末地城残留地面）与紫珀柱
         patches = {

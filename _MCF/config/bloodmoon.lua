@@ -4,14 +4,27 @@
 -- 本文件管"这些值落地后每波多少怪、多少钱、多硬"。
 Mode = Mode or {}
 local BM = {}
--- ── 阶段时长（秒） ─────────────────────────────────────────────
+-- ── 时钟与阶段时长（秒） ───────────────────────────────────────
+-- 阶段与 24 小时制严格绑定：06:00-18:00 为白天备战，18:00-06:00 为黑夜。
+-- 实时推进速度：白天每真实秒 15 游戏分钟（12h = 48s），夜晚每真实秒 5 游戏分钟（12h = 144s）。
+-- 备战/夜晚时长由 BM.Clock 推导，不再取详情投票 prep 组（旧 120/180/300 秒不再生效）。
+BM.Clock = {
+    DayStartHour = 6,           -- 白天开始整点（备战开始）
+    DayEndHour = 18,            -- 白天结束整点（黑夜开始）
+    DayMinutesPerSecond = 15,   -- 白天时钟速度：游戏分钟 / 真实秒
+    NightMinutesPerSecond = 5,  -- 夜晚时钟速度：游戏分钟 / 真实秒
+}
+-- 白天阵亡等待复活秒数（06:00-18:00 备战阶段）
+BM.Respawn = {
+    DaySeconds = 10, -- 白天死亡后等待 10 秒自动复活
+}
 BM.Phases = {
-    Dawn = 12,       -- 日出缓冲：天光渐亮，玩家复活与结算
-    Prep = 180,      -- 白天备战：默认值；实际取详情投票 prep 组（120/180/300）
-    Dusk = 10,       -- 黄昏预警：红光渐起，提示"准备守夜"
-    Night = 150,     -- 普通夜晚：常规波次
-    Bloodmoon = 120, -- 血月之夜：高压波 + 血月指挥官（Boss）
-    BloodmoonDawn = 20, -- 血月高压结束后的天亮过渡时长（秒）：保持血月状态平滑变亮至白天
+    Dawn = 0,        -- 已取消：06:00 直接从黑夜切入备战
+    Prep = 48,       -- 推导值 = (18-6)*60/15；实际由 BM.Clock 实时计算
+    Dusk = 0,        -- 已取消：18:00 直接从备战切入黑夜
+    Night = 144,     -- 推导值 = (24-18+6)*60/5；实际由 BM.Clock 实时计算
+    Bloodmoon = 144, -- 血月夜同样覆盖 18:00-06:00 全夜
+    BloodmoonDawn = 0, -- 已取消：06:00 直接进入备战
     Victory = 25,    -- 胜利演出：守住最后一波后的收尾
 }
 -- 人数 × 难度系数综合倍率：同时作用于每夜出兵数量、怪物血量与怪物攻击伤害（1 人普通 = 1 倍）。
@@ -175,10 +188,10 @@ BM.Shop={
     {id="team_mend",cost=68,kind="item",effect="team_heal",cooldown=40,icon="MCF_ICON_POTION_INSTANT_HEALTH"},
     {id="frost_nova",cost=52,kind="item",effect="frost_slow",value=6,seconds=5,cooldown=25,icon="MCF_ICON_GLASS"},
     {id="mega_blast",cost=64,kind="item",effect="mega_strike",value=90,cooldown=32,icon="MCF_ICON_FIRE_CHARGE"},
-    {id="trap_spike",cost=34,kind="defense",effect="trap_spike",max_level=5,icon="MCF_ICON_TRIDENT"},
-    {id="trap_blast",cost=58,kind="defense",effect="trap_blast",max_level=5,icon="MCF_ICON_FIRE_CHARGE"},
-    {id="trap_launch",cost=66,kind="defense",effect="trap_launch",max_level=5,icon="MCF_ICON_WIND_CHARGE"},
-    {id="trap_frost",cost=46,kind="defense",effect="trap_frost",max_level=5,icon="MCF_ICON_POTION_SLOWNESS"},
+    {id="trap_spike",cost=44,kind="defense",effect="trap_spike",max_level=5,icon="MCF_ICON_TRIDENT"},
+    {id="trap_blast",cost=76,kind="defense",effect="trap_blast",max_level=5,icon="MCF_ICON_FIRE_CHARGE"},
+    {id="trap_launch",cost=84,kind="defense",effect="trap_launch",max_level=5,icon="MCF_ICON_WIND_CHARGE"},
+    {id="trap_frost",cost=60,kind="defense",effect="trap_frost",max_level=5,icon="MCF_ICON_POTION_SLOWNESS"},
 }
 -- 统一翻译键。
 for i=1,#BM.Shop do
@@ -191,11 +204,11 @@ BM.FrostNova={Radius=14}
 BM.EmberStrike={Radius=10,MaxTargets=6}
 -- 自动防御陷阱参数：全部按基地独立冷却，升级提升效果并缩短冷却
 BM.Defense={
-    VerticalAboveCells=24, VerticalBelowCells=18, -- 相对基地地表的垂直覆盖范围（格）
-    Spike={DamageBase=12,DamageStep=6,KbSpeedCells=7,KbUpCells=5,RadiusBase=4.5,RadiusStep=0.3,CooldownBase=5,CooldownStep=0.5,MinCooldown=2.5},
-    Blast={DamageBase=24,DamageStep=12,RadiusBase=5.5,RadiusStep=0.5,CooldownBase=12,CooldownStep=1.4,MinCooldown=4.5},
-    Launch={DamageBase=6,DamageStep=3,UpSpeedBase=30,UpSpeedStep=3.5,PushSpeedBase=6,PushSpeedStep=0.8,StunSecondsBase=2.2,StunSecondsStep=0.25,RadiusBase=5,RadiusStep=0.4,CooldownBase=14,CooldownStep=1.5,MinCooldown=5},
-    Frost={SlowMulBase=0.35,SlowMulStep=0.04,MinSlowMul=0.15,SecondsBase=6,SecondsStep=1,RadiusBase=6,RadiusStep=0.5,CooldownBase=16,CooldownStep=1.5,MinCooldown=6},
+    VerticalAboveCells=8, VerticalBelowCells=4, -- 相对基地地表的垂直覆盖范围（格）
+    Spike={DamageBase=4,DamageStep=1.5,KbSpeedCells=4,KbUpCells=3,RadiusBase=2.2,RadiusStep=0.15,CooldownBase=10,CooldownStep=0.75,MinCooldown=6.5},
+    Blast={DamageBase=8,DamageStep=2,RadiusBase=2.8,RadiusStep=0.2,CooldownBase=22,CooldownStep=1.5,MinCooldown=14},
+    Launch={DamageBase=2,DamageStep=1,UpSpeedBase=16,UpSpeedStep=1.5,PushSpeedBase=2.5,PushSpeedStep=0.2,StunSecondsBase=0.8,StunSecondsStep=0.08,RadiusBase=2.8,RadiusStep=0.2,CooldownBase=24,CooldownStep=1.5,MinCooldown=16},
+    Frost={SlowMulBase=0.68,SlowMulStep=0.04,MinSlowMul=0.48,SecondsBase=3,SecondsStep=0.5,RadiusBase=3.2,RadiusStep=0.2,CooldownBase=22,CooldownStep=1.2,MinCooldown=15},
 }
 -- 村民商店样式：6×6 自绘网格，31/36 绿色羊毛翻页槽，悬停提示框，背包联动摆位。
 BM.ShopUI={
@@ -224,6 +237,7 @@ BM.ShopUI={
 -- ── 调试快捷键参数（仅调试权限生效） ─────────────────────────
 BM.Debug = {
     GoldAdd = 100,           -- 加夜烬快捷键单次增加的夜烬
+    SpeedMul = 5,            -- Ctrl+Alt+J 调试倍速：时间流速倍率
 }
 -- ── 怪物 AI：寻路 / 挖穿 / 垫方块 / 搭高 / 随身工具 ─────────
 -- 代价是"格"口径的整数权重：平走 10 ≈ 一格路；挖一格 = DigBaseCost + 方块血/DigHpDiv；

@@ -63,6 +63,15 @@ N.NatureScale = NatureScale
 function N.ResetNatureScale()
     natureScaleCache = nil
 end
+-- 末地拓展是否已加载：主世界末地传送门只有在添加了 _MCF_end 时才允许生成。
+-- 不能只看方块注册表（共享方块已挪到核心），直接 ping 拓展脚本的 mcf_ping 探针。
+local function EndExpansionLoaded()
+    if type(MCF_Target) ~= "function" or type(MCF_CallScript) ~= "function" then return false end
+    local target = MCF_Target("_mcf_end")
+    if type(target) ~= "string" or target == "" then return false end
+    local ok, ret = pcall(MCF_CallScript, target, -1, "mcf_ping", {}, false)
+    return ok and ret == true
+end
 -- 基地禁建区：血月筑城把基地占用的列区间交给框架，本模组建计划时先问一次。
 -- 计划在基地铺好之前就定列，所以框架只给几何；计划阶段把这些段整段当成已占用，
 -- 村庄 / 遗迹 / 矿井就不会落在房子和围墙上（实测 village_house 会把基地顶掉）。
@@ -562,6 +571,10 @@ local function BuildPlan(nat)
         occupied.underground[#occupied.underground + 1] = { keepOut[ki][1], keepOut[ki][2] }
     end
     local plan = {}
+-- 规则级全图上限：maxTotal 表示同一种结构在整张地图（跨所有群系分段）最多出多少座。
+-- 例：末地传送门配置 maxTotal=1，保证每局最多只刷一座。
+    local plannedByKey = {}
+    local endExpansion = EndExpansionLoaded()
     local skipped = 0
     local gated = 0
     local maxStructures = math.max(1, math.floor(tonumber(cfg.MaxStructures) or 256))
@@ -578,7 +591,11 @@ local function BuildPlan(nat)
             local rule = rules[ri]
             local key = (type(rule) == "table") and rule.structure or nil
             local def = (type(key) == "string") and structures[key] or nil
-            if def ~= nil then
+            local capTotal = (type(rule) == "table") and tonumber(rule.maxTotal) or nil
+            local plannedSoFar = (type(key) == "string") and (plannedByKey[key] or 0) or 0
+-- 末地传送门绑定末地拓展：未加载 _MCF_end 时整条规则跳过，不生成任何主世界传送门
+            local structureAllowed = (key ~= "end_portal") or endExpansion
+            if structureAllowed and def ~= nil and not (capTotal ~= nil and plannedSoFar >= capTotal) then
                 local ok, err = ValidateStructure(key, def)
                 if not ok then
                     WarnOnce("bad:" .. tostring(key), "invalid structure " .. tostring(key)
@@ -615,6 +632,9 @@ local function BuildPlan(nat)
                     end
                     local inst
                     for inst = 1, count do
+                        if capTotal ~= nil and (plannedByKey[key] or 0) >= capTotal then
+                            break
+                        end
                         local variants = def.variants
                         local vi = 1 + math.floor(
                             U().Noise01(si * 131 + inst, ri, salt + 101) * #variants)
@@ -898,6 +918,7 @@ local function BuildPlan(nat)
                                 entry.tunShaftChestLoot = RollLoot(entry, lootIdx)
                             end
                             plan[#plan + 1] = entry
+                            plannedByKey[key] = (plannedByKey[key] or 0) + 1
                             if mode == "surface" and type(st.surfaceType) == "table" then
                                 local c
                                 for c = col - half, col + half do
@@ -1746,6 +1767,252 @@ local function PlaceOne(nat, entry)
             end
         end
     end
+-- 通用地下石室：placement.chamber = { halfWidth=3, height=4, wall={...}, floor={...} }。
+-- 以蓝图底行为地面基准，在四周掏出一间封闭小石室（内净空 2*halfWidth+1 宽、height 高），
+-- 四周/顶/底用指定方块包边，蓝图本身（例如末地传送门 "-***-"）保持原样嵌在室内地面行。
+-- 只用于地下结构；地牢自带蓝图墙壁，不用它。
+    local chamber = placement.chamber
+    if mode == "underground" and type(chamber) == "table" then
+        local half = math.max(2, math.floor(tonumber(chamber.halfWidth) or 3))
+        local hgt = math.max(2, math.floor(tonumber(chamber.height) or 4))
+        local defsC = EnsureDefs()
+        local function PickChamberBlock(names, fallback)
+            local id = 0
+            if type(names) == "string" then names = { names } end
+            if type(names) == "table" then
+                local i
+                for i = 1, #names do
+                    local v = (type(defsC) == "table")
+                        and (tonumber(defsC[names[i]]) or 0) or 0
+                    if v > 0 then id = v break end
+                end
+            end
+            if id == 0 and fallback ~= nil then
+                if type(fallback) == "string" then
+                    id = (type(defsC) == "table")
+                        and (tonumber(defsC[fallback]) or 0) or 0
+                else
+                    id = tonumber(fallback) or 0
+                end
+            end
+            return id
+        end
+        local wallId = PickChamberBlock(chamber.wall, 0)
+        if wallId == 0 then
+            wallId = PickChamberBlock({ "cobbled_deepslate", "cobblestone" }, 0)
+        end
+        local floorId = PickChamberBlock(chamber.floor, wallId)
+        local ceilId = PickChamberBlock(chamber.ceiling, wallId)
+        if wallId > 0 and floorId > 0 and ceilId > 0 then
+            local topRow = baseRow - down * (hgt - 1)
+            local ceilRow = baseRow - down * hgt
+            local floorRow = baseRow + down
+            local halfOut = half + 1
+            local c, k
+-- 室内净空：除底行（蓝图所在行）中央留给 "-***-" 以外，其余全部清成空气
+            for k = 0, hgt - 1 do
+                local rr = baseRow - down * k
+                if rr >= 0 and rr < rows then
+                    for c = entry.col - half, entry.col + half do
+                        local clearThis = true
+                        if k == 0 and math.abs(c - entry.col) <= 2 then
+                            clearThis = false
+                        end
+                        if clearThis and c >= 0 and c < columns then
+                            final[Key(c, rr)] = { col = c, row = rr,
+                                kind = "air", pri = 8 }
+                        end
+                    end
+                end
+            end
+-- 顶 / 底 / 两侧墙，1 格厚封闭石室
+            if ceilRow >= 0 and ceilRow < rows then
+                for c = entry.col - halfOut, entry.col + halfOut do
+                    if c >= 0 and c < columns then
+                        final[Key(c, ceilRow)] = { col = c, row = ceilRow,
+                            kind = "block", id = ceilId, pri = 8 }
+                    end
+                end
+            end
+            if floorRow >= 0 and floorRow < rows then
+                for c = entry.col - halfOut, entry.col + halfOut do
+                    if c >= 0 and c < columns then
+                        final[Key(c, floorRow)] = { col = c, row = floorRow,
+                            kind = "block", id = floorId, pri = 8 }
+                    end
+                end
+            end
+            local sideCols = { entry.col - halfOut, entry.col + halfOut }
+            local si2
+            for si2 = 1, 2 do
+                local c = sideCols[si2]
+                if c >= 0 and c < columns then
+                    local r0 = ceilRow
+                    local r1 = floorRow
+                    if r0 > r1 then r0, r1 = r1, r0 end
+                    local rr
+                    for rr = r0, r1 do
+                        if rr >= 0 and rr < rows then
+                            final[Key(c, rr)] = { col = c, row = rr,
+                                kind = "block", id = wallId, pri = 8 }
+                        end
+                    end
+                end
+            end
+-- 石室底部的竖井坑：中间 width 宽往下空心 depth 格，最底层铺 bottomWidth 宽 magma。
+            local pit = chamber.pit
+            if type(pit) == "table" then
+                local pw = math.max(1, math.floor(tonumber(pit.width) or 3))
+                local pHalf = math.floor(pw / 2)
+                if pHalf > half then pHalf = half end
+                local bWidth = math.max(pw, math.floor(tonumber(pit.bottomWidth) or pw))
+                local bHalf = math.floor(bWidth / 2)
+                if bHalf > half then bHalf = half end
+                local pDepth = math.max(1, math.floor(tonumber(pit.depth) or 2))
+                local bottomName = pit.bottom or "lava"
+                local bottomId = PickChamberBlock(bottomName, 0)
+                if bottomId == 0 then
+                    bottomId = PickChamberBlock("lava", 0)
+                end
+                local pk, pc, off
+-- 上部空心井壁：中间 3 格清空气，两侧到最底层岩浆宽度外沿都补石壁
+                for pk = 1, pDepth do
+                    local rr = baseRow + down * pk
+                    if rr >= 0 and rr < rows then
+                        for pc = entry.col - pHalf, entry.col + pHalf do
+                            if pc >= 0 and pc < columns then
+                                final[Key(pc, rr)] = { col = pc, row = rr,
+                                    kind = "air", pri = 9 }
+                            end
+                        end
+                        for off = pHalf + 1, bHalf + 1 do
+                            local cL = entry.col - off
+                            local cR = entry.col + off
+                            if cL >= 0 and cL < columns then
+                                final[Key(cL, rr)] = { col = cL, row = rr,
+                                    kind = "block", id = floorId, pri = 9 }
+                            end
+                            if cR >= 0 and cR < columns then
+                                final[Key(cR, rr)] = { col = cR, row = rr,
+                                    kind = "block", id = floorId, pri = 9 }
+                            end
+                        end
+                    end
+                end
+-- 最底层：bottomWidth 宽（默认 5 格）铺岩浆，左右各 1 格石壁封边
+                local lavaRow = baseRow + down * (pDepth + 1)
+                if bottomId > 0 and lavaRow >= 0 and lavaRow < rows then
+                    for pc = entry.col - bHalf, entry.col + bHalf do
+                        if pc >= 0 and pc < columns then
+                            final[Key(pc, lavaRow)] = { col = pc, row = lavaRow,
+                                kind = "block", id = bottomId, pri = 10 }
+                        end
+                    end
+                end
+                local cLWall = entry.col - bHalf - 1
+                local cRWall = entry.col + bHalf + 1
+                if cLWall >= 0 and cLWall < columns then
+                    final[Key(cLWall, lavaRow)] = { col = cLWall, row = lavaRow,
+                        kind = "block", id = floorId, pri = 9 }
+                end
+                if cRWall >= 0 and cRWall < columns then
+                    final[Key(cRWall, lavaRow)] = { col = cRWall, row = lavaRow,
+                        kind = "block", id = floorId, pri = 9 }
+                end
+            end
+        end
+    end
+-- 通用地下结构入口：placement.entrance = { x=1, frame="mossy_cobblestone",
+--   ladder=true, frameSpan=1 }。从指定蓝图列 x 的地表往下直挖到蓝图顶行（打通屋顶），
+--   沿井壁铺梯子到室内地面上一格，地表留一个小井架作为可发现入口。
+--   dungeon 用它：地牢本体仍在地表以下，玩家从地表井口沿梯子下去进入石室。
+    local entranceCfg = placement.entrance
+    if mode == "underground" and type(entranceCfg) == "table"
+        and entranceCfg.enabled ~= false then
+        local sc = entry.col + (tonumber(entranceCfg.x) or 0)
+        local surf = surfaceAt[sc]
+        local ceilRow = baseRow - down * (height - 1)
+        if sc >= 0 and sc < columns and surf ~= nil and surf >= 0 and surf < rows
+            and ((down > 0 and surf < ceilRow) or (down < 0 and surf > ceilRow)) then
+-- 先整体打通竖井：地表一行到蓝图顶行全部变空气（顶行是屋顶，打通后直接进室内）
+            local r = surf
+            while r >= 0 and r < rows do
+                final[Key(sc, r)] = { col = sc, row = r, kind = "air", pri = 9 }
+                if r == ceilRow then break end
+                r = r + down
+            end
+-- 梯子：从井口一直铺到室内地面上一格，保证玩家能下去也能爬回来。
+-- bottomOffset 默认 1（蓝图底行是地板，梯子停在地板上一格）；
+-- 带 chamber 的蓝图（末地传送门）底行是室内站立行，配 bottomOffset=0 停在底行。
+            local defsL = EnsureDefs()
+            local ladderId = (type(defsL) == "table")
+                and (tonumber(defsL["ladder"]) or 0) or 0
+            if entranceCfg.ladder ~= false and ladderId > 0 then
+                local bo = tonumber(entranceCfg.bottomOffset)
+                if bo == nil then bo = 1 end
+                if bo < 0 then bo = 0 end
+                local bottomLadder = baseRow - down * bo
+                local rr = surf
+                local guard = 0
+                while rr >= 0 and rr < rows and guard < rows do
+                    guard = guard + 1
+                    final[Key(sc, rr)] = { col = sc, row = rr,
+                        kind = "block", id = ladderId, pri = 10 }
+                    if rr == bottomLadder then break end
+                    rr = rr + down
+                    if (down > 0 and rr > bottomLadder)
+                        or (down < 0 and rr < bottomLadder) then break end
+                end
+            end
+-- 地表井架：默认 3 格宽（两柱 + 顶梁），比矿井的 5 格木架小，不抢眼
+            local frame = nil
+            if type(entranceCfg.frame) == "string" and entranceCfg.frame ~= "" then
+                local defsF = EnsureDefs()
+                local fid = (type(defsF) == "table")
+                    and (tonumber(defsF[entranceCfg.frame]) or 0) or 0
+                if fid > 0 then frame = { id = fid } end
+            end
+            if frame == nil then
+                frame = resolved["M"] or resolved["#"] or resolved["S"]
+            end
+            if type(frame) == "table" and (tonumber(frame.id) or 0) > 0 then
+                local span = math.max(1, math.floor(
+                    tonumber(entranceCfg.frameSpan) or 1))
+                local posts = { sc - span, sc + span }
+                local pi, k
+                for pi = 1, #posts do
+                    local c = posts[pi]
+                    for k = 0, 1 do
+                        local rr = surf - down * k
+                        if c >= 0 and c < columns and rr >= 0 and rr < rows then
+                            final[Key(c, rr)] = { col = c, row = rr,
+                                kind = "block", id = frame.id, pri = 9 }
+                        end
+                    end
+                end
+                local beamRow = surf - down * 2
+                if beamRow >= 0 and beamRow < rows then
+                    local c
+                    for c = sc - span, sc + span do
+                        if c >= 0 and c < columns then
+                            final[Key(c, beamRow)] = { col = c, row = beamRow,
+                                kind = "block", id = frame.id, pri = 9 }
+                        end
+                    end
+                end
+            end
+            entry.customEntrancePlaced = surf
+            entry.customEntranceCol = sc
+            if type(st.surfaceType) == "table" then
+                local span = math.max(1, math.floor(
+                    tonumber(entranceCfg.frameSpan) or 1))
+                local c
+                for c = sc - span, sc + span do
+                    if c >= 0 and c < columns then st.surfaceType[c] = 0 end
+                end
+            end
+        end
+    end
     -- 下界岩向地下延伸：底行碎块把本列地表往下 1~2 格也换成下界岩
     if mode == "surface" then
         local rubble = resolved["b"]
@@ -1936,6 +2203,10 @@ local function PlaceOne(nat, entry)
                 .. tostring(entry.col + (tonumber(entry.shaftX) or 0))
                 .. "," .. tostring(entry.entrancePlaced)
         end
+    end
+    if entry.customEntrancePlaced ~= nil then
+        shaftNote = shaftNote .. " entrance=" .. tostring(entry.customEntranceCol)
+            .. "," .. tostring(entry.customEntrancePlaced)
     end
     if entry.tunL ~= nil then
         shaftNote = shaftNote .. " tunnels=" .. tostring(entry.tunL)

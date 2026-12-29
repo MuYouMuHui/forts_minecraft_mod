@@ -980,6 +980,19 @@ function E.Explode(opts)
         and type(MCFPlayers.Roster) == "function" then
         local okAll, records = MCF_Invoke(MCFPlayers.Roster)
         if okAll and type(records) == "table" then
+            -- 玩家投掷的 TNT / 火焰弹不伤队友（仍可伤自己；僵尸 TNT 不在此列）
+            local ownerPid = math.floor(tonumber(opts.ownerPid) or 0)
+            local noFriendlyFire = (kind == "tnt" or kind == "fire_charge") and ownerPid > 0
+            local ownerTeam = 0
+            if noFriendlyFire then
+                for i = 1, #records do
+                    local rr = records[i]
+                    if type(rr) == "table" and tonumber(rr.playerId) == ownerPid then
+                        ownerTeam = tonumber(rr.teamId) or 0
+                        break
+                    end
+                end
+            end
             local V = MCFPlayers.Vitals
             local sender = (type(V) == "table" and type(V.SendHit) == "function") and V.SendHit or nil
             local frame = 0
@@ -1027,6 +1040,10 @@ function E.Explode(opts)
                         local dxBox = math.max(0, math.abs(dx) - bodyHalfW)
                         local dist = math.sqrt(dxBox * dxBox + dyBox * dyBox)
                         if dist <= radius then
+                            local targetTeam = tonumber(rec.teamId) or 0
+                            if noFriendlyFire and ownerTeam > 0 and pid ~= ownerPid and targetTeam == ownerTeam then
+                                KBLog("  p" .. tostring(pid) .. " FRIENDLY SKIP")
+                            else
                             local falloff = 1 - 0.7 * (dist / radius)
                             local dmg = math.floor(maxDamage * falloff + 0.5)
                             if dmg < 1 then dmg = 1 end
@@ -1059,6 +1076,7 @@ function E.Explode(opts)
                                 MCF_Invoke(sender, pid, dmg, hitSource, frame, kbText)
                             else
                                 KBLog("  p" .. tostring(pid) .. " NO SENDER, hit dropped")
+                            end
                             end
                         else
                             KBLog(string.format(

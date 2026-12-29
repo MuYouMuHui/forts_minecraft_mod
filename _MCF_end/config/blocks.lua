@@ -47,6 +47,8 @@ local BLOCKS = {
     { name = "crying_obsidian", sprite = "MCFE_BLOCK_CRYING_OBSIDIAN", hardness = 50.0,
         resistance = 1200.0, material = "stone", tool = "pickaxe", tier = 5,
         drop = "crying_obsidian" },
+-- 刷怪笼 / 龙蛋 / 末地传送门框架（空 / 带眼）：改由核心 _MCF 始终注册，
+-- 这样没启用末地拓展时主世界地牢与传送门也能正常显示，不在本表重复登记。
 }
 -- 暴露到全局：dofile 的返回值不可靠，脚本入口会退回到这个同名全局
 MCF_END_BLOCKS = BLOCKS

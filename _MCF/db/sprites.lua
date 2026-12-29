@@ -100,6 +100,10 @@ local EXTRA_BLOCK_SPRITES = {
     { "MCF_BLOCK_TNT", "/ui/block/tnt.png" },
 -- 火把：世界方块贴图，物品图标走下方 ITEM_SPRITES
     { "MCF_BLOCK_TORCH", "/ui/block/torch.png" },
+-- 主世界地牢 / 末地传送门 / 龙蛋所需方块（核心始终登记，不依赖末地拓展）
+    { "MCF_BLOCK_DRAGON_EGG", "/ui/block/dragon_egg.png" },
+    { "MCF_BLOCK_END_PORTAL_FRAME", "/ui/block/end_portal_frame.png" },
+    { "MCF_BLOCK_END_PORTAL_FRAME_EYE", "/ui/block/end_portal_frame_eye.png" },
 }
 for _, entry in ipairs(EXTRA_BLOCK_SPRITES) do
     RegisterSprite(entry[1], entry[2])
@@ -209,6 +213,8 @@ local ITEM_SPRITES = {
     "ladder",
 -- 皮革 / 下界砖：平面材料图标
     "leather", "nether_brick",
+-- 末影之眼：末地传送门框架镶嵌所需的物品图标
+    "ender_eye",
 }
 for i = 1, #ITEM_SPRITES do
     local itemName = ITEM_SPRITES[i]
@@ -414,6 +420,8 @@ local ICON_BLOCKS = {
     "sand", "glass", "cobweb", "slime_block", "brewing_stand",
 -- 冰：可放置方块，物品图标要等距立方体
     "ice", "pumpkin", "melon", "jack_o_lantern",
+-- 主世界地牢 / 末地传送门 / 龙蛋的等距方块图标（核心始终登记）
+    "dragon_egg", "end_portal_frame", "end_portal_frame_eye",
 -- 浅层矿
     "coal_ore", "copper_ore", "iron_ore", "gold_ore",
     "redstone_ore", "lapis_ore", "diamond_ore", "emerald_ore",

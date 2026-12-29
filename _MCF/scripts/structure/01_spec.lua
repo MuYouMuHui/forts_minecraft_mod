@@ -99,6 +99,7 @@ function Structure.Normalize(spec)
         minGap = math.max(0, math.floor(tonumber(placement.minGap) or 0)),
         mirror = placement.mirror ~= false,
         clamp = placement.clamp == true,
+        atCenter = placement.atCenter == true,
         rowBand = placement.rowBand,
 -- 群系白名单（写群系 key）：只在这些群系里落点；不写 = 全维度
         biomes = (type(placement.biomes) == "table" and #placement.biomes > 0)

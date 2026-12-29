@@ -387,7 +387,7 @@ function Grid.Input.OnKey(key, down)
         Grid.Input.nightDebugHeld = false
         return true
     end
--- Ctrl+Alt+1..6：血月筑城调试（加夜烬 / 跳阶段 / 进血月 / 清怪 / 召 Boss / 升满商店）
+-- Ctrl+Alt+1..8 + J：血月筑城调试（加夜烬 / 跳阶段 / 进血月 / 清怪 / 召 Boss / 升满商店 / 天数 -1 / 天数 +1 / 5 倍时间流速）
 -- 仅调试权限生效；写共享状态全部走共同事件，按住去抖同 F8。
     local bmDebugKeys = {
         { id = "bm_debug_gold", cmd = "gold" },
@@ -396,6 +396,9 @@ function Grid.Input.OnKey(key, down)
         { id = "bm_debug_clear", cmd = "clear" },
         { id = "bm_debug_boss", cmd = "boss" },
         { id = "bm_debug_max", cmd = "max" },
+        { id = "bm_debug_day_dec", cmd = "daydec" },
+        { id = "bm_debug_day_inc", cmd = "dayinc" },
+        { id = "bm_debug_speed", cmd = "speed" },
     }
     local bmHeld = Grid.Input.bmDebugHeld
     for i = 1, #bmDebugKeys do

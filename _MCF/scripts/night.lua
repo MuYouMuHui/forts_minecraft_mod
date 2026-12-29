@@ -1,8 +1,8 @@
 -- scripts/night.lua —— 黑夜机制（24 小时昼夜循环 + 物理光 + 月相 + 日月 + 天空盒）
 -- 设计要点：
---   · 24 小时制：每秒推进 3 游戏分钟（25 帧/秒 ≈ 8.33 帧 = 1 游戏分钟）；1 小时 = 60 分钟 = HourFrames 帧
---     （默认 500 帧 = 20 秒），一整天 24×20 = 480 秒（8 分钟）；
---     相位只由共同帧号 data.mcfFrame、共同锚点 data.mcfNightAnchor 与调试偏移 data.mcfNightDebugOffset 决定。
+--   · 通常模式 24 小时制：每秒推进 3 游戏分钟（1 小时默认 HourFrames=500 帧）；
+--     血月筑城模式阶段与时钟严格绑定：06:00-18:00 备战（15 游戏分/秒），18:00-06:00 黑夜（5 游戏分/秒）；
+--     血月阶段的时间直接由共享阶段 phaseTotal/phaseLeft 推导，全端一致。
 --   · 起床战争模式：昼夜冻结在 12:00 正午（不随时间流逝、不受调试偏移影响），天空固定白昼色，且不显示右上角时钟 HUD；
 --   · 黑幕本体在 _MCF_world 方块模块（随视野分块与方块同帧渲染），本脚本只负责算透明度、
 --     调试光亮区并输出 mcf_night_mask_state 给方块模块读取。
@@ -231,49 +231,44 @@ local function SampleClock(hour)
     if br == nil then br, bg, bb = ar, ag, ab end
     return d, ar + (br - ar) * u, ag + (bg - ag) * u, ab + (bb - ab) * u
 end
+-- 血月筑城阶段时钟：prep 06:00->18:00，night/bloodmoon 18:00->06:00；非血月局返回 nil
+local function BloodmoonPhaseHour()
+    if type(data) == "table" and data.mcfMode ~= nil and tostring(data.mcfMode) ~= "bloodmoon" then return nil end
+    local B = (type(Grid) == "table") and Grid.Bloodmoon or nil
+    if type(B) ~= "table" or type(B.Shared) ~= "function" then return nil end
+    local okS, st = pcall(B.Shared, false)
+    if not okS or type(st) ~= "table" then return nil end
+    local phase = st.phase
+    local total = tonumber(st.phaseTotal) or 0
+    local left = tonumber(st.phaseLeft) or 0
+    local prog = 0
+    if total > 0 then
+        prog = (total - left) / total
+        if prog < 0 then prog = 0 elseif prog > 1 then prog = 1 end
+    end
+    if phase == "prep" then return 6 + prog * 12 end
+    if phase == "night" or phase == "bloodmoon" then return (18 + prog * 12) % 24 end
+    return 6
+end
 -- 当前帧在 24 小时制中的连续小时（0 <= h < HoursPerDay）；无锚点返回 nil
 local function ClockHourFloat(frame)
     local hours = tonumber(Num("HoursPerDay", DEFAULTS.HoursPerDay))
     if hours == nil or hours <= 0 then hours = 24 end
     local hourFrames = tonumber(Num("HourFrames", DEFAULTS.HourFrames))
     if hourFrames == nil or hourFrames <= 0 then hourFrames = 500 end
+-- 起床战争：时间冻结在 12:00 正午（不随帧推进，也不受调试偏移影响）
+    if BedwarsFrozen() then return BEDWARS_FROZEN_HOUR end
+-- 血月筑城：时钟完全由共享阶段驱动，不依赖自然锚点与调试偏移
+    local bmH = BloodmoonPhaseHour()
+    if bmH ~= nil then return bmH end
     local anchor = tonumber(N.anchor)
     local f = tonumber(frame)
     if anchor == nil or f == nil then return nil end
--- 起床战争：时间冻结在 12:00 正午（不随帧推进，也不受调试偏移影响）
-    if BedwarsFrozen() then return BEDWARS_FROZEN_HOUR end
     local period = hours * hourFrames
     local t = (f - anchor) % period
     if t < 0 then t = t + period end
     local start = tonumber(Num("StartHour", DEFAULTS.StartHour)) or 0
     local shift = tonumber(N.debugHourOffset) or 0
-    -- 血月高压阶段：视觉时钟走 18:00 -> 次日 06:00 弧线（红月从升起落到下坠），不改共享时钟数据，
-    -- 保证血月红天空、黑幕、星星与红月特效不依赖血月阶段开始时的自然时刻（防落在白天导致红月消失）。
-    if BloodmoonActive ~= nil then
-        local okB, active = pcall(BloodmoonActive)
-        if okB and active == true then
-            local B = (type(Grid) == "table") and Grid.Bloodmoon or nil
-            if type(B) == "table" and type(B.Shared) == "function" then
-                local okS, st = pcall(B.Shared, false)
-                if okS and type(st) == "table" then
-                    local total = tonumber(st.phaseTotal) or 0
-                    local left = tonumber(st.phaseLeft) or 0
-                    local prog = 0
-                    if total > 0 then
-                        prog = (total - left) / total
-                        if prog < 0 then prog = 0 elseif prog > 1 then prog = 1 end
-                    end
-                    -- 血月天亮过渡段：03:30 -> 07:00 平滑推进，红月西沉与天色变亮同步
-                    if st.bmDawnUntil ~= nil then
-                        return (3.5 + prog * 3.5) % 24
-                    end
-                    -- 高压段走 18:00 -> 03:30，末端衔接天亮过渡段
-                    return (18 + prog * 9.5) % 24
-                end
-            end
-            return 18
-        end
-    end
     local h = (start + t / hourFrames + shift) % hours
     if h < 0 then h = h + hours end
     return h
@@ -1247,11 +1242,10 @@ function N.MaskState()
         local ratio = tonumber(Num("BloodSkyTop", DEFAULTS.BloodSkyTop)) or DEFAULTS.BloodSkyTop
         if type(Grid) == "table" and type(Grid.Bloodmoon) == "table" and type(Grid.Bloodmoon.Shared) == "function" then
             local okB, stB = pcall(Grid.Bloodmoon.Shared, false)
-            if okB and type(stB) == "table" and stB.bmDawnUntil ~= nil then
-                local tTot = tonumber(stB.phaseTotal) or 1
-                local tLeft = tonumber(stB.phaseLeft) or 0
-                local tp = math.max(0, math.min(1, (tTot - tLeft) / math.max(1, tTot)))
-                ratio = ratio * (1 - tp)
+            if okB and type(stB) == "table" and stB.phase == "bloodmoon" then
+                -- 05:00-06:00 最后一小时平滑收掉红色夜空顶带，06:00 切入备战无硬切线
+                local hb = (frameNow ~= nil) and ClockHourFloat(frameNow) or nil
+                if hb ~= nil and hb >= 5 and hb < 6 then ratio = ratio * (6 - hb) end
             end
         end
         if ratio > 0.01 then skyTop = ratio end
@@ -1327,7 +1321,10 @@ local SKY_DEFAULTS = {
 local SKY_ZERO = { 0, 0, 0 }
 -- 特效缓存：天空底色 1 个 id + 星星按贴图块多 id（复用同一份静态星星特效）；循环动画持续播放，不随时钟档位重建
 -- mode = "anim"（主世界 288 帧循环）/ "flat"（无锚点 day / 下界 / 末地固定色）
-local skyFx = { id = nil, key = nil, mode = nil, cx = nil, cy = nil, startStep = nil, lastFrame = nil, lastStep = nil }
+local skyFx = { id = nil, key = nil, mode = nil, cx = nil, cy = nil, layer = 0, startStep = nil, lastFrame = nil, lastStep = nil }
+-- 天空换色尾迹层：旧层先留在场景中，等新层渲染数帧后再取消，避免换色瞬间露出底色
+local SKY_TRAIL_FRAMES = 3 -- 旧天空层延迟取消的显示帧数
+local skyTrail = {} -- 延迟回收的旧天空层 { id, layer, frames }
 -- 血月红色夜空叠层（画在天空底色之前，星星之后）
 local BLOOD_SKY_FILE = "effects/mcf_night_sky_blood.lua"
 local bloodSkyFx = { id = nil, cx = nil, cy = nil }
@@ -1457,9 +1454,9 @@ local function FxPath(rel)
     return rel
 end
 -- 生成一个特效精灵（失败返回 nil）
-local function FxSpawn(file, x, y)
+local function FxSpawn(file, x, y, z)
     if type(SpawnEffectEx) ~= "function" then return nil end
-    local ok, id = MCF_Invoke(SpawnEffectEx, FxPath(file), { x = x, y = y, z = 0 }, { x = 0, y = 1, z = 0 })
+    local ok, id = MCF_Invoke(SpawnEffectEx, FxPath(file), { x = x, y = y, z = z or 0 }, { x = 0, y = 1, z = 0 })
     if ok and id ~= nil and id ~= 0 then return id end
     return nil
 end
@@ -1467,6 +1464,31 @@ end
 local function FxCancel(id)
     if id == nil or id == 0 then return end
     if type(CancelEffect) == "function" then MCF_Invoke(CancelEffect, id) end
+end
+-- 把旧天空层加入延迟回收队列
+local function RetireSkyFx(id, layer)
+    if id == nil or id == 0 then return end
+    skyTrail[#skyTrail + 1] = { id = id, layer = layer or 0, frames = SKY_TRAIL_FRAMES }
+end
+-- 每个显示帧推进回收队列，倒计时归零后取消旧天空层
+local function StepSkyTrail()
+    if #skyTrail == 0 then return end
+    local keep = {} -- 仍需保留的旧天空层
+    for i = 1, #skyTrail do
+        local rec = skyTrail[i]
+        rec.frames = rec.frames - 1
+        if rec.frames <= 0 then
+            FxCancel(rec.id)
+        else
+            keep[#keep + 1] = rec
+        end
+    end
+    skyTrail = keep
+end
+-- 立即取消所有延迟回收的旧天空层
+local function FlushSkyTrail()
+    for i = 1, #skyTrail do FxCancel(skyTrail[i].id) end
+    skyTrail = {}
 end
 local function LogSky(msg)
     if type(Util) == "table" and type(Util.LogBoth) == "function" then
@@ -1484,6 +1506,7 @@ local function ClearStarFx()
 end
 -- 隐藏天空盒与星星层特效（本来就没有时零开销）
 function N.HideSky()
+    FlushSkyTrail()
     if skyFx.id ~= nil then
         FxCancel(skyFx.id)
         skyFx.id = nil
@@ -1495,6 +1518,7 @@ function N.HideSky()
     bloodSkyFx.cx, bloodSkyFx.cy = nil, nil
     skyFx.key, skyFx.mode = nil, nil
     skyFx.cx, skyFx.cy = nil, nil
+    skyFx.layer = 0
     skyFx.startStep = nil
     skyFx.lastFrame, skyFx.lastStep = nil, nil
     ClearStarFx()
@@ -1513,6 +1537,7 @@ function N.UpdateSky(frame, timeDelta)
         N.HideSky()
         return
     end
+    StepSkyTrail()
     local GG = (type(Grid) == "table") and Grid.Grid or nil
     local cell = (type(GG) == "table") and tonumber(GG.cellSize) or nil
     local cols, rows = 0, 0
@@ -1535,11 +1560,13 @@ function N.UpdateSky(frame, timeDelta)
         end
         local newId = FxSpawn(file or (SKY_FX_PREFIX .. key .. ".lua"), cx, cy)
         if newId ~= nil then
+            FlushSkyTrail()
             FxCancel(skyFx.id)
             skyFx.id = newId
             skyFx.key = key
             skyFx.mode = "flat"
             skyFx.cx, skyFx.cy = cx, cy
+            skyFx.layer = 0
             skyFx.startStep = nil
             skyFx.lastFrame, skyFx.lastStep = nil, nil
             ClearStarFx()
@@ -1578,19 +1605,24 @@ function N.UpdateSky(frame, timeDelta)
     end
     if needSpawn then
         local file = string.format("effects/mcf_skyc_%02d.lua", SKY_BUCKET_FILE[bucket + 1] or 0)
-        local newId = FxSpawn(file, cx, cy)
+        local oldId, oldLayer = skyFx.id, skyFx.layer or 0
+-- 新层放到与旧层不同的深度层：旧层在前台时新层预建在底层，并存数帧后再回收旧层
+        local newLayer = 0
+        if oldId ~= nil then newLayer = 1 - oldLayer end
+        local newId = FxSpawn(file, cx, cy, newLayer)
         if newId ~= nil then
-            FxCancel(skyFx.id)
+            if oldId ~= nil then RetireSkyFx(oldId, oldLayer) end
             skyFx.id = newId
             skyFx.key = key
             skyFx.mode = "anim"
             skyFx.cx, skyFx.cy = cx, cy
             skyFx.size = spanSize
+            skyFx.layer = newLayer
             skyFx.lastFrame, skyFx.lastStep = frame, bucket
         end
     elseif skyFx.cx ~= nil and (skyFx.cx ~= cx or skyFx.cy ~= cy) then
         if type(SetEffectPosition) == "function" then
-            local okM, found = MCF_Invoke(SetEffectPosition, skyFx.id, { x = cx, y = cy, z = 0 })
+            local okM, found = MCF_Invoke(SetEffectPosition, skyFx.id, { x = cx, y = cy, z = skyFx.layer or 0 })
             if not okM or found == false then
                 skyFx.id = nil
                 skyFx.key = nil
@@ -1949,12 +1981,7 @@ function N.UpdateCelestials(frame)
         local y = horizonY - arcH * math.sin(math.pi * u)
         return x, y
     end
-    -- 血月红月弧线：高压段与过渡段均按 12 小时弧推进，过渡段 03:30->07:00 让红月在西侧自然落山
-    local bmDawnTrans = false
-    if type(Grid) == "table" and type(Grid.Bloodmoon) == "table" and type(Grid.Bloodmoon.Shared) == "function" then
-        local okB, stB = pcall(Grid.Bloodmoon.Shared, false)
-        bmDawnTrans = (okB and type(stB) == "table" and stB.bmDawnUntil ~= nil) or false
-    end
+    -- 血月红月弧线：18:00 -> 06:00 全夜按 12 小时弧推进，06:00 红月落山即切回白天
     local blood = (CelOpt("BloodSun") ~= false) and BloodmoonActive()
     if blood then
         CancelRec(sunFx)

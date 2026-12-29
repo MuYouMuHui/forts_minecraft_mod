@@ -1197,6 +1197,37 @@ do
         sprite = "MCF_ICON_HEAVY_CORE",
         description = "合成重锤的稀有核心。",
     }
+-- 主世界地牢 / 末地传送门 / 龙窝物品：方块本体已挪到核心 _MCF 始终注册，
+-- 这里无条件定义物品，不依赖可选拓展 _MCF_end 是否启用（末地组里的同名条目
+-- 会在 ApplyDimItems 中因 items[name] ~= nil 自动跳过，不重复注册）。
+    Items["dragon_egg"] = {
+        label = "龙蛋",
+        maxStack = 64,
+        category = "block",
+        sprite = "MCF_ICON_DRAGON_EGG",
+        description = "末地主空岛龙窝正中的龙蛋。",
+    }
+    Items["end_portal_frame"] = {
+        label = "末地传送门框架",
+        maxStack = 64,
+        category = "block",
+        sprite = "MCF_ICON_END_PORTAL_FRAME",
+        description = "未镶嵌末影之眼的传送门框架。",
+    }
+    Items["end_portal_frame_eye"] = {
+        label = "末地传送门框架（末影之眼）",
+        maxStack = 64,
+        category = "block",
+        sprite = "MCF_ICON_END_PORTAL_FRAME_EYE",
+        description = "镶嵌了末影之眼的末地传送门框架。",
+    }
+    Items["ender_eye"] = {
+        label = "末影之眼",
+        maxStack = 64,
+        category = "item",
+        sprite = "MCF_ICON_ENDER_EYE",
+        description = "末地传送门框架需要放置的末影之眼。",
+    }
 -- 下界 / 末地维度方块物品（_MCF_nether、_MCF_end 的方块掉落物）
 -- ★ 只有对应维度拓展真的注册了方块之后才挂进物品表。
 --   这两个拓展的方块 / 贴图（MCFN_* / MCFE_*、MCF_ICON_*）都在它们自己的模组里，
@@ -1272,6 +1303,10 @@ do
                 { "end_rod", "末地烛", "会发光、可朝任意方向摆放的烛台。" },
 -- 哭泣的黑曜石也由末地拓展注册（只装末地时仍能挖到对应物品）
                 { "crying_obsidian", "哭泣的黑曜石", "会渗出紫色泪痕的黑曜石，钻石镐才挖得动。" },
+                { "dragon_egg", "龙蛋", "末地主空岛龙窝正中的龙蛋。" },
+                { "end_portal_frame", "末地传送门框架", "未镶嵌末影之眼的传送门框架。" },
+                { "end_portal_frame_eye", "末地传送门框架（末影之眼）", "镶嵌了末影之眼的末地传送门框架。" },
+                { "ender_eye", "末影之眼", "末地传送门框架需要放置的末影之眼。", "item", "MCF_ICON_ENDER_EYE" },
             },
         },
     }

@@ -265,11 +265,45 @@ function B.BloodmoonEvery()
     if v < 1 then v = 5 end
     return v
 end
--- 备战时长（秒）
+-- 血月时钟配置：06:00-18:00 白天备战，18:00-06:00 黑夜；两侧时长由整点跨度与推进速度推导
+function B.ClockConfig()
+    local cfg = B.Config()
+    local c = (type(cfg) == "table" and type(cfg.Clock) == "table") and cfg.Clock or {} -- 时钟参数
+    local dayStart = tonumber(c.DayStartHour) or 6
+    local dayEnd = tonumber(c.DayEndHour) or 18
+    local dayRate = tonumber(c.DayMinutesPerSecond) or 15
+    local nightRate = tonumber(c.NightMinutesPerSecond) or 5
+    if dayStart < 0 then dayStart = dayStart % 24 end
+    if dayEnd < 0 then dayEnd = dayEnd % 24 end
+    dayStart = dayStart % 24
+    dayEnd = dayEnd % 24
+    if dayRate <= 0 then dayRate = 15 end
+    if nightRate <= 0 then nightRate = 5 end
+    local daySpan = (dayEnd - dayStart) % 24
+    if daySpan <= 0 then daySpan = 12 end
+    local nightSpan = 24 - daySpan
+    return {
+        dayStart = dayStart, dayEnd = dayEnd,
+        dayMinutesPerSecond = dayRate, nightMinutesPerSecond = nightRate,
+        daySeconds = daySpan * 60 / dayRate,
+        nightSeconds = nightSpan * 60 / nightRate,
+    }
+end
+-- 备战时长（秒）：严格等于 06:00-18:00 按白天速度走完的时间（默认 48 秒）
 function B.PrepSeconds()
-    local v = B.DetailNumber("prep", "DefaultPrepSeconds", 180)
-    if v < 30 then v = 30 end
-    return v
+    return B.ClockConfig().daySeconds
+end
+-- 黑夜时长（秒）：严格等于 18:00-06:00 按夜晚速度走完的时间（默认 144 秒）
+function B.NightSeconds()
+    return B.ClockConfig().nightSeconds
+end
+-- 白天阵亡等待复活秒数（06:00-18:00 备战阶段，默认 10 秒）
+function B.DayRespawnSeconds()
+    local cfg = B.Config()
+    local r = (type(cfg) == "table" and type(cfg.Respawn) == "table") and cfg.Respawn or {} -- 复活配置
+    local sec = tonumber(r.DaySeconds) or 10
+    if sec < 1 then sec = 1 end
+    return sec
 end
 function B.Formation()
     return B.DetailString("formation", "DefaultFormation", "coop")

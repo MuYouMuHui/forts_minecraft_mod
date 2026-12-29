@@ -125,9 +125,10 @@ function Bridge.Defs()
 -- 液体种类：渲染层按它选静态贴图与厚度档
                 liquid = def.liquid,
 -- 是否整格不透明（液体 / 整格实心且不是玻璃、树叶）：不透明格后面不用画矿洞岩石背景
-                opaque = (def.liquid ~= nil)
+-- background = true 的方块贴图有透明区域，仍要在其后铺矿洞背景垫底
+                opaque = def.background ~= true and ((def.liquid ~= nil)
                     or (def.solid == true and (tonumber(def.solidHeight) or 1) >= 0.99
-                        and def.material ~= "glass" and def.category ~= "leaves"),
+                        and def.material ~= "glass" and def.category ~= "leaves")),
             }
         end
     end
