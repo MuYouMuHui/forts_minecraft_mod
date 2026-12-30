@@ -385,9 +385,11 @@ function JEI.Refresh()
         return true
     end)
 end
--- 图鉴格子的附魔遮罩：只画当前物品页，时钟独立推进
+-- 图鉴格子的附魔遮罩：只画当前物品页，时钟独立推进；glint 开关关闭时直接跳过
 function JEI.RefreshGlint(timeDelta)
     if not JEI.built or JEI.visible ~= true or JEI.view ~= "items" then return end
+    local s = JEI.settings or {}
+    if s.glint ~= true then return end
     if type(__MCF_SCOPE.EnchGlintPaint) ~= "function" then return end
     JEI.glintClock = __MCF_SCOPE.EnchGlintNow(timeDelta)
     local counter = JEI.glintClock * 60

@@ -281,10 +281,15 @@ function JEI.LessItem(a, b)
     if ra ~= rb then return ra < rb end
     return tostring(a.item or "") < tostring(b.item or "")
 end
--- 图鉴收录所有物品。
+-- 图鉴收录判断：按配置决定是否收录附魔书，再查物品可用性。
 function JEI.ItemVisible(def)
     if type(def) ~= "table" then return false end
     local item = def.item
+    local s = JEI.settings or JEI.ApplySettings()
+    if s.showEnchBooks == false and type(item) == "string"
+        and string.find(item, "^ench_book_", 1) ~= nil then
+        return false
+    end
     if type(item) == "string" and type(MCFItems) == "table"
         and type(MCFItems.IsAvailable) == "function" then
         return MCFItems.IsAvailable(item) == true
