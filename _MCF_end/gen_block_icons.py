@@ -62,6 +62,7 @@ FLAT_PAD = 4
 #    {side=, top=, front=}        逐面指定（front = 屏幕左边那块，side = 右边）
 #    {"flat": "路径"}            不做立方体，直接把贴图缩放居中（植物 / 小物件）
 #    {"rod": "路径"}             细杆：按"瘦高的等距棱柱"渲，用贴图里的固有色
+#    {"nearest": "路径"}         不做立方体：现成的 32x32 等距图最近邻放大到 64x64
 #    geom = {half=, top=, edge=}  该条单独覆盖几何比例（默认用文件头的常量）
 #
 #  ★ 有独立顶面贴图的方块（紫珀柱）一定要把 top 指过去，
@@ -92,15 +93,8 @@ ICONS = {
     "crying_obsidian": "ui/block/crying_obsidian.png",
     # 新增末地 / 地牢物品
     "dragon_egg": "ui/block/dragon_egg.png",
-    "end_portal_frame": {
-        "side": "ui/block/end_portal_frame_side.png",
-        "top": "ui/block/end_portal_frame_top.png",
-    },
-    "end_portal_frame_eye": {
-        "side": "ui/block/end_portal_frame_eye.png",
-        "front": "ui/block/end_portal_frame_eye.png",
-        "top": "ui/block/end_portal_frame_top.png",
-    },
+    # 末地传送门框架：物品图标直接用桌面现成的 32x32 等距图，最近邻放大到 64x64
+    "end_portal_frame": {"nearest": "ui/block/invicon_end_portal_frame.png"},
 }
 
 
@@ -265,6 +259,19 @@ def main():
     made = 0
     missing = []
     for name, spec in sorted(ICONS.items()):
+        # 最近邻直放：现成的等距小图按整数倍放大到 SIZE（不裁内边距、不做立方体）
+        if isinstance(spec, dict) and spec.get("nearest"):
+            src = abspath(spec["nearest"])
+            if src is None or not os.path.isfile(src):
+                missing.append((name, src))
+                continue
+            icon = load_tex(src).resize((SIZE, SIZE), Image.NEAREST)
+            dst = os.path.join(ICON_DIR, name + ".png")
+            icon.save(dst)
+            made += 1
+            print("icon %-20s -> %s (nearest)" % (name, os.path.relpath(dst, ROOT)))
+            continue
+
         # 平面图标单独一条分支：只认 {"flat": 路径}
         if isinstance(spec, dict) and spec.get("flat"):
             src = abspath(spec["flat"])

@@ -1,6 +1,6 @@
 -- 末地贴图登记：末地专属 8 张 128×128 PNG（末地石 / 砖 / 紫珀 / 紫颂 / 末地烛 /
--- 哭泣的黑曜石），文件在 _MCF_end/ui/block/ 下；另有 end_portal_frame_top.png /
--- end_portal_frame_side.png 只喂给 gen_block_icons.py 渲图标（不参与世界渲染）。
+-- 哭泣的黑曜石），文件在 _MCF_end/ui/block/ 下；另有 invicon_end_portal_frame.png
+-- 只喂给 gen_block_icons.py 出末地传送门框架物品图标（不参与世界渲染）。
 -- 刷怪笼 / 龙蛋 / 末地传送门框架与末影之眼已挪到核心 _MCF/db/sprites.lua 始终登记。
 dofile(path .. "/sid.lua")
 -- 贴图根目录：必须在任何可能改动 path 的调用之前冻结

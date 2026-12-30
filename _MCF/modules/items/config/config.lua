@@ -1212,14 +1212,7 @@ do
         maxStack = 64,
         category = "block",
         sprite = "MCF_ICON_END_PORTAL_FRAME",
-        description = "未镶嵌末影之眼的传送门框架。",
-    }
-    Items["end_portal_frame_eye"] = {
-        label = "末地传送门框架（末影之眼）",
-        maxStack = 64,
-        category = "block",
-        sprite = "MCF_ICON_END_PORTAL_FRAME_EYE",
-        description = "镶嵌了末影之眼的末地传送门框架。",
+        description = "末地传送门框架。",
     }
     Items["ender_eye"] = {
         label = "末影之眼",
@@ -1304,8 +1297,7 @@ do
 -- 哭泣的黑曜石也由末地拓展注册（只装末地时仍能挖到对应物品）
                 { "crying_obsidian", "哭泣的黑曜石", "会渗出紫色泪痕的黑曜石，钻石镐才挖得动。" },
                 { "dragon_egg", "龙蛋", "末地主空岛龙窝正中的龙蛋。" },
-                { "end_portal_frame", "末地传送门框架", "未镶嵌末影之眼的传送门框架。" },
-                { "end_portal_frame_eye", "末地传送门框架（末影之眼）", "镶嵌了末影之眼的末地传送门框架。" },
+                { "end_portal_frame", "末地传送门框架", "末地传送门框架。" },
                 { "ender_eye", "末影之眼", "末地传送门框架需要放置的末影之眼。", "item", "MCF_ICON_ENDER_EYE" },
             },
         },

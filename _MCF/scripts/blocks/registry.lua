@@ -916,7 +916,7 @@ if Blocks.byName["jack_o_lantern"] == nil then
         drop = "jack_o_lantern",
     })
 end
--- 主世界自然结构依赖的方块：末地传送门框架（带眼） / 龙蛋。
+-- 主世界自然结构依赖的方块：末地传送门框架 / 龙蛋。
 -- 以前放在可选拓展 _MCF_end 里，玩家没启用末地拓展时主世界结构会全部回退成
 -- 黑曜石 / 深板岩原石；挪到核心并在表尾追加，保证总是注册且不打乱旧存档 id。
 -- 末地拓展启用后仍会按同名幂等注册（AutoRegister 直接返回已有 id）。
@@ -950,23 +950,6 @@ if Blocks.byName["end_portal_frame"] == nil then
         background = true,
         explosionProof = true,
         drop = "end_portal_frame",
-    })
-end
-if Blocks.byName["end_portal_frame_eye"] == nil then
-    Blocks.AutoRegister({
-        name = "end_portal_frame_eye",
-        sprite = "MCF_BLOCK_END_PORTAL_FRAME_EYE",
-        hardness = 50.0,
-        resistance = 1200.0,
-        material = "stone",
-        category = "block",
-        tool = "pickaxe",
-        tier = 5,
-        solid = true,
-        solidHeight = 1,
-        background = true,
-        explosionProof = true,
-        drop = "end_portal_frame_eye",
     })
 end
 -- 接线到统一注册器 ----------------------------------------------------------
