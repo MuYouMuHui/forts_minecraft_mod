@@ -615,7 +615,8 @@ function __MCF_SCOPE.V.InFront(dx, face, unit)
     return (dx * face) >= -eps
 end
 -- 鼠标左键分流用的目标预判。
-function __MCF_SCOPE.V.MeleeTarget(actor)  -- 身前最近的可打击目标（无则 nil）
+-- aimOnly=true 时只认鼠标实际点在身体框附近的目标（头顶/身旁生物不抢挖掘）。
+function __MCF_SCOPE.V.MeleeTarget(actor, aimOnly)  -- 身前最近的可打击目标（无则 nil）
     if type(actor) ~= "table" then return nil end
     local s = __MCF_SCOPE.V.settings
     if type(s) ~= "table" then return nil end
@@ -647,6 +648,27 @@ function __MCF_SCOPE.V.MeleeTarget(actor)  -- 身前最近的可打击目标（�
         myTeam = tonumber(GetLocalTeamId())
     end
     local selfPid = tonumber(actor.playerId)
+    local aimFlag = (aimOnly == true)
+    local aimUp = 1
+    if type(MCFActors) == "table" and type(MCFActors.Control) == "table" then
+        aimUp = (tonumber(MCFActors.Control.UpSign) == -1) and -1 or 1
+    end
+    local bodyCfg = (type(MCFActors) == "table" and type(MCFActors.Config) == "table") and MCFActors.Config or {}
+    local aimHalfW = (tonumber(bodyCfg.bodyHalfWidth) or 0.2) * unit
+    local aimBodyH = (tonumber(bodyCfg.bodyHeight) or 1.75) * unit
+    local aimTol = unit * 0.35
+    local mobAimTol = unit * 0.65
+    local function PlayerAimed(ox, oy)
+        if not aimFlag or mx == nil or my == nil then return true end
+        local d = (my - oy) * aimUp
+        if d < -aimTol or d > aimBodyH + aimTol then return false end
+        return math.abs(mx - ox) <= aimHalfW + aimTol
+    end
+    local function MobAimed(c)
+        if not aimFlag or mx == nil or my == nil then return true end
+        if type(c) ~= "table" or c.aimDist2 == nil then return false end
+        return c.aimDist2 <= mobAimTol * mobAimTol
+    end
     local best, bestScore = nil, nil
     for i = 1, #list do
         local other = list[i]
@@ -665,7 +687,8 @@ function __MCF_SCOPE.V.MeleeTarget(actor)  -- 身前最近的可打击目标（�
 -- 测试假人不看队伍（它可能被刷在同队侧），其余一律按敌我过滤
 -- 敌我判定统一走 V.IsHostile（饥饿游戏按 8 阵营，其余按引擎同一边）
                 and (other.isTestDummy == true or s.friendlyFire == true
-                    or __MCF_SCOPE.V.IsHostile(pid, __MCF_SCOPE.V.TargetTeam(pid, other), myTeam)) then
+                    or __MCF_SCOPE.V.IsHostile(pid, __MCF_SCOPE.V.TargetTeam(pid, other), myTeam))
+                and PlayerAimed(ox, oy) then
                 local dx, dy = ox - ax, oy - ay
                 local dist = math.sqrt(dx * dx + dy * dy)
 -- 和 V.Attack 完全一致的规则：只认鼠标那一侧的目标，身后的一律不算。
@@ -701,7 +724,7 @@ function __MCF_SCOPE.V.MeleeTarget(actor)  -- 身前最近的可打击目标（�
                 if MCFPlayers ~= nil and type(MCFPlayers.AttackBlocked) == "function" then
                     blocked = MCFPlayers.AttackBlocked(ax, ay, c.x, c.y)
                 end
-                if blocked == nil then
+                if blocked == nil and MobAimed(c) then
                     local score = c.aimDist2 or (c.dist * c.dist)
                     if score == nil or (mx == nil and c.aimDist2 == nil) then
                         local tx, ty = c.x - mx, c.y - my

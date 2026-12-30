@@ -526,7 +526,7 @@ function MCFActors.Update(frame)
             local attackNearbyMob = false
             if ctl.mcfLeftMouseDown == true and MCFPlayers ~= nil and MCFPlayers.Vitals ~= nil
                 and type(MCFPlayers.Vitals.MeleeTarget) == "function" then
-                local okT, mobId = MCF_Invoke(MCFPlayers.Vitals.MeleeTarget, ctl)
+                local okT, mobId = MCF_Invoke(MCFPlayers.Vitals.MeleeTarget, ctl, true)
                 if okT and mobId ~= nil then
                     attackNearbyMob = true
                     local fNow = __MCF_SCOPE.State.sharedFrame or 0

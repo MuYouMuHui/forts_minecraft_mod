@@ -141,14 +141,29 @@ function M.FactionOf(pid)  -- 饥饿游戏的阵营号（1..8）
     if count < 2 then count = 2 end
     return (math.floor(pid) % count) + 1
 end
+-- 血月筑城当前对局形态（coop / versus）；读共同详情，缺省按默认合作
+local function BloodmoonFormation()
+    if type(Grid) == "table" and type(Grid.Bloodmoon) == "table"
+        and type(Grid.Bloodmoon.Formation) == "function" then
+        local ok, f = MCF_Invoke(Grid.Bloodmoon.Formation)
+        if ok and type(f) == "string" and f ~= "" then return f end
+    end
+    local d = M.Detail()
+    if type(d.formation) == "string" and d.formation ~= "" then return d.formation end
+    return "coop"
+end
 -- 敌我判定（唯一入口）
 -- teamA / teamB 是引擎 teamId（可能为 nil）；pidA / pidB 是玩家编号。
 -- 饥饿游戏：只看阵营（同阵营 = 友好）；
+-- 血月筑城合作模式：所有队伍互为友军（仅对抗模式区分敌我）；
 -- 其它模式：沿用引擎的"同一边 = 友好"（teamId % MAX_SIDES 相同）。
 function M.Hostile(pidA, teamA, pidB, teamB)
     if M.Is(M.ID_HUNGER) then
         if pidA == nil or pidB == nil then return true end
         return M.FactionOf(pidA) ~= M.FactionOf(pidB)
+    end
+    if M.Is(M.ID_BLOODMOON) and BloodmoonFormation() ~= "versus" then
+        return false
     end
     local a, b = tonumber(teamA), tonumber(teamB)
     if a == nil or b == nil or a <= 0 or b <= 0 then return false end
@@ -346,13 +361,21 @@ function M.Evaluate(roster)  -- 返回胜方 teamId（0 = 本模式不判定，�
             if ok and type(winner) == "number" then return winner end
         end
     end
+-- 血月筑城：终局（合作到点随机一队 / 合作全灭 / 对抗仅剩一队）由血月状态给出胜方
+    if M.Is(M.ID_BLOODMOON) then
+        if type(Grid.Bloodmoon) == "table" and type(Grid.Bloodmoon.Evaluate) == "function" then
+            local ok, winner = MCF_Invoke(Grid.Bloodmoon.Evaluate, roster)
+            if ok and type(winner) == "number" then return winner end
+        end
+    end
     return 0
 end
 -- 本模式的胜负判定是否"独占"（true = 返回 0 也表示"还没结束"，
 -- 不许退回引擎的"队伍全灭"通用判定）。
 -- 起床战争必须独占：一队暂时全死但床还在 → 他们会复活，不能判负。
+-- 血月筑城必须独占：合作模式不同队伍互为友军，不能按单队团灭提前结算。
 function M.Authoritative()
-    return M.Is(M.ID_BEDWARS)
+    return M.Is(M.ID_BEDWARS) or M.Is(M.ID_BLOODMOON)
 end
 -- ===== 模式化物品名 / 简介 =================================================
 -- 需求：同一件物品在不同玩法模式下叫不同的名字。

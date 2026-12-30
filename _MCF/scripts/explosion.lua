@@ -1041,7 +1041,17 @@ function E.Explode(opts)
                         local dist = math.sqrt(dxBox * dxBox + dyBox * dyBox)
                         if dist <= radius then
                             local targetTeam = tonumber(rec.teamId) or 0
-                            if noFriendlyFire and ownerTeam > 0 and pid ~= ownerPid and targetTeam == ownerTeam then
+                            local sameSide = false
+                            if ownerTeam > 0 and targetTeam > 0 then
+                                if targetTeam == ownerTeam then
+                                    sameSide = true
+                                elseif type(Grid) == "table" and type(Grid.Mode) == "table"
+                                    and type(Grid.Mode.SameTeam) == "function" then
+                                    local okSame, same = MCF_Invoke(Grid.Mode.SameTeam, ownerPid, ownerTeam, pid, targetTeam)
+                                    if okSame and same == true then sameSide = true end
+                                end
+                            end
+                            if noFriendlyFire and pid ~= ownerPid and sameSide then
                                 KBLog("  p" .. tostring(pid) .. " FRIENDLY SKIP")
                             else
                             local falloff = 1 - 0.7 * (dist / radius)

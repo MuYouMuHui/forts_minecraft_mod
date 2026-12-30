@@ -658,7 +658,7 @@ function MCFActors.OnKey(key, down)
             end
             local hasTarget = false
             if type(V.MeleeTarget) == "function" then
-                local okT, got = MCF_Invoke(V.MeleeTarget, me)
+                local okT, got = MCF_Invoke(V.MeleeTarget, me, blockName ~= "")
                 if okT and got ~= nil then hasTarget = true end
             end
             if blockName == "" or hasTarget then

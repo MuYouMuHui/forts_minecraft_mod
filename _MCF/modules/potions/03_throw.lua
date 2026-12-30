@@ -230,7 +230,17 @@ function PT.ImpactShared(ownerPid, base, kind, x, y, frame, dim)
 -- 范围内的着火一律扑灭：原版喷溅药水落点内的火都会灭，
 -- 与是否被效果命中、是否同队都无关（友伤开关只管加减益效果）。
                         if PT.Extinguish(keys[i]) > 0 then hit = hit + 1 end
-                        local sameTeam = (ownerTeam ~= nil and tonumber(rec.teamId) == ownerTeam)
+                        local recTeam = tonumber(rec.teamId)
+                        local sameTeam = false
+                        if ownerTeam ~= nil and recTeam ~= nil then
+                            if recTeam == ownerTeam then
+                                sameTeam = true
+                            elseif type(Grid) == "table" and type(Grid.Mode) == "table"
+                                and type(Grid.Mode.SameTeam) == "function" then
+                                local okSame, same = MCF_Invoke(Grid.Mode.SameTeam, ownerPid, ownerTeam, tonumber(keys[i]) or 0, recTeam)
+                                if okSame and same == true then sameTeam = true end
+                            end
+                        end
                         if affectAllies or not sameTeam then
                             if PT.GrantEffects(rec, v, base, frame, scale, ownerPid) then hit = hit + 1 end
                         end

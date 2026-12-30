@@ -319,7 +319,8 @@ function B.CleanupMobs()
     end
     return n
 end
--- 终局落地：停止计时 / 关闭商店 / 清场，并记录胜方（对抗模式）
+-- 终局落地：停止计时 / 关闭商店 / 清场，并记录胜方
+-- winnerTeam 缺省时随机挑一支在线参战队伍（合作模式多队同胜/失败时的引擎结算方）
 function B.FinishMatch(st, phase, winnerTeam)
     if st == nil or st.finished == true then return false end
     local cfg = B.Config()
@@ -327,6 +328,9 @@ function B.FinishMatch(st, phase, winnerTeam)
     st.finished = true
     st.phase = phase
     st.winnerTeam = tonumber(winnerTeam)
+    if st.winnerTeam == nil or st.winnerTeam <= 0 then
+        st.winnerTeam = B.PickFinishTeam()
+    end
     local sec = (phase == "victory") and (tonumber(phases.Victory) or 25)
         or (tonumber(phases.Defeat) or 20)
     st.phaseTotal = Frames(sec)
@@ -339,7 +343,7 @@ function B.FinishMatch(st, phase, winnerTeam)
     if type(Grid.BloodmoonShop) == "table" and type(Grid.BloodmoonShop.Close) == "function" then
         pcall(Grid.BloodmoonShop.Close, true)
     end
-    B.Log("finish phase=" .. tostring(phase) .. " winner=" .. tostring(winnerTeam))
+    B.Log("finish phase=" .. tostring(phase) .. " winner=" .. tostring(st.winnerTeam))
     return true
 end
 local function PlayableTeam(team)
@@ -391,6 +395,38 @@ function B.PlayerStatus()
         end
     end
     return byTeam, total, alive
+end
+-- 终局随机胜方：从当前在线参战队伍里随机挑一支（按队伍号排序后确定性抽取）
+function B.PickFinishTeam()
+    local byTeam = B.PlayerStatus()
+    local teams = {}
+    for team, slot in pairs(byTeam) do
+        if type(slot) == "table" and (tonumber(slot.total) or 0) > 0 and PlayableTeam(team) then
+            teams[#teams + 1] = tonumber(team)
+        end
+    end
+    table.sort(teams)
+    if #teams == 0 then teams = { 1, 2 } end
+    local idx = 1
+    if #teams > 1 then
+        if type(MCFRandPool) == "table" and type(MCFRandPool.TakeInt) == "function" then
+            idx = MCFRandPool.TakeInt(1, #teams)
+        elseif type(GetRandomInteger) == "function" then
+            local ok, v = pcall(GetRandomInteger, 1, #teams, "MCF bloodmoon finish team")
+            if ok and tonumber(v) ~= nil then idx = math.floor(tonumber(v)) end
+        end
+    end
+    if idx < 1 then idx = 1 end
+    if idx > #teams then idx = #teams end
+    return teams[idx]
+end
+-- 规则模块胜方查询：终局已定则返回 st.winnerTeam（0 = 尚未结束）
+function B.Evaluate(roster)
+    local st = B.Shared(false)
+    if st == nil or st.finished ~= true then return 0 end
+    local w = tonumber(st.winnerTeam) or 0
+    if w > 0 then return w end
+    return 0
 end
 -- 胜负判定：白天等待 10 秒复活不参与结算；合作看夜晚全灭；对抗仅剩一队存活才分胜负
 function B.EvaluateOutcome()
