@@ -153,7 +153,7 @@ end
 local BLOCK_SPECS = {
     { name = "enchanting_table", label = "附魔台", labelEn = "Enchanting Table",
       labelRu = "Стол зачарований", hardness = 5.0, resistance = 1200.0,
-      material = "stone", tool = "pickaxe", tier = 1,
+      material = "stone", tool = "pickaxe", tier = 1, background = true,
       sprite = "MCFE_BLOCK_ENCHANTING_TABLE",
       description = "右键放入装备与青金石，消耗经验等级随机附魔。"
           .. "周围 2 格内的书架越多，可选的词条等级越高（上限 15 个）。",
@@ -163,7 +163,7 @@ local BLOCK_SPECS = {
           .. " на случайные чары. Чем больше книжных полок в радиусе 2 клеток, тем выше уровень (до 15)." },
     { name = "anvil", label = "铁砧", labelEn = "Anvil", labelRu = "Наковальня",
       hardness = 5.0, resistance = 1200.0,
-      material = "stone", tool = "pickaxe", tier = 1,
+      material = "stone", tool = "pickaxe", tier = 1, background = true,
       sprite = "MCFE_BLOCK_ANVIL",
       description = "左格放装备、右格放附魔书或同类装备：附魔书添加词条，"
           .. "同类装备合并词条并修复耐久。每次消耗经验等级。",
@@ -207,6 +207,7 @@ local function RegisterBlocks()
                 tool = spec.tool,
                 tier = spec.tier,
                 solid = true,
+                background = spec.background,
                 drop = spec.name,
             } })
             if type(ret) == "table" and ret.ok == true then

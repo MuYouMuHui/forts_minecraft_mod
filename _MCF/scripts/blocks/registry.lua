@@ -527,14 +527,15 @@ local EXTRA_BLOCKS = {
 -- 普通箱子：单格，不会像原版那样和旁边的箱子拼成大箱子。
 -- 木制 -> 默认工具是斧；右键打开 27 格存储界面。
     { id = 43, name = "chest", sprite = "MCF_BLOCK_CHEST",
-      hardness = 2.5, material = "dirt", category = "functional", tool = "axe" },
+      hardness = 2.5, material = "dirt", category = "functional", tool = "axe",
+      background = true },
 -- 末影箱：外观是石头质感，内容按玩家各自独立的一份仓库（不随方块放置位置变化）。
 -- 掉落方块本身；拆掉不会清空仓库（仓库存在玩家一侧，见 _MCF_world 的 EnderState）。
 -- 爆炸抗性 22.5 为原版数值：TNT（阈值 12）与火焰弹（阈值 3）都炸不掉。
     { id = 44, name = "ender_chest", sprite = "MCF_BLOCK_ENDER_CHEST",
       hardness = 2.5, resistance = 22.5, explosionProof = true,
       material = "stone", category = "functional",
-      tool = "pickaxe", tier = 1 },
+      tool = "pickaxe", tier = 1, background = true },
 -- 水 / 岩浆：静态液体方块（不会流动扩散）。
 -- solid=false：人物和掉落物直接穿过；不可挖、无掉落。
     { id = 46, name = "water", sprite = "MCF_BLOCK_WATER",
@@ -649,6 +650,7 @@ Blocks.AutoRegister({
     category = "functional",
     tool = "pickaxe",
     tier = 0,
+    background = true,
     drop = "brewing_stand",
 })
 -- 床：16 色 × 头/脚 × 2 个朝向 = 64 种方块
@@ -973,6 +975,7 @@ local function BlockSink(rec)
         solid = rec.solid,
 -- 碰撞体高度（1 = 整格；0.5 = 半格）；外部模组不写就是整格
         solidHeight = rec.solidHeight,
+        background = rec.background,
         category = rec.category,
         drop = rec.drop,
         grass = rec.grass,
