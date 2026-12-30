@@ -529,19 +529,9 @@ function __MCF_SCOPE.WB.DropCursor(actor, count)
     local key = string.format("wb:%s:%s:%s",
         tostring(actor.playerId or actor.id), tostring(__MCF_SCOPE.WB.dropSeq),
         tostring(cursor.item))
+-- 工作台面板里丢东西：方向固定用人物当前朝向（= 打开面板前最后的朝向），
+-- 不再按鼠标世界坐标算 —— 面板开着时鼠标在界面上，方向会乱指甚至丢在脚边。
     local vx, vy = (actor.facing or 1) * unit * 6, up * unit * 1.0
-    if type(MCFActors) == "table" and type(MCFActors.MouseWorldRaw) == "function" then
-        local ok2, wx, wy = MCF_Invoke(MCFActors.MouseWorldRaw)
-        if ok2 and wx ~= nil and wy ~= nil and actor.x ~= nil then
-            local dx, dy = wx - actor.x, wy - actor.y
-            local len = math.sqrt(dx * dx + dy * dy)
-            if len >= unit * 0.5 then
-                local speed = unit * 4.2
-                vx = dx / len * speed
-                vy = dy / len * speed + up * unit * 0.36
-            end
-        end
-    end
     local dropX, dropY = actor.x, actor.y + up * unit * 1.45
     if type(MCFActors) ~= "table" or type(MCFActors.BroadcastDrop) ~= "function" then
         return false

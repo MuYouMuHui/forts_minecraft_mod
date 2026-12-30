@@ -450,21 +450,11 @@ function __MCF_SCOPE.ThrowToWorld(actor, item, n, dur, ench)
     local key = string.format("drop:%s:%s:%s",
         tostring(actor.playerId or actor.id), tostring(__MCF_SCOPE.UI.dropSeq),
         tostring(item))
+-- 背包 / 装备面板里丢东西：方向固定用人物当前朝向（= 打开面板前最后的朝向）。
+-- 不能拿鼠标世界坐标算方向：面板开着时鼠标在界面上，换算到世界里常落在人物
+-- 脚下或身后，东西会丢在脚边马上又被捡回来；面板打开期间 aim 已停（见
+-- 04_movement 的 uiOpen），所以 actor.facing 正好就是打开面板前的朝向。
     local vx, vy = (actor.facing or 1) * unit * 6, up * unit * 1.0
-    if type(MCFActors.MouseWorldRaw) == "function" then
-        local ok2, wx, wy = MCF_Invoke(MCFActors.MouseWorldRaw)
-        if ok2 and wx ~= nil and wy ~= nil and actor.x ~= nil then
-            local dx, dy = wx - actor.x, wy - actor.y
-            local len = math.sqrt(dx * dx + dy * dy)
-            local minLen = unit * 0.5
-            if len >= minLen then
--- 鼠标在人物脚下时不丢方向（除零 + 手感差）
-                local speed = unit * 4.2
-                vx = dx / len * speed
-                vy = dy / len * speed + up * unit * 0.36
-            end
-        end
-    end
     local dropX, dropY = actor.x, actor.y + up * unit * 1.45
     local durValue = tonumber(dur)  -- BroadcastDrop 第 9 参 = 掉落保留的耐久
     local ok, spawned = MCF_Invoke(MCFActors.BroadcastDrop, item, n,
