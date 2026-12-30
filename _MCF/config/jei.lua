@@ -9,7 +9,7 @@ MCFActors.Settings.JEI = {
     enabled = true, -- 总开关：false = 完全不出现
     tooltips = true, -- 悬停显示物品名 + 说明
     debug = false, -- 诊断日志：物品 / 配方数量、点击结果、提示框构建失败
-    showEnchBooks = false, -- 物品列表是否收录附魔书（ench_book_*）
+    showEnchBooks = true, -- 物品列表是否收录附魔书（ench_book_*）
     glint = false, -- 物品列表格子的附魔闪光遮罩开关
 -- 作弊模式：开着的时候 JEI 变成"点击取物"——左键拿 1 个、Shift+左键拿一组、
 -- 右键物品看配方表。游戏内按 **Ctrl+J** 切换开/关，每局开局重置回这里的值；

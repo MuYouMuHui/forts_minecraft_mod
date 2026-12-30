@@ -55,7 +55,7 @@ JEI.DEFAULTS = {
     enabled = true,
     tooltips = true,
     debug = false,
-    showEnchBooks = false, -- 物品列表是否收录附魔书（ench_book_*）
+    showEnchBooks = true, -- 物品列表是否收录附魔书（ench_book_*）
     glint = false, -- 物品列表格子的附魔闪光遮罩开关
     -- 作弊模式三件套（config/jei.lua 可覆盖）：初始开关 / 允许的模式 / 解锁模组。
     -- 生效 = 开关打开（游戏内 Ctrl+J 切换，每局开局重置回这里的值）**且**
