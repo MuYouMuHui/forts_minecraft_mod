@@ -57,8 +57,7 @@ local BOOK_IDS = {
     "depth_strider", "frost_walker", "soul_speed", "swift_sneak",
     "density", "breach", "wind_burst",
 }
--- 物品图标：三叉戟 + 39 本附魔书
-RegisterSprite("MCF_ICON_TRIDENT", "/ui/item/trident.png")
+-- 物品图标：39 本附魔书（三叉戟图标已由核心模组 _MCF/db/sprites.lua 注册，避免同名重复）
 local bookCount, bookOk = #BOOK_IDS, 0
 local i
 for i = 1, bookCount do

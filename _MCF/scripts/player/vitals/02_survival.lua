@@ -1208,19 +1208,9 @@ function __MCF_SCOPE.V.ApplyKnockback(pid, dir, damage, frame, liftOverride, spe
         return false
     end
     local actor = __MCF_SCOPE.LocalActorByPid(tonumber(pid))
-    if actor == nil then
-        if MCF_KB_DEBUG == true and type(LogToFile) == "function" then
-            MCF_Invoke(LogToFile, "[MCF:KB] ApplyKB FAIL no actor pid=" .. tostring(pid))
-        end
-        return false
-    end
+    if actor == nil then return false end
     local v = __MCF_SCOPE.V.Get(actor)
-    if v == nil or v.dead then
-        if MCF_KB_DEBUG == true and type(LogToFile) == "function" then
-            MCF_Invoke(LogToFile, "[MCF:KB] ApplyKB FAIL dead/void pid=" .. tostring(pid))
-        end
-        return false
-    end
+    if v == nil or v.dead then return false end
     local Control = MCFActors and MCFActors.Control or nil
     if type(Control) ~= "table" or type(Control.ApplyKnockback) ~= "function" then
         if MCF_KB_DEBUG == true and type(LogToFile) == "function" then

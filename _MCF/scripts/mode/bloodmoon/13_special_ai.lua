@@ -318,6 +318,7 @@ function B.SkeletonApproach(rec, def, px, py, f, unit, kc, scfg)
     local dir = (dx >= 0) and 1 or -1
     if math.abs(dx) > unit * 0.05 then rec.facing = dir end
     local step = math.max(0.2, tonumber(kc.speed) or 1) * unit / (B.FPS or 25)
+    local up = B.UpSign()
     rec.anim = def.anims.walk
     local steppedByPlan = false
     local c, r = B.FeetCell(rec.x, rec.y)

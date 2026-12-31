@@ -25,7 +25,7 @@
 -- 同一开关也输出爆炸破坏的对账行：DESTRUCT SEND（权威端发了一条）/
 -- DESTRUCT LOCAL（权威端本机结算了几格）/ DESTRUCT APPLY（共同事件在各端
 -- 应用了几格）/ DESTRUCT skip duplicate（重发被去重）。
-MCF_KB_DEBUG = true
+MCF_KB_DEBUG = false
 MCF_KB_VER = "kb4"   -- 日志里的代码版本标记：EXPL 行没有 ver=kb4 = 加载的不是这份代码
 -- （kb4 = 火焰弹数值调整：伤害 +2 / 范围 x1.5 / 击退 x1.3；kb3 = 爆炸破坏共同事件）
 MCFExplosion = MCFExplosion or {}

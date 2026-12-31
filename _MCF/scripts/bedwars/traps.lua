@@ -159,6 +159,8 @@ function T.LocalMineSpeedMul()
 end
 -- 对单个人物施加风暴吹飞（只对本机模拟的 actor 有效；各端在同一物理帧调用，不经过异步事件队列）
 local function ApplyBlowToPid(pid, cx, tx, cfg, unit)
+    local selfPid = SelfPid()
+    if selfPid ~= nil and tonumber(pid) ~= selfPid then return end
     local dx = (tonumber(tx) or cx) - cx
     local away = (dx >= 0) and 1 or -1
     local speed = tonumber(cfg.speedCells) or 16

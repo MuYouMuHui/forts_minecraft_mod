@@ -262,7 +262,7 @@ function Cleanup() -- 清理本机对象，原世界检查点由框架处理
 end
 -- 客户端加入：把事件交给本地名称映射，只影响本机 UI
 function OnClientJoined(clientId, details)
-    local P = rawget(_G, "MCFPlayers")
+    local P = MCFPlayers
     if type(P) == "table" and type(P.ClientMap) == "table"
         and type(P.ClientMap.OnJoined) == "function" then
         MCF_Invoke(P.ClientMap.OnJoined, clientId, details)
@@ -270,7 +270,7 @@ function OnClientJoined(clientId, details)
 end
 -- 客户端离开：清理本地名称映射中的旧绑定
 function OnClientLeft(clientId, teamId)
-    local P = rawget(_G, "MCFPlayers")
+    local P = MCFPlayers
     if type(P) == "table" and type(P.ClientMap) == "table"
         and type(P.ClientMap.OnLeft) == "function" then
         MCF_Invoke(P.ClientMap.OnLeft, clientId, teamId)
@@ -278,7 +278,7 @@ function OnClientLeft(clientId, teamId)
 end
 -- 客户端换队：更新本地名称映射的候选槽位
 function OnClientChangedTeam(clientId, teamIdFrom, teamIdTo)
-    local P = rawget(_G, "MCFPlayers")
+    local P = MCFPlayers
     if type(P) == "table" and type(P.ClientMap) == "table"
         and type(P.ClientMap.OnChangedTeam) == "function" then
         MCF_Invoke(P.ClientMap.OnChangedTeam, clientId, teamIdFrom, teamIdTo)

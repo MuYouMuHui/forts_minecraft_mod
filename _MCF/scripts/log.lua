@@ -618,23 +618,23 @@ local function TagWide(wide, mark)
     if headWide == nil then return wide end
     return JoinWide(headWide, wide)
 end
--- 宽串整段拼接：分隔符也必须是宽串，拼不出来返回 nil 交给窄出口
+-- 宽串整段拼接：全部元素都是 towstring 生成的原生 wstring，逐段用 .. 连接
+-- （LuaPlus 的 table.concat 不认 wstring 会报 string expected, got wstring；不用伪 UTF-16 窄字节串）
 local function ConcatWide(parts)
     local count = #parts
     if count == 0 then return nil end
     if count == 1 then return parts[1] end
     local sep = ToWideText("\n")
     if sep == nil then return nil end
--- 先试一次 table.concat：宽串走不通时逐段拼，任何一段失败就整批交给窄出口
-    local okConcat, merged = MCF_Invoke(table.concat, parts, sep)
-    if okConcat and merged ~= nil then return merged end
     local acc = parts[1]
     local i
     for i = 2, count do
         local piece = parts[i]
-        local okJoin, joined = MCF_Invoke(function() return acc .. sep .. piece end)
-        if not okJoin or joined == nil then return nil end
-        acc = joined
+        if piece ~= nil and acc ~= nil then
+            local okJoin, joined = MCF_Invoke(function() return acc .. sep .. piece end)
+            if not okJoin or joined == nil then return nil end
+            acc = joined
+        end
     end
     return acc
 end
@@ -727,7 +727,9 @@ local function EmitBatch(wideParts, asciiParts, toFile, useWide)
 -- 只有"宽文件出口"的环境：ASCII 逐字节补 0 就是合法宽串
     if sink == nil then
         if toFile == true and EngineLogFileW ~= nil then
-            local okF, retF = MCF_Invoke(EngineLogFileW, AsciiToWide(payload))
+            local widePayload = ToWideText(payload)
+            if widePayload == nil then return false end
+            local okF, retF = MCF_Invoke(EngineLogFileW, widePayload)
             return okF and retF ~= false
         end
         return false
@@ -776,7 +778,7 @@ function LOG.CacheFlush()
             if wide ~= nil then
                 lineWide = TagWide(wide, mark)
             elseif lineAscii ~= nil then
-                lineWide = AsciiToWide(lineAscii)
+                lineWide = ToWideText(lineAscii)
             end
         end
         if item.file == true then
@@ -848,7 +850,9 @@ local function EmitLine(full, toFile, mark)
         sink = EngineLogFile
 -- 只有"宽文件出口"的环境：ASCII 逐字节补 0 就是合法宽串
         if sink == nil and EngineLogFileW ~= nil then
-            local okFileW, retFileW = MCF_Invoke(EngineLogFileW, AsciiToWide(lineAscii))
+            local wideLine = ToWideText(lineAscii)
+            if wideLine == nil then return false end
+            local okFileW, retFileW = MCF_Invoke(EngineLogFileW, wideLine)
             if okFileW and retFileW ~= false then return true end
             return false
         end
