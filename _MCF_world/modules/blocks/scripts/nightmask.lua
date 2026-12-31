@@ -15,7 +15,7 @@ local RK = MCFBlocks.Rock
 local NM = {}
 MCFBlocks.NightMask = NM
 NM.PREFIX = "mcfb_night_"
-NM.HARD_MAX_RECTS = 256
+NM.HARD_MAX_RECTS = 512
 NM.HARD_MAX_TILE_CELLS = 256
 NM.MAX_LIGHTS = 8
 NM.LEGACY_ACTOR_PREFIX = "mcf_night_actor_"
@@ -52,6 +52,7 @@ NM.state = {
     blockLight = nil,
     cave = nil,
 }
+NM.CoarseSkipLightHoles = true -- 粗黑幕档不强求逐点挖光源洞（本机可调）
 -- 方块光源配置与全图光照图（col * rows + row 索引，值 0..MaxLevel，亮度 0-255）
 local BL = {
     enabled = false,
@@ -80,6 +81,10 @@ end
 -- 前向声明：ApplyTints 在 HideAll 里也会调用；CellAlpha / CleanupRetired 定义在文件后段
 local ApplyTints = nil
 local CellAlpha = nil
+local CaveOn = nil
+local ComputeGeometry = nil
+local EffectiveBaseAlpha = nil
+local CoveredMaskAlpha = nil
 local CleanupRetired
 local function Clamp(v, lo, hi)
     if v < lo then return lo end
@@ -388,6 +393,8 @@ function NM.Clear()
     NM.lastRectSig = nil
     NM.geo = nil
     NM.retryIn, NM.colourState = nil, nil
+    NM.lastGeomVer, NM.rebuildCooldown = nil, nil
+    NM.coverGridFast = nil
     NM.lastSprite, NM.lastLayer = nil, nil
     if touched > 0 and type(Util) == "table" and type(Util.Log) == "function" then
         Util.Log("night mask cleared controls=" .. tostring(touched))
@@ -456,9 +463,15 @@ end
 local function MoveRect(r, q)
     local S = NM.state
     if r.x ~= q.x or r.y ~= q.y or r.z ~= S.layerZ then
-        if MCF_Invoke(SetControlAbsolutePos, "", r.name, { x = q.x, y = q.y, z = S.layerZ }) ~= false then
-            r.x, r.y, r.z = q.x, q.y, S.layerZ
+        local pos = { x = q.x, y = q.y, z = S.layerZ }
+        local moved = false
+        if type(SetControlRelativePos) == "function" then
+            moved = MCF_Invoke(SetControlRelativePos, "", r.name, pos) ~= false
         end
+        if not moved and type(SetControlAbsolutePos) == "function" then
+            moved = MCF_Invoke(SetControlAbsolutePos, "", r.name, pos) ~= false
+        end
+        if moved then r.x, r.y, r.z = q.x, q.y, S.layerZ else NM.rectPosRetry = true end
     end
     if r.w ~= q.w or r.h ~= q.h then
         if MCF_Invoke(SetControlSize, "", r.name, { x = q.w, y = q.h }) ~= false then
@@ -491,6 +504,7 @@ local function ApplyAlphas(items)
     if type(SetControlColour) ~= "function" then return 0 end
     local S = NM.state
     local pool = NM.pool
+    local effBase = EffectiveBaseAlpha()
     local cave = S.cave -- 矿洞透明度的全部数值输入
     local state = NM.colourState -- 上轮成功写入的参数
     local tint = S.tint -- 当前黑幕色调
@@ -498,7 +512,7 @@ local function ApplyAlphas(items)
     if type(tint) == "table" then
         tintKey = tostring(tint.r) .. "," .. tostring(tint.g) .. "," .. tostring(tint.b)
     end
-    if state and state.items == items and state.alpha == S.alpha and state.tint == tintKey and state.deep == (cave and cave.alpha)
+    if state and state.items == items and state.alpha == effBase and state.tint == tintKey and state.deep == (cave and cave.alpha)
         and state.step == (cave and cave.step) and state.cells == (cave and cave.cells)
         and state.ref == (cave and cave.ref) then return 0 end
     local complete = true -- 引擎拒绝写色则保留重试机会
@@ -509,7 +523,7 @@ local function ApplyAlphas(items)
             local r = pool[i]
             local item = items[i]
             if r ~= nil and r ~= false and r.exists == true and r.shown == true and item ~= nil then
-                local want = ItemAlpha(item, S.alpha, S.cave)
+                local want = ItemAlpha(item, effBase, S.cave)
                 local wantKey = tintKey .. ":" .. tostring(want) -- 颜色与透明度的完整签名
                 if r.alpha ~= want or r.colKey ~= wantKey then
                     local colour = MaskColour(want)
@@ -524,7 +538,7 @@ local function ApplyAlphas(items)
             end
         end
     end)
-    NM.colourState = complete and { items = items, alpha = S.alpha, tint = tintKey, deep = cave and cave.alpha,
+    NM.colourState = complete and { items = items, alpha = effBase, tint = tintKey, deep = cave and cave.alpha,
         step = cave and cave.step, cells = cave and cave.cells, ref = cave and cave.ref } or nil
     return changed
 end
@@ -806,11 +820,11 @@ local function NightLightKey()
     local stamp = NM.lightStamp -- 最近一次方块着色所用的光照输入
     if not stamp or stamp.rev ~= BL.version or stamp.enabled ~= BL.enabled or stamp.max ~= BL.maxLevel
         or stamp.step ~= (cave and cave.step) or stamp.ref ~= (cave and cave.ref)
-        or stamp.cells ~= (cave and cave.cells) or stamp.rock ~= RK.version
+        or stamp.cells ~= (cave and cave.cells) or stamp.rock ~= (RK and RK.version)
         or stamp.opaque ~= R.opaque or stamp.hidden ~= R.hiddenRev then
         NM.lightEpoch = (NM.lightEpoch or 0) + 1
         stamp = { rev = BL.version, enabled = BL.enabled, max = BL.maxLevel, step = cave and cave.step,
-            ref = cave and cave.ref, cells = cave and cave.cells, rock = RK.version,
+            ref = cave and cave.ref, cells = cave and cave.cells, rock = (RK and RK.version),
             opaque = R.opaque, hidden = R.hiddenRev, key = tostring(NM.lightEpoch) }
         NM.lightStamp = stamp
     end
@@ -831,22 +845,25 @@ end
 ApplyTints = function(alphaByte, holes, plain, flat)
     NM.cellAlphaFlat = (flat == true)
     if type(R) == "table" and type(R.UpdateNightTint) == "function" then
+        local skipLight = (not plain) and NM.holesLightSkipped == true
         local alphaFn = CellAlpha
-        local lightList = NM.state.lights
-        local baseHoles = holes or BL.holeRects
-        local holeList = baseHoles
+        local lightList = skipLight and EMPTY_RECTS or NM.state.lights
+        local baseHoles = skipLight and EMPTY_RECTS or (holes or BL.holeRects)
+        local levelFn = skipLight and function() return 0 end or LevelAt
         local caveAlpha = (NM.state.cave ~= nil) and NM.state.cave.alpha or 0
-        local key = plain and "off" or NightLightKey() -- 着色依赖版本
+        local holeList = baseHoles
+        local key = plain and "off" or (NightLightKey() .. "|g" .. tostring(NM.geo and NM.geo.sig or ""))
         if plain == true then
             alphaFn = nil
             lightList = EMPTY_RECTS
             holeList = EMPTY_RECTS
+            levelFn = LevelAt
             caveAlpha = 0
         elseif flat == true then
             caveAlpha = 0
             key = key .. "|lodflat"
         end
-        if not plain and NM.skyHoleY1 ~= nil and type(baseHoles) == "table" then
+        if not plain and NM.skyHoleY1 ~= nil and NM.skyHoleY2 ~= nil and NM.skyHoleY2 > NM.skyHoleY1 then
             local skyBox = { x1 = NM.skyHoleX1, y1 = NM.skyHoleY1, x2 = NM.skyHoleX2, y2 = NM.skyHoleY2 }
             local hk = string.format("%.0f:%.0f:%.0f:%.0f", skyBox.x1, skyBox.y1, skyBox.x2, skyBox.y2)
             if NM.tintHolesSrc ~= baseHoles or NM.tintHolesKey ~= hk then
@@ -858,7 +875,7 @@ ApplyTints = function(alphaByte, holes, plain, flat)
             holeList = NM.tintHolesCache
             key = key .. "|sky" .. hk
         end
-        R.UpdateNightTint(alphaByte, lightList, holeList, LevelAt, BL.maxLevel, key, alphaFn, caveAlpha)
+        R.UpdateNightTint(EffectiveBaseAlpha(), lightList, holeList, levelFn, BL.maxLevel, key, alphaFn, caveAlpha)
     end
 end
 -- 显示帧预处理：Render.Frame 新建方块前先更新光照图与方块着色状态
@@ -888,9 +905,11 @@ function NM.Prepare()
             NM.skyRect = { x1 = vx1, y1 = vy1, x2 = vx2, y2 = vy1 + h }
         end
     end
+    local span = math.max(x2 - x1, y2 - y1)
+    ComputeGeometry(mode, vx1, vy1, vx2, vy2, span)
     UpdateVisibleHoles(vx1, vy1, vx2, vy2)
     ApplyTints(S.alpha, BL.holeRects, nil, mode == "coarse")
-    return mode, vx1, vy1, vx2, vy2, math.max(x2 - x1, y2 - y1)
+    return mode, vx1, vy1, vx2, vy2, span
 end
 -- 收集裁剪到视野框内的光照矩形（调试光 + 方块光照区域）
 local function CollectHoles(vx1, vy1, vx2, vy2)
@@ -1032,7 +1051,7 @@ local function SplitBlock(q, maxEdge, out, limit)
     return false
 end
 -- 矿洞加深层是否参与：主脚本下发了参数（深处透明度 > 0）、岩层数据可用、且当前镜像为主世界
-local function CaveOn()
+CaveOn = function()
     local cave = NM.state.cave
     if cave == nil or cave.alpha <= 0 or RK == nil or RK.on ~= true then return false end
     RK.Sync()
@@ -1046,30 +1065,40 @@ local function CellOpaque(col, row)
     if opaque == nil then return true end
     return opaque[t] ~= false
 end
--- 某格的目标黑幕透明度与实际盖在它上面的黑幕透明度。
--- 岩层带内的不透明格目标更深但黑幕只盖地表档，差额由方块自身着色补（见 Render.NightCellKeep）；其余格两者相同
+-- 本帧黑幕的基础盖层透明度（粗黑幕档下若白天矿洞开启，取矿洞目标透明度兜底盖层）
+EffectiveBaseAlpha = function()
+    local S = NM.state
+    local a = tonumber(S.alpha) or 0
+    if NM.coarseMaskMode == true and CaveOn() then
+        local cave = S.cave
+        if cave ~= nil and (tonumber(cave.alpha) or 0) > a then a = tonumber(cave.alpha) end
+    end
+    return a
+end
+
+CoveredMaskAlpha = function(col, row)
+    local fg = NM.coverGridFast
+    if fg == nil then return nil end
+    local lx, ly = col - fg.c0, row - fg.r0
+    if lx < 0 or lx >= fg.nC or ly < 0 then return nil end
+    return fg.grid[ly * fg.nC + lx + 1] or 0
+end
+
+-- 某格的目标黑幕透明度与实际盖在它上面的黑幕透明度：masked 查本帧黑幕实际覆盖表，保证方块补差与黑幕一致
 CellAlpha = function(col, row)
-    local base = NM.state.alpha
-    local target, masked = base, base
-    local cave = NM.state.cave
-    if not NM.cellAlphaFlat and cave ~= nil and RK ~= nil then
+    local S = NM.state
+    local base = EffectiveBaseAlpha()
+    local target = base
+    local cave = S.cave
+    if cave ~= nil and CaveOn() and RK ~= nil then
         local depth = RK.DepthClass(col, row)
-        if depth > 0 then
+        if depth ~= nil and depth > 0 then
             local t = CaveTarget(depth, cave)
-            if t > base then
-                target = t
-                if depth <= cave.cells and CellOpaque(col, row) then masked = base else masked = t end
-            end
+            if t > target then target = t end
         end
     end
-    local holeY1 = NM.skyHoleY1
-    if holeY1 ~= nil and target > 0 then
-        local cell = tonumber(Grid.cellSize) or 0
-        local y0 = (tonumber(Grid.originY) or 0) + row * cell
-        if y0 + cell > holeY1 and y0 < (NM.skyHoleY2 or holeY1) then
-            return target, 0
-        end
-    end
+    local masked = CoveredMaskAlpha(col, row)
+    if masked == nil then masked = base end
     return target, masked
 end
 NM.CellAlpha = CellAlpha
@@ -1104,206 +1133,311 @@ local function TileBoxes(codes, T, c0, r0)
     end
     return boxes
 end
--- 粗划分（矩形数超上限时的兜底，替代直接截断）：洞（0 类）只按整块外接矩形留空，其余格统一用瓦片主类，最多 4 块
--- entry = 瓦片缓存项（mode 主类 / h 洞格外接矩形）
-local function CoarseBoxes(entry, T, c0, r0)
-    local boxes = {} -- 粗划分矩形（格坐标 + 分类 cls）
-    local cls = entry.mode -- 非洞格统一用主类
-    local h = entry.h -- 洞格外接矩形（局部坐标）
-    if h == nil then
-        boxes[1] = { c1 = c0, c2 = c0 + T - 1, r1 = r0, r2 = r0 + T - 1, cls = cls }
-        return boxes
+-- 把天窗横带 [skyY1..skyY2] 从黑幕矩形中精确扣除（横贯全宽，每块最多拆成上下两块，互不重叠）
+local function PunchSkyBand(rects, skyY1, skyY2)
+    if skyY1 == nil or skyY2 == nil or skyY2 <= skyY1 then return rects end
+    local out = {}
+    local i
+    for i = 1, #rects do
+        local q = rects[i]
+        local y1, y2 = q.y, q.y + q.h
+        if y2 <= skyY1 + 0.01 or y1 >= skyY2 - 0.01 then
+            out[#out + 1] = q
+        else
+            if y1 < skyY1 - 0.01 then
+                out[#out + 1] = { x = q.x, y = y1, w = q.w, h = skyY1 - y1, cls = q.cls }
+            end
+            if y2 > skyY2 + 0.01 then
+                out[#out + 1] = { x = q.x, y = skyY2, w = q.w, h = y2 - skyY2, cls = q.cls }
+            end
+        end
     end
-    -- 上带 / 下带（整宽）与左带 / 右带（只在洞的纵向范围内），互不重叠
-    if h[3] > 0 then boxes[#boxes + 1] = { c1 = c0, c2 = c0 + T - 1, r1 = r0, r2 = r0 + h[3] - 1, cls = cls } end
-    if h[4] < T - 1 then boxes[#boxes + 1] = { c1 = c0, c2 = c0 + T - 1, r1 = r0 + h[4] + 1, r2 = r0 + T - 1, cls = cls } end
-    if h[1] > 0 then boxes[#boxes + 1] = { c1 = c0, c2 = c0 + h[1] - 1, r1 = r0 + h[3], r2 = r0 + h[4], cls = cls } end
-    if h[2] < T - 1 then boxes[#boxes + 1] = { c1 = c0 + h[2] + 1, c2 = c0 + T - 1, r1 = r0 + h[3], r2 = r0 + h[4], cls = cls } end
-    return boxes
+    return out
 end
--- 带矿洞分类的黑幕划分（瓦片对齐）：视野按 tileCells×tileCells 格切成对齐的大瓦片（边长 = 单控件安全上限），
--- 瓦片内逐格分类后按行游程、上下行相同游程纵向合并成互不重叠的矩形（瓦片之间不重叠、天然不超边长）；
--- 每个瓦片的分类结果按（光照图 / 岩层 / 方块 / 调试光 / 深度档）版本缓存，镜头平移时没变的瓦片直接复用；
--- 总矩形数超过 limit 时把矩形最多的瓦片逐个降级成粗划分（洞保持留空、其余格取主类，最多 4 块）直到不超上限。返回矩形数
+
+local function SplitInto(q, edge, out)
+    local nx = (q.w > edge + 0.01) and math.ceil(q.w / edge) or 1
+    local ny = (q.h > edge + 0.01) and math.ceil(q.h / edge) or 1
+    local w1, h1 = q.w / nx, q.h / ny
+    local ix, iy
+    for iy = 0, ny - 1 do
+        for ix = 0, nx - 1 do
+            out[#out + 1] = { x = q.x + ix * w1, y = q.y + iy * h1, w = w1, h = h1, cls = q.cls }
+        end
+    end
+end
+
+-- 自适应块边长切分：优先 maxEdge，块数超 limit 时二分放大边长直到不超 limit，保证完整覆盖不截断
+local function SplitBlocksFit(raw, maxEdge, out, limit)
+    local n = #raw
+    if n == 0 then return 0 end
+    limit = math.max(1, math.floor(limit or 256))
+    if limit < n then limit = n end
+    local hi = math.max(1, maxEdge)
+    local function countWith(edge)
+        local count = 0
+        local i
+        for i = 1, n do
+            local q = raw[i]
+            local nx = (q.w > edge + 0.01) and math.ceil(q.w / edge) or 1
+            local ny = (q.h > edge + 0.01) and math.ceil(q.h / edge) or 1
+            count = count + nx * ny
+            if count > limit then return false end
+        end
+        return true
+    end
+    local guard = 0
+    while not countWith(hi) and guard < 24 do hi = hi * 2; guard = guard + 1 end
+    local lo = math.max(1, maxEdge * 0.5)
+    if lo > hi then lo = hi end
+    guard = 0
+    while lo < hi and guard < 18 do
+        local mid = (lo + hi) * 0.5
+        if countWith(mid) then hi = mid else lo = mid * 1.02 end
+        guard = guard + 1
+    end
+    local edge = countWith(lo) and lo or hi
+    for i = 1, n do SplitInto(raw[i], edge, out) end
+    return #out
+end
+
+-- 带矿洞分类的黑幕划分（瓦片对齐 + 精确逐格分类）：超 limit 时返回 (0, true) 不写入部分矩形，由上层一次性切换统一补集
 local function BuildCavePartition(c1, c2, r1, r2, out, limit, maxEdge)
-    local cell = tonumber(Grid.cellSize) or 0 -- 格边长
-    if cell <= 0 or c2 < c1 or r2 < r1 then return 0 end
-    local T = math.floor(maxEdge / cell + 0.5) -- 瓦片边长（格）= 单控件安全上限格数
+    local cell = tonumber(Grid.cellSize) or 0
+    if cell <= 0 or c2 < c1 or r2 < r1 then return 0, false end
+    local T = math.floor(maxEdge / cell + 0.5)
     if T < 1 then T = 1 end
-    local ox, oy = Grid.originX, Grid.originY -- 网格原点
-    local lights = NM.state.lights -- 调试光矩形
-    local lightCells = {} -- 调试光矩形的格坐标范围
-    local i -- 矩形索引
-    for i = 1, #lights do
+    local ox, oy = Grid.originX, Grid.originY
+    local lights = NM.state.lights
+    local lightCells = {}
+    local i
+    for i = 1, math.min(#lights, NM.MAX_LIGHTS) do
         local lt = lights[i]
-        local lc = {
+        lightCells[#lightCells + 1] = {
             math.floor((lt.x1 - ox) / cell + 0.01), math.floor((lt.y1 - oy) / cell + 0.01),
             math.ceil((lt.x2 - ox) / cell - 0.01) - 1, math.ceil((lt.y2 - oy) / cell - 0.01) - 1,
         }
-        lightCells[#lightCells + 1] = lc
     end
-    -- 逐格分类用到的常量提到循环外（白天 / 夜晚平移时这段每帧要跑整个视野，避开函数调用开销）
-    local blEnabled = BL.enabled -- 方块光照是否启用
-    local LG = MCFBlocks.LightGrid -- 稀疏光照模块
-    local levelAt = (type(LG) == "table" and LG.LevelAt) or nil -- 光照等级查询
-    local blRows, blCols = BL.rows, BL.cols -- 光照图行数 / 列数
-    local rkReady = (RK ~= nil and RK.ready == true) -- 岩层数据是否就绪
-    local rkTop, rkSign, rkCells = RK.top, RK.sign, RK.cells -- 岩层顶表 / 行号方向 / 天光延伸格数
-    local caveCells = (NM.state.cave ~= nil) and NM.state.cave.cells or 0 -- 深度档上限（天光延伸格数）
-    local opaque = R.opaque -- 方块是否整格不透明
-    local storeAt = Store.At -- 取格子方块类型
-    local nLightCells = #lightCells -- 调试光矩形数
-    -- 分类瓦片缓存：仅由 RefreshLightMap 的局部作废机制维护，镜头平移不失效
-    local cache = NM.tileCache -- 当前瓦片缓存
-    if cache == nil or cache.T ~= T then
-        cache = { T = T, tiles = {} }
+    local blEnabled = BL.enabled
+    local LG = MCFBlocks.LightGrid
+    local levelAt = (type(LG) == "table" and LG.LevelAt) or nil
+    local blRows, blCols = BL.rows, BL.cols
+    local rkReady = (RK ~= nil and RK.ready == true)
+    local rkTop, rkSign, rkCells = RK.top, RK.sign, RK.cells
+    local caveCells = (NM.state.cave ~= nil) and NM.state.cave.cells or 0
+    local opaque = R.opaque
+    local storeAt = Store.At
+    local skyY2 = NM.skyHoleY2
+    local nLightCells = #lightCells
+    local cache = NM.tileCache
+    if cache == nil or cache.T ~= T or cache.blVer ~= BL.version then
+        cache = { T = T, tiles = {}, blVer = BL.version }
         NM.tileCache = cache
     end
-    local ctiles = cache.tiles -- 瓦片缓存表（"tx:ty" -> 缓存项）
-    local tx1, tx2 = math.floor(c1 / T), math.floor(c2 / T) -- 瓦片列范围
-    local ty1, ty2 = math.floor(r1 / T), math.floor(r2 / T) -- 瓦片行范围
-    local tiles = {} -- 本帧视野内的瓦片（entry = 缓存项 / boxes = 当前矩形 / n = 矩形数 / coarse = 是否已降级）
-    local total = 0 -- 当前总矩形数
-    local tx, ty, ri, c, li, code -- 瓦片列 / 瓦片行 / 局部行 / 局部列 / 调试光矩形索引 / 分类
+    local ctiles = cache.tiles
+    local storeRev = Store.rev
+    local rockVer = (RK and RK.version) or 0
+    local tx1, tx2 = math.floor(c1 / T), math.floor(c2 / T)
+    local ty1, ty2 = math.floor(r1 / T), math.floor(r2 / T)
+    local boxesAll = {}
+    local total = 0
+    local tx, ty
+
+    local function buildTileDetail(c0, r0)
+        local codes = {}
+        local c, ri
+        for c = 0, T - 1 do
+            local gc = c0 + c
+            local top = rkTop[gc]
+            for ri = 0, T - 1 do
+                local gr = r0 + ri
+                local yWorld = oy + gr * cell
+                local lv = 0
+                if blEnabled and levelAt ~= nil and gc >= 0 and gc < blCols and gr >= 0 and gr < blRows then
+                    lv = tonumber(levelAt(gc, gr)) or 0
+                end
+                local code = nil
+                if (skyY2 ~= nil and yWorld < skyY2) or lv > 0 then
+                    code = 0
+                elseif nLightCells > 0 then
+                    local li
+                    for li = 1, nLightCells do
+                        local lc = lightCells[li]
+                        if gc >= lc[1] and gc <= lc[3] and gr >= lc[2] and gr <= lc[4] then
+                            code = 0
+                            break
+                        end
+                    end
+                end
+                if code == nil then
+                    local depth = 0
+                    if rkReady and top ~= nil then
+                        depth = (gr - top) * rkSign + 1
+                        if depth <= 0 then depth = 0
+                        elseif depth > rkCells then depth = rkCells + 1 end
+                    end
+                    if depth <= 0 then code = -1
+                    elseif depth > caveCells then code = caveCells + 1
+                    else
+                        local bt = storeAt(gc, gr)
+                        if bt ~= 0 and (opaque == nil or opaque[bt] ~= false) then code = -1 else code = depth end
+                    end
+                end
+                codes[ri * T + c + 1] = code
+            end
+        end
+        return TileBoxes(codes, T, c0, r0)
+    end
+
     for ty = ty1, ty2 do
         for tx = tx1, tx2 do
-            local tkey = tx .. ":" .. ty -- 瓦片位置键
-            local entry = ctiles[tkey] -- 瓦片缓存项
-            if entry == nil then
-                local c0, r0 = tx * T, ty * T -- 瓦片左上角（格坐标）
-                local codes = {} -- 瓦片内分类码表（局部 T×T）
-                local counts = {} -- 瓦片内各类格数（挑主类用）
-                local hc1, hc2, hr1, hr2 = nil, nil, nil, nil -- 洞格（0 类）外接矩形（局部坐标）
-                for c = 0, T - 1 do
-                    local gc = c0 + c -- 当前格全局列号
-                    local top = rkTop[gc] -- 该列岩层顶行（nil = 非岩层）
-                    for ri = 0, T - 1 do
-                        local gr = r0 + ri -- 当前格全局行号
-                        local lv = 0 -- 方块光照等级
-                        if blEnabled and levelAt ~= nil and gc >= 0 and gc < blCols and gr >= 0 and gr < blRows then
-                            lv = tonumber(levelAt(gc, gr)) or 0
-                        end
-                        code = nil
-                        if lv > 0 then
-                            code = 0 -- 受光格：从黑幕镂空
-                        elseif nLightCells > 0 then
-                            for li = 1, nLightCells do
-                                local lc = lightCells[li]
-                                if gc >= lc[1] and gc <= lc[3] and gr >= lc[2] and gr <= lc[4] then
-                                    code = 0 -- 调试光矩形内：留空
-                                    break
-                                end
-                            end
-                        end
-                        if code == nil then
--- 格分类：-1 = 地表档（全屏透明度），1..caveCells = 岩层带内空气格（按深度档），caveCells + 1 = 岩层深处；
--- 受光 / 调试光先判：地表和岩层里的受光格都要从黑幕镂空（方块着色公式按“不受黑幕覆盖”设计，
--- 地表受光格若还盖着全屏黑幕，会被着色再压一次 → 手持火把周围比不拿火把还黑）；岩层带内实心格盖地表档、差额由方块自身着色补
-                            local depth = 0 -- 深度档
-                            if rkReady and top ~= nil then
-                                depth = (gr - top) * rkSign + 1
-                                if depth <= 0 then
-                                    depth = 0
-                                elseif depth > rkCells then
-                                    depth = rkCells + 1
-                                end
-                            end
-                            if depth <= 0 then
-                                code = -1
-                            elseif depth > caveCells then
-                                code = caveCells + 1
-                            else
-                                local bt = storeAt(gc, gr) -- 该格方块类型
-                                if bt ~= 0 and (opaque == nil or opaque[bt] ~= false) then
-                                    code = -1
-                                else
-                                    code = depth
-                                end
-                            end
-                        end
-                        codes[ri * T + c + 1] = code
-                        if code ~= 0 then
-                            counts[code] = (counts[code] or 0) + 1
-                        else
-                            if hc1 == nil then
-                                hc1, hc2, hr1, hr2 = c, c, ri, ri
-                            else
-                                if c < hc1 then hc1 = c end
-                                if c > hc2 then hc2 = c end
-                                if ri < hr1 then hr1 = ri end
-                                if ri > hr2 then hr2 = ri end
-                            end
-                        end
-                    end
-                end
-                local best = -1 -- 主类的格数
-                local mode = nil -- 瓦片主类（非洞格里格数最多的类，格数相同取更深的一档）
-                for cls, cnt in pairs(counts) do
-                    if cnt > best or (cnt == best and mode ~= nil and cls > mode) then
-                        best = cnt
-                        mode = cls
-                    end
-                end
-                local detail = TileBoxes(codes, T, c0, r0) -- 详细划分矩形
-                entry = { c0 = c0, r0 = r0, detail = detail, mode = mode, n = #detail, coarseList = nil,
-                    h = (hc1 ~= nil and { hc1, hc2, hr1, hr2 }) or nil }
+            local tkey = tx .. ":" .. ty
+            local entry = ctiles[tkey]
+            if entry == nil or entry.storeRev ~= storeRev or entry.rock ~= rockVer or entry.opaque ~= opaque or entry.skyY2 ~= skyY2 then
+                entry = { detail = buildTileDetail(tx * T, ty * T), storeRev = storeRev, rock = rockVer, opaque = opaque, skyY2 = skyY2 }
                 ctiles[tkey] = entry
             end
-            tiles[#tiles + 1] = { entry = entry, boxes = entry.detail, n = entry.n, coarse = false }
-            total = total + entry.n
+            local detail = entry.detail
+            total = total + #detail
+            if total > limit then return 0, true end
+            local j
+            for j = 1, #detail do
+                local box = detail[j]
+                boxesAll[#boxesAll + 1] = { x = ox + box.c1 * cell, y = oy + box.r1 * cell,
+                    w = (box.c2 - box.c1 + 1) * cell, h = (box.r2 - box.r1 + 1) * cell,
+                    cls = (box.cls >= 1) and box.cls or nil }
+            end
         end
     end
-    if total > limit then
-        local order = {} -- 瓦片序号（按矩形数从多到少依次降级）
-        for i = 1, #tiles do order[i] = i end
-        table.sort(order, function(a, b)
-            local na, nb = tiles[a].n, tiles[b].n
-            if na ~= nb then return na > nb end
-            return a < b
-        end)
-        local k -- 降级顺序下标
-        for k = 1, #order do
-            if total <= limit then break end
-            local tw = tiles[order[k]]
-            if tw.n > 1 and not tw.coarse then
-                local entry = tw.entry
-                if entry.coarseList == nil then entry.coarseList = CoarseBoxes(entry, T, entry.c0, entry.r0) end
-                local cn = #entry.coarseList -- 粗划分矩形数
-                if cn < tw.n then
-                    total = total - tw.n + cn
-                    tw.boxes = entry.coarseList
-                    tw.n = cn
-                    tw.coarse = true
+    for j = 1, #boxesAll do out[#out + 1] = boxesAll[j] end
+    return total, false
+end
+
+-- 预计算本帧黑幕在格坐标系上的覆盖表（O(1) 查询）：黑幕矩形在单类划分下互不重叠，存各格被覆盖的最大透明度
+local function BuildCoverTable(rects, baseAlpha, vx1, vy1, vx2, vy2)
+    local cell = tonumber(Grid.cellSize) or 128
+    if cell <= 0 then NM.coverGridFast = nil; return end
+    local ox, oy = tonumber(Grid.originX) or 0, tonumber(Grid.originY) or 0
+    local c0 = math.floor((vx1 - ox) / cell)
+    local r0 = math.floor((vy1 - oy) / cell)
+    local nC = math.ceil((vx2 - vx1) / cell) + 2
+    local nR = math.ceil((vy2 - vy1) / cell) + 2
+    if nC < 1 or nR < 1 or nC * nR > 131072 then NM.coverGridFast = nil; return end
+    local grid = {}
+    local i, gx, gy
+    for i = 1, #rects do
+        local q = rects[i]
+        local a = ItemAlpha(q, baseAlpha, NM.state.cave)
+        if a > 0 then
+            local x1 = math.max(0, math.floor((q.x - ox) / cell - c0 + 0.0001))
+            local y1 = math.max(0, math.floor((q.y - oy) / cell - r0 + 0.0001))
+            local x2 = math.min(nC - 1, math.ceil((q.x + q.w - ox) / cell - c0 - 0.0001) - 1)
+            local y2 = math.min(nR - 1, math.ceil((q.y + q.h - oy) / cell - r0 - 0.0001) - 1)
+            for gy = y1, y2 do
+                local rowBase = gy * nC + 1
+                for gx = x1, x2 do
+                    local idx = rowBase + gx
+                    if a > (grid[idx] or 0) then grid[idx] = a end
                 end
             end
         end
     end
-    local list = {} -- 最终输出的矩形（格坐标 + cls）
-    for i = 1, #tiles do
-        local boxes = tiles[i].boxes
-        for j = 1, #boxes do list[#list + 1] = boxes[j] end
+    NM.coverGridFast = { c0 = c0, r0 = r0, nC = nC, grid = grid }
+end
+
+ComputeGeometry = function(mode, vx1, vy1, vx2, vy2, span)
+    local S = NM.state
+    local lodCoarse = (mode == "coarse")
+    local holesTable = BL.holeRects
+    local cell = tonumber(Grid.cellSize) or 0
+    NM.coarseMaskMode = lodCoarse
+    local baseAlpha = EffectiveBaseAlpha()
+    local wantSkipLight = (lodCoarse and NM.CoarseSkipLightHoles ~= false)
+    local maxRects = Clamp(math.floor(tonumber(S.maxRects) or 256), 1, NM.HARD_MAX_RECTS)
+    if NM.skyHoleY1 ~= nil and NM.skyHoleY2 ~= nil and cell > 0 then
+        local oy = tonumber(Grid.originY) or 0
+        local rEnd = math.floor((NM.skyHoleY2 - oy) / cell + 0.5)
+        NM.skyHoleY2 = math.max(tonumber(NM.skyHoleY1) or oy, oy + rEnd * cell)
     end
-    if #list > limit then
-        -- 上限比整屏最少块数还小（配置异常）：按面积从大到小保留，尽力覆盖
-        table.sort(list, function(a, b)
-            local aa = (a.c2 - a.c1 + 1) * (a.r2 - a.r1 + 1)
-            local bb = (b.c2 - b.c1 + 1) * (b.r2 - b.r1 + 1)
-            if aa ~= bb then return aa > bb end
-            if a.r1 ~= b.r1 then return a.r1 < b.r1 end
-            return a.c1 < b.c1
-        end)
-        for i = #list, limit + 1, -1 do list[i] = nil end
+    local tileCells = EffectiveTileCells(cell, span)
+    local maxEdge = math.max(cell, tileCells * cell)
+    local lKey = NightLightKey()
+    local geo = NM.geo
+    local same = (geo ~= nil and geo.vx1 == vx1 and geo.vy1 == vy1 and geo.vx2 == vx2 and geo.vy2 == vy2
+        and geo.sprite == S.sprite and geo.z == S.layerZ and geo.tile == tileCells and geo.max == S.maxRects
+        and geo.lights == S.lights and geo.holes == holesTable and geo.skyY2 == NM.skyHoleY2
+        and geo.caveAlpha == (S.cave and S.cave.alpha or 0) and geo.wantSkipLight == wantSkipLight
+        and geo.mode == mode and geo.lightKey == lKey and geo.storeRev == Store.rev
+        and geo.rockVer == (RK and RK.version) and geo.opaque == R.opaque and geo.tint == S.tint)
+    if same then
+        NM.holesLightSkipped = geo.skipLight
+        return geo
     end
-    local made = 0 -- 已写入的矩形数
-    for i = 1, #list do
-        local box = list[i]
-        out[#out + 1] = { x = ox + box.c1 * cell, y = oy + box.r1 * cell,
-            w = (box.c2 - box.c1 + 1) * cell, h = (box.r2 - box.r1 + 1) * cell,
-            cls = (box.cls >= 1) and box.cls or nil }
-        made = made + 1
+
+    local rects = {}
+    local caveOn = (not lodCoarse) and CaveOn()
+    local skipLight = wantSkipLight
+    local function buildPlainComplement()
+        local raw, h2 = {}, {}
+        local i
+        for i = 1, math.min(#S.lights, NM.MAX_LIGHTS) do
+            local lt = S.lights[i]
+            if lt ~= nil then h2[#h2 + 1] = { x1 = lt.x1, y1 = lt.y1, x2 = lt.x2, y2 = lt.y2 } end
+        end
+        BuildComplement(vx1, vy1, vx2, vy2, h2, raw)
+        rects = {}
+        SplitBlocksFit(raw, maxEdge, rects, math.max(maxRects, 32))
     end
-    return made
-end-- 关闭黑幕时彻底删除全部黑幕控件（主池 / 备用 / 待重试）；没有控件时不重复开帧
+
+    if skipLight then
+        buildPlainComplement()
+    elseif caveOn then
+        local _, partSkipped = BuildCavePartition(
+            math.floor((vx1 - (Grid.originX or 0)) / cell + 0.01), math.ceil((vx2 - (Grid.originX or 0)) / cell - 0.01) - 1,
+            math.floor((vy1 - (Grid.originY or 0)) / cell + 0.01), math.ceil((vy2 - (Grid.originY or 0)) / cell - 0.01) - 1,
+            rects, maxRects, maxEdge)
+        if partSkipped then skipLight = true; buildPlainComplement() end
+    else
+        local raw, h2 = {}, {}
+        local i
+        for i = 1, math.min(#S.lights, NM.MAX_LIGHTS) do
+            local lt = S.lights[i]
+            if lt ~= nil then h2[#h2 + 1] = { x1 = lt.x1, y1 = lt.y1, x2 = lt.x2, y2 = lt.y2 } end
+        end
+        if BL.enabled and type(holesTable) == "table" then
+            for i = 1, #holesTable do h2[#h2 + 1] = holesTable[i] end
+        end
+        BuildComplement(vx1, vy1, vx2, vy2, h2, raw)
+        if #raw > maxRects then
+            skipLight = true
+            buildPlainComplement()
+        else
+            SplitBlocksFit(raw, maxEdge, rects, maxRects)
+        end
+    end
+    if NM.skyHoleY1 ~= nil and NM.skyHoleY2 ~= nil and NM.skyHoleY2 > NM.skyHoleY1 then
+        rects = PunchSkyBand(rects, NM.skyHoleY1, NM.skyHoleY2)
+    end
+    BuildCoverTable(rects, baseAlpha, vx1, vy1, vx2, vy2)
+
+    local parts = {}
+    local i
+    for i = 1, #rects do
+        local q = rects[i]
+        parts[i] = string.format("%.0f,%.0f,%.0f,%.0f,%s", q.x, q.y, q.w, q.h, tostring(q.cls))
+    end
+    geo = { vx1 = vx1, vy1 = vy1, vx2 = vx2, vy2 = vy2, sprite = S.sprite, z = S.layerZ,
+        tile = tileCells, max = S.maxRects, lights = S.lights, holes = holesTable, skyTop = S.skyTop, skyY2 = NM.skyHoleY2,
+        caveAlpha = (S.cave and S.cave.alpha or 0), caveOn = caveOn, mode = mode, wantSkipLight = wantSkipLight,
+        lightKey = lKey, storeRev = Store.rev, rockVer = (RK and RK.version), opaque = R.opaque, tint = S.tint,
+        skipLight = skipLight, rects = rects, caveRects = (caveOn and not skipLight) and #rects or 0,
+        sig = tostring(S.layerZ) .. "|" .. table.concat(parts, ";") }
+    NM.geo = geo
+    NM.holesLightSkipped = skipLight
+    return geo
+end
+
+-- 关闭黑幕时彻底删除全部黑幕控件（主池 / 备用 / 待重试）；没有控件时不重复开帧
 local function DeleteAllMaskControls()
     if #NM.pool > 0 or #NM.spare > 0 or #NM.retired > 0 then
         NM.Clear()
@@ -1319,12 +1453,9 @@ function NM.Frame(mode, vx1, vy1, vx2, vy2, span)
         NM.geo = nil
         return 0
     end
-    local S = NM.state -- 当前夜幕配置
-    local alpha = S.alpha -- 全屏透明度
-    local lodCoarse = (mode == "coarse")
-    local holesTable = BL.holeRects
-    local caveOn = (not lodCoarse) and CaveOn()
-    if alpha <= 0 and not caveOn then
+    local S = NM.state
+    local alpha = EffectiveBaseAlpha()
+    if alpha <= 0 and not ((mode ~= "coarse") and CaveOn()) then
         NM.HideAll(true)
         return 0
     end
@@ -1332,88 +1463,38 @@ function NM.Frame(mode, vx1, vy1, vx2, vy2, span)
         NM.HideAll()
         return 0
     end
-    local cell = tonumber(Grid.cellSize) or 0 -- 格边长
-    local tileCells = EffectiveTileCells(cell, span)
-    local maxEdge = tileCells * cell -- 单个黑幕控件的最大边长
-    if cell <= 0 or maxEdge <= 0 then
-        NM.HideAll()
-        return 0
-    end
-    local ox, oy = Grid.originX, Grid.originY
     if vx2 <= vx1 or vy2 <= vy1 then
         NM.HideAll()
         return 0
     end
-    local caveCells = (S.cave ~= nil) and S.cave.cells or 0 -- 天光延伸格数（决定带内深度档数）
--- 几何缓存：视野框 / 贴图 / 分块参数 / 上限 / 调试光 / 光照镂空 / 矿洞开关都没变就不重算
     local geo = NM.geo
-    local same = (geo ~= nil and geo.vx1 == vx1 and geo.vy1 == vy1 and geo.vx2 == vx2 and geo.vy2 == vy2
-        and geo.sprite == S.sprite and geo.z == S.layerZ and geo.tile == tileCells and geo.max == S.maxRects
-        and geo.lights == S.lights and geo.holes == holesTable and geo.skyTop == S.skyTop
-        and geo.caveOn == caveOn and geo.caveCells == caveCells
-        and geo.mode == mode)
-    if not same then
-        local holes = CollectHoles(vx1, vy1, vx2, vy2)
-        local maxRects = Clamp(math.floor(tonumber(S.maxRects) or 192), 1, NM.HARD_MAX_RECTS)
-        local rects = {} -- 切块后的最终黑幕矩形（cls = nil 地表档，数字 = 矿洞深度档）
-        local caveRects = 0 -- 矿洞深度档矩形数
-        if caveOn then
-            caveRects = BuildCavePartition(
-                math.floor((vx1 - ox) / cell + 0.01), math.ceil((vx2 - ox) / cell - 0.01) - 1,
-                math.floor((vy1 - oy) / cell + 0.01), math.ceil((vy2 - oy) / cell - 0.01) - 1,
-                rects, maxRects, maxEdge)
-        else
-            local raw = {} -- 地表档补集大矩形
-            BuildComplement(vx1, vy1, vx2, vy2, holes, raw)
-            table.sort(raw, function(a, b)
-                local aa, bb = a.w * a.h, b.w * b.h
-                if aa ~= bb then return aa > bb end
-                if a.y ~= b.y then return a.y < b.y end
-                return a.x < b.x
-            end)
-            local i -- 大矩形索引
-            local truncated = false -- 矩形数顶到上限（还有大矩形没切完）
-            for i = 1, #raw do
-                if SplitBlock(raw[i], maxEdge, rects, maxRects) then truncated = true; break end
-            end
--- 光洞太多顶到上限：退回整屏粗黑幕（忽略光洞），宁可光暗一点也不能让黑幕缺一块
-            if truncated and #holes > 0 then
-                local full = {} -- 整屏补集
-                BuildComplement(vx1, vy1, vx2, vy2, EMPTY_RECTS, full)
-                rects = {}
-                local j
-                for j = 1, #full do
-                    if SplitBlock(full[j], maxEdge, rects, maxRects) then break end
-                end
-            end
-        end
-        local parts = {} -- 几何签名片段
-        local i -- 矩形索引
-        for i = 1, #rects do
-            local q = rects[i]
-            parts[i] = string.format("%.0f,%.0f,%.0f,%.0f,%s", q.x, q.y, q.w, q.h, tostring(q.cls))
-        end
-        geo = { vx1 = vx1, vy1 = vy1, vx2 = vx2, vy2 = vy2, sprite = S.sprite, z = S.layerZ,
-            tile = tileCells, max = S.maxRects, lights = S.lights, holes = holesTable, skyTop = S.skyTop, caveOn = caveOn,
-            mode = mode, caveCells = caveCells, holesInView = #holes, rects = rects, caveRects = caveRects,
-            sig = tostring(S.layerZ) .. "|" .. table.concat(parts, ";") }
-        NM.geo = geo
+    if geo == nil or geo.vx1 ~= vx1 or geo.vy1 ~= vy1 or geo.vx2 ~= vx2 or geo.vy2 ~= vy2 or geo.mode ~= mode then
+        geo = ComputeGeometry(mode, vx1, vy1, vx2, vy2, span)
+        ApplyTints(alpha, BL.holeRects, nil, mode == "coarse")
     end
     local rects = geo.rects
     local used = #rects
     local createdNow = tonumber(R.created) or 0
--- 黑幕控件必须比当前在屏方块更新（后创建才压得住新方块）：本帧有新方块 / 首次 / 从隐藏恢复 → 整批重建；
--- 只是几何或光照洞变了（方块没新建）→ 复用控件池挪位置，省掉整批删建
+    local geomVer = tonumber(R.geomVersion) or 0
+-- 方块或合批控件新建时整批重排以保持在方块上层（带冷却期限频），其余几何变化走控件池复用
     if NM.retryIn then NM.retryIn = NM.retryIn - 1 end
-    if NM.lastCreated ~= createdNow or NM.lastAlpha == nil or NM.lastRectSig == nil
-        or NM.lastSprite ~= S.sprite or NM.lastLayer ~= S.layerZ then
+    if NM.rebuildCooldown and NM.rebuildCooldown > 0 then NM.rebuildCooldown = NM.rebuildCooldown - 1 end
+    local needRebuild = (NM.lastAlpha == nil or NM.lastRectSig == nil
+        or NM.lastSprite ~= S.sprite or NM.lastLayer ~= S.layerZ
+        or (NM.lastCreated ~= createdNow and (NM.rebuildCooldown or 0) <= 0)
+        or (NM.lastGeomVer ~= geomVer and (NM.rebuildCooldown or 0) <= 0))
+    NM.rectPosRetry = false
+    if needRebuild then
         RebuildPool(rects)
         NM.lastSprite, NM.lastLayer = S.sprite, S.layerZ
         NM.lastRectSig = geo.sig
         NM.lastCreated = createdNow
+        NM.lastGeomVer = geomVer
+        NM.rebuildCooldown = 4
     elseif NM.lastRectSig ~= geo.sig or (NM.retryIn and NM.retryIn <= 0) then
         ApplyGeometry(rects)
         NM.lastRectSig = geo.sig
+        if NM.rectPosRetry then NM.retryIn = 2 end
     end
     if used > 0 then
         ApplyAlphas(rects)

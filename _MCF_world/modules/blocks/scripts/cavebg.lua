@@ -22,7 +22,8 @@ CG.BIN_STEP = 16           -- 每档亮度差（0-255 尺度），共 16 档
 CG.MAX_FREE = 1200         -- 空闲特效池总上限（超出直接取消，避免分档池膨胀）
 CG.SPAWN_MS = 2.0          -- 单显示帧最多花在铺背景上的毫秒数
 CG.MIN_SPAWNS = 24         -- 每帧至少处理的格子数（时间接口分辨率粗时也能推进）
-CG.MAX_EFFECTS = 6000      -- 背景精灵实例上限
+CG.MAX_EFFECTS = 12000     -- 背景精灵实例上限（可用 SetBudget 调整）
+CG.MAX_SKIP_PER_FRAME = 128 -- 单帧最多延后处理的失败候选数
 CG.MARGIN = 2              -- 视野外扩格数：镜头小幅平移不触发挪动
 CG.ROW_SCALE = 4096        -- 行编码基数，按实际地图高度扩展
 CG.enabled = true          -- 总开关（画质档位）
@@ -54,6 +55,21 @@ CG.count = 0               -- 存活特效数（在用 + 空闲）
 CG.warned = false          -- 超上限日志只写一次
 CG.paths = nil             -- 贴图族 -> 档位 -> 特效文件完整路径（首次使用时解析）
 CG.stat = { replan = 0, spawned = 0, moved = 0, failed = 0, cleared = 0 } -- 诊断计数
+
+-- 设置背景精灵实例上限与空闲池上限（只作用于本机显示）
+function CG.SetBudget(maxEffects, maxFree)
+    local m = tonumber(maxEffects)
+    if m ~= nil and m >= 64 and m <= 100000 then
+        m = math.floor(m)
+        if CG.MAX_EFFECTS ~= m then
+            CG.MAX_EFFECTS = m
+            CG.warned = false
+        end
+    end
+    local f = tonumber(maxFree)
+    if f ~= nil and f >= 0 and f <= CG.MAX_EFFECTS then CG.MAX_FREE = math.floor(f) end
+    return CG.MAX_EFFECTS
+end
 -- 读当前时间（秒）；引擎接口不可用时返回 nil
 local function Now()
     if type(GetRealTime) == "function" then
@@ -226,6 +242,127 @@ function CG.SetAllowed(flag)
     end
     return true
 end
+local function CameraCentreCells(c1, r1, c2, r2)
+    local cell = tonumber(Grid.cellSize) or 128
+    local ox, oy = tonumber(Grid.originX) or 0, tonumber(Grid.originY) or 0
+    local cx, cy = ((c1 or 0) + (c2 or 0) + 1) * 0.5, ((r1 or 0) + (r2 or 0) + 1) * 0.5
+    if type(GetCamera) == "function" then
+        local ok, cam = MCF_Invoke(GetCamera)
+        if ok and type(cam) == "table" and tonumber(cam.MinX) and tonumber(cam.MaxX)
+            and tonumber(cam.MinY) and tonumber(cam.MaxY) then
+            cx = ((cam.MinX + cam.MaxX) * 0.5 - ox) / cell
+            cy = ((cam.MinY + cam.MaxY) * 0.5 - oy) / cell
+        end
+    end
+    return cx, cy
+end
+
+local function KeyDist2(key, cx, cy)
+    local scale = CG.scale or 4096
+    local col = math.floor(key / scale)
+    local row = key - col * scale
+    local dx, dy = col + 0.5 - cx, row + 0.5 - cy
+    return dx * dx + dy * dy
+end
+
+-- 按距镜头中心距离分环（每 4 格一环）排成由近到远顺序：O(N) 分桶，避免大队列比较排序开销
+local function SortPending(queue, c1, r1, c2, r2)
+    local n = #queue
+    if n < 2 then return end
+    local cx, cy = CameraCentreCells(c1, r1, c2, r2)
+    local maxRing = 64
+    local buckets = {}
+    local b
+    for b = 1, maxRing + 2 do buckets[b] = {} end
+    local scale = CG.scale or 4096
+    local i
+    for i = 1, n do
+        local k = queue[i]
+        local col = math.floor(k / scale)
+        local row = k - col * scale
+        local dx, dy = math.abs(col + 0.5 - cx), math.abs(row + 0.5 - cy)
+        local cheb = dx > dy and dx or dy
+        local ring = math.floor(cheb / 4) + 1
+        if ring > maxRing + 2 then ring = maxRing + 2 end
+        local bucket = buckets[ring]
+        bucket[#bucket + 1] = k
+    end
+    local out = 1
+    for b = 1, maxRing + 2 do
+        local bucket = buckets[b]
+        local m = #bucket
+        if m == 1 then
+            queue[out] = bucket[1]
+            out = out + 1
+        elseif m > 1 then
+            local j
+            for j = 2, m do
+                local v = bucket[j]
+                local t = j - 1
+                while t >= 1 and bucket[t] > v do
+                    bucket[t + 1] = bucket[t]
+                    t = t - 1
+                end
+                bucket[t + 1] = v
+            end
+            for j = 1, m do
+                queue[out] = bucket[j]
+                out = out + 1
+            end
+        end
+    end
+end
+
+local function CancelId(id)
+    if id == nil then return end
+    if type(CancelEffect) == "function" then MCF_Invoke(CancelEffect, id) end
+    CG.count = math.max(0, CG.count - 1)
+end
+
+-- 容量满时先销毁不匹配的空闲池精灵再取消远处已铺精灵，真正释放 CG.count 名额
+local function EvictFarther(maxEvict, referenceDist2, cx, cy, wantFamily, wantBin)
+    local freed = 0
+    local fam
+    for fam, byBin in pairs(CG.free) do
+        local b, list
+        for b, list in pairs(byBin) do
+            if (fam ~= wantFamily or b ~= (wantBin or 0)) and #list > 0 then
+                while #list > 0 and freed < maxEvict do
+                    local id = list[#list]
+                    list[#list] = nil
+                    CG.freeCount = math.max(0, CG.freeCount - 1)
+                    CancelId(id)
+                    freed = freed + 1
+                end
+            end
+        end
+    end
+    if freed >= maxEvict then return freed end
+
+    local candidates = {}
+    local scanned = 0
+    local key
+    for key in pairs(CG.have) do
+        local d2 = KeyDist2(key, cx, cy)
+        if d2 > referenceDist2 * 1.15 then
+            candidates[#candidates + 1] = { key = key, d2 = d2 }
+        end
+        scanned = scanned + 1
+        if scanned >= 256 then break end
+    end
+    table.sort(candidates, function(a, b) return a.d2 > b.d2 end)
+    local n = math.min(#candidates, maxEvict - freed)
+    for i = 1, n do
+        local k = candidates[i].key
+        local id = CG.have[k]
+        CG.have[k] = nil
+        CG.family[k] = nil
+        CG.CELLS[k] = nil
+        CancelId(id)
+    end
+    return freed + n
+end
+
 -- 重新计算视野内需要背景的格子并与现有精灵对账：离开视野的进空闲池，新进视野的排队。返回排队数
 function CG.Replan(c1, c2, r1, r2)
     local RK = MCFBlocks.Rock
@@ -263,6 +400,7 @@ function CG.Replan(c1, c2, r1, r2)
     CG.want = want
     CG.binState = nil
     CG.stat.replan = CG.stat.replan + 1
+    SortPending(queue)
     CG.queue = queue
     CG.head = 1
     CG.retryIn = 0
@@ -274,50 +412,88 @@ function CG.Pump()
         CG.retryIn = CG.retryIn - 1
         return 0
     end
-    local queue = CG.queue
-    if CG.head > #queue then return 0 end
-    local cell = tonumber(Grid.cellSize) or 0 -- 格边长
-    local ox, oy = Grid.originX, Grid.originY -- 网格原点
-    local t0 = Now() -- 本帧开始时间（秒）
-    local done = 0 -- 本帧处理的格子数
-    local failed = false -- 本帧是否有格子没铺上
-    local key, family, bin, id, col, row -- 格子键 / 贴图族 / 亮度档位 / 特效 id / 列 / 行
-    while CG.head <= #queue and not failed do
-        key = queue[CG.head]
-        CG.head = CG.head + 1
-        family = CG.want[key]
-        if family ~= nil and CG.have[key] == nil and cell > 0 then
-            col = math.floor(key / CG.scale)
-            row = key - col * CG.scale
-            local x = ox + (col + 0.5) * cell -- 格中心世界 x
-            local y = oy + (row + 0.5) * cell -- 格中心世界 y
-            bin = CG.lightBin[key] or 0
-            if bin < 0 then bin = 0 elseif bin > CG.MAX_BIN then bin = CG.MAX_BIN end
-            id = AcquireAt(x, y, family, bin)
-            if id ~= nil then
-                CG.have[key] = id
-                CG.family[key] = family
-                CG.CELLS[key] = bin
-            else
-                failed = true
-            end
-        end
-        done = done + 1
-        if not failed and done >= CG.MIN_SPAWNS then
-            local t1 = Now()
-            if t1 == nil or t0 == nil or (t1 - t0) * 1000 >= CG.SPAWN_MS then break end
-        end
+    local qLen = #CG.queue
+    if CG.head > qLen then return 0 end
+    local queue = {}
+    local i
+    for i = CG.head, qLen do
+        local k = CG.queue[i]
+        if k ~= nil and CG.want[k] ~= nil and CG.have[k] == nil then queue[#queue + 1] = k end
     end
-    if failed then
--- 没铺上的格子和队列里剩下的格子一起留到之后重试，本帧不再继续（避免对同一格反复生成）
-        CG.head = CG.head - 1
-        CG.retryIn = CG.RETRY_FRAMES
-    elseif CG.head > #queue then
+    local n = #queue
+    if n == 0 then
         CG.queue = {}
         CG.head = 1
+        CG.retryIn = 0
+        return 0
     end
+    local cx, cy = CameraCentreCells(nil, nil, nil, nil)
+    local cell = tonumber(Grid.cellSize) or 0
+    local ox, oy = Grid.originX, Grid.originY
+    local t0 = Now()
+    local done, failedCount, evictedTotal = 0, 0, 0
+    local remaining = {}
+    local maxDefer = math.max(CG.MAX_SKIP_PER_FRAME, CG.MIN_SPAWNS * 2)
+
+    local idx
+    for idx = 1, n do
+        local key = queue[idx]
+        local family = CG.want[key]
+        if family ~= nil and CG.have[key] == nil then
+            if cell <= 0 then
+                remaining[#remaining + 1] = key
+            else
+                local col = math.floor(key / CG.scale)
+                local row = key - col * CG.scale
+                local x = ox + (col + 0.5) * cell
+                local y = oy + (row + 0.5) * cell
+                local bin = CG.lightBin[key] or 0
+                if bin < 0 then bin = 0 elseif bin > CG.MAX_BIN then bin = CG.MAX_BIN end
+                local id = AcquireAt(x, y, family, bin)
+                if id == nil and CG.count >= CG.MAX_EFFECTS and evictedTotal < 64 then
+                    local ev = EvictFarther(8, KeyDist2(key, cx, cy), cx, cy, family, bin)
+                    evictedTotal = evictedTotal + ev
+                    if ev > 0 then id = AcquireAt(x, y, family, bin) end
+                end
+                if id ~= nil then
+                    CG.have[key] = id
+                    CG.family[key] = family
+                    CG.CELLS[key] = bin
+                    done = done + 1
+                else
+                    failedCount = failedCount + 1
+                    remaining[#remaining + 1] = key
+                end
+            end
+        end
+        if done >= CG.MIN_SPAWNS then
+            local t1 = Now()
+            if t1 == nil or t0 == nil or (t1 - t0) * 1000 >= CG.SPAWN_MS then
+                for j = idx + 1, n do remaining[#remaining + 1] = queue[j] end
+                break
+            end
+        end
+        if failedCount >= maxDefer then
+            for j = idx + 1, n do remaining[#remaining + 1] = queue[j] end
+            break
+        end
+    end
+
+    if #remaining > 0 then
+        if done == 0 and failedCount > 0 then
+            CG.retryIn = CG.RETRY_FRAMES
+        elseif failedCount >= maxDefer and done * 4 < failedCount then
+            CG.retryIn = 2
+        end
+        SortPending(remaining)
+    else
+        CG.retryIn = 0
+    end
+    CG.queue = remaining
+    CG.head = 1
     return done
 end
+
 -- 视口、目标格或光照变化时才对账。沿用上一轮的受光键，确保移走光源后能复原。
 local function SyncLightBins(c1, c2, r1, r2)
     local n = R.night -- 方块层实际采用的光照

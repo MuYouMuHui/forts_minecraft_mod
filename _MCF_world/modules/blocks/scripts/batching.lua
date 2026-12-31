@@ -131,6 +131,7 @@ local function AddRec(name, sprite, x, y, w, h)
         end
     end)
     if not created then return nil end
+    R.geomVersion = (tonumber(R.geomVersion) or 0) + 1
     if MCFBlocks.DebugActive == true then solid.created = solid.created + 1 end
     return { name = name, exists = true, shown = true, x = x, y = y, z = R.depth, w = w, h = h, sprite = sprite, k = nil }
 end
@@ -138,6 +139,7 @@ end
 local function SetShown(rec, shown)
     if rec == nil or rec.exists ~= true then return end
     if rec.shown == shown then return end
+    if shown == true then R.geomVersion = (tonumber(R.geomVersion) or 0) + 1 end
     WithFrame(function()
         if type(ShowControl) == "function" then
             MCF_Invoke(ShowControl, "", rec.name, shown == true)
