@@ -69,6 +69,8 @@ __MCF_SCOPE.SID.Load("scripts/player/combat_fx.lua")
 __MCF_SCOPE.SID.Load("scripts/player/vitalsbar.lua")
 -- 左侧 BUFF 列表 + 身上的火焰叠加层（读 Buffs.Active / Buffs.Has）
 __MCF_SCOPE.SID.Load("scripts/player/buffbar.lua")
+-- 客户端槽位 -> 稳定 ClientId 映射（名称与死亡播报共用）
+__MCF_SCOPE.SID.Load("scripts/player/clientmap.lua")
 -- 世界血条（头顶血条）：照抄 control_framework 的世界血条实现
 __MCF_SCOPE.SID.Load("scripts/player/worldbar.lua")
 -- 攻击蓄力条：跟随鼠标的白色进度条，读 Vitals.AttackCharge 画蓄力
@@ -79,6 +81,9 @@ __MCF_SCOPE.SID.Load("scripts/player/uistate.lua")
 __MCF_SCOPE.SID.Load("scripts/player/spectate.lua")
 -- 死亡全端播报（右上角弹条）：读 MarkDead 落的共同死因 / 凶手
 __MCF_SCOPE.SID.Load("scripts/player/deathfeed.lua")
+if MCFPlayers.DeathFeed ~= nil and type(MCFPlayers.DeathFeed.LoadStrings) == "function" then
+    MCF_Invoke(MCFPlayers.DeathFeed.LoadStrings)
+end
 __MCF_SCOPE.Actor = MCFActors.Actor
 __MCF_SCOPE.Rig = MCFActors.Rig
 __MCF_SCOPE.Skin = MCFActors.Skin

@@ -56,6 +56,7 @@ local PHYSICS_PERIOD = 1 / 25
 local MOTION_TELEPORT2 = 512 * 512
 Bar.built = 0
 Bar.frames = 0
+Bar.clientMapRevision = nil  -- 上次采用的客户端映射版本号
 local function Num(v, fallback, lo, hi)
     local n = tonumber(v)
     if n == nil or n ~= n then return fallback end
@@ -352,81 +353,61 @@ local function OwnerClientOf(target)
     if owner == nil or owner < 0 or owner ~= math.floor(owner) then return nil end
     return math.floor(owner)
 end
--- 按 0 基客户端槽位查 GetClientTable 条目：优先显式 clientIndex，其次 1 基 ClientId 键
-local function FindClientEntry(owner, tbl)
-    local idx = math.floor(tonumber(owner) or -1)
-    if idx < 0 or type(tbl) ~= "table" then return nil, nil end
-    for k, v in pairs(tbl) do
-        if type(v) == "table" then
-            local slot = tonumber(v.clientIndex or v.index or v.slot or v.localIndex)
-            if slot ~= nil and math.floor(slot) == idx then return v, k end
-        end
-    end
--- Forts 客户端槽位从 0 开始、ClientId 从 1 开始，表键就是 ClientId
-    local key = idx + 1
-    local entry = tbl[key]
-    if type(entry) == "table" then return entry, key end
-    return nil, key
+-- 查询槽位对应的稳定 ClientId；解析失败返回 nil
+function Bar.ResolveClientId(owner)
+    local M = P.ClientMap
+    if type(M) ~= "table" or type(M.Resolve) ~= "function" then return nil end
+    local ok, cid = MCF_Invoke(M.Resolve, owner)
+    if not ok then return nil end
+    cid = tonumber(cid)
+    if cid == nil or cid <= 0 or cid ~= math.floor(cid) then return nil end
+    return math.floor(cid)
 end
--- 解析真实 ClientId；原版 GetClientTable 只保证 teamId，键才是 1 基 ClientId
-local function ResolveClientId(owner, tbl)
-    local idx = math.floor(tonumber(owner) or -1)
-    if idx < 0 then return nil end
-    local entry, key = FindClientEntry(idx, tbl)
-    if type(entry) == "table" then
-        local idv = tonumber(entry.id or entry.clientId or key)
-        if idv ~= nil then return math.floor(idv) end
-    end
-    return idx + 1
+-- 名称接口缺失时的槽位占位文本
+local function FallbackLabel(owner)
+    return "P" .. tostring((tonumber(owner) or 0) + 1)
 end
--- 从 GetClientTable 查客户端名称与真实 ClientId；拿不到名称时回退 owner 序号占位
-local function ResolveClientLabel(owner)
-    local idx = tonumber(owner)
-    if idx == nil then return "", nil end
-    local text, cid = "", nil
-    local tbl = nil
-    if type(GetClientTable) == "function" then
-        local ok, got = MCF_Invoke(GetClientTable)
-        if ok and type(got) == "table" then tbl = got end
-    end
-    cid = ResolveClientId(idx, tbl)
-    local entry = FindClientEntry(idx, tbl)
-    if type(entry) == "table" then
-        local keys = { "name", "clientName", "playerName", "displayName" }
-        local i
-        for i = 1, #keys do
-            local v = entry[keys[i]]
-            if type(v) == "string" and v ~= "" then text = v; break end
-        end
-    end
-    return text, cid
-end
--- 调用文档接口把文本控件内容设为指定客户端名称；优先直接写解析到的名称，其次 SetControlTextToClientName
-local function SetNameClient(controlName, ownerIndex)
-    if controlName == nil then return false end
-    local text, clientId = ResolveClientLabel(ownerIndex)
+-- 清空名称控件文本，避免残留旧名字
+local function ClearNameText(controlName)
+    if controlName == nil or type(SetControlText) ~= "function" then return false end
     local applied = false
     WithScreenFrame(function()
-        if text ~= "" and type(SetControlText) == "function" then
-            local okT = MCF_Invoke(SetControlText, "", controlName, text)
-            if okT then applied = true end
-        end
-        if not applied and clientId ~= nil and type(SetControlTextToClientName) == "function" then
-            local ok = MCF_Invoke(SetControlTextToClientName, "", controlName, clientId)
-            if ok then applied = true end
-        end
+        local ok = MCF_Invoke(SetControlText, "", controlName, "")
+        if ok then applied = true end
     end)
     return applied
 end
--- 创建屏幕坐标名称文本控件并尝试写入客户端名称
-local function CreateNameControl(id, x, y, z, style, ownerIndex)
+-- 写入槽位占位文本（仅在名称接口缺失时使用）
+local function SetNameFallback(controlName, owner)
+    if controlName == nil or type(SetControlText) ~= "function" then return false end
+    local applied = false
+    WithScreenFrame(function()
+        local ok = MCF_Invoke(SetControlText, "", controlName, FallbackLabel(owner))
+        if ok then applied = true end
+    end)
+    return applied
+end
+-- 调用文档接口把文本控件内容设为指定客户端名称
+local function SetNameClient(controlName, clientId)
+    if controlName == nil or type(SetControlTextToClientName) ~= "function" then return false end
+    if type(clientId) ~= "number" or clientId <= 0 or clientId ~= math.floor(clientId) then return false end
+    local applied = false
+    WithScreenFrame(function()
+        local ok = MCF_Invoke(SetControlTextToClientName, "", controlName, clientId)
+        if ok then applied = true end
+    end)
+    return applied
+end
+-- 创建屏幕坐标名称文本控件；名称接口可用时立即写入客户端名称
+local function CreateNameControl(id, x, y, z, style, owner, clientId)
     if type(AddTextControl) ~= "function" then
         return nil, false
     end
     local name = Bar.Name(id, Bar.settings.nameSuffix)
-    local resolved = ResolveClientLabel(ownerIndex)
-    local initial = resolved
-    if initial == "" then initial = "P" .. tostring((tonumber(ownerIndex) or 0) + 1) end
+    local initial = ""
+    if type(SetControlTextToClientName) ~= "function" then
+        initial = FallbackLabel(owner)
+    end
     local created = false
     WithScreenFrame(function()
 -- 同名残留先删，避免重复创建静默失败
@@ -436,7 +417,10 @@ local function CreateNameControl(id, x, y, z, style, ownerIndex)
         if ControlExistsSafe("", name) == true then created = true end
     end)
     if not created then return nil, false end
-    return name, SetNameClient(name, ownerIndex)
+    if clientId ~= nil and SetNameClient(name, clientId) then
+        return name, true
+    end
+    return name, false
 end
 local function DeleteBar(id)
     local cache = Bar.cache[id]
@@ -468,13 +452,21 @@ local function DrawBar(target, id, hp, hpMax, visible, localTeam, lift, selfPid)
     local liftBase = tonumber(target and target.liftY) or s.offsetY
     local barOffset = liftBase + (tonumber(lift) or 0)
     local x, y, z = BarPoint(target, width, barOffset, s.z)
-    local nameClient = nil
+    local nameOwner = nil
     if s.showName ~= false and target ~= nil and target.mob == nil then
-        nameClient = OwnerClientOf(target)
+        nameOwner = OwnerClientOf(target)
     end
+    local nameClient = nil
+    if nameOwner ~= nil then
+        nameClient = Bar.ResolveClientId(nameOwner)
+    end
+    local nameFallback = (nameOwner ~= nil and nameClient == nil
+        and type(SetControlTextToClientName) ~= "function")
+    local nameReady = (nameOwner ~= nil) and (nameClient ~= nil or nameFallback)
     local nameX, nameY, nameZ = nil, nil, nil
-    if nameClient ~= nil then
+    if nameReady then
         nameX, nameY, nameZ = NameScreen(target, barOffset + s.nameGap, s.nameZOffset)
+        if nameX == nil then nameReady = false end
     end
     local cache = Bar.cache[id]
     localTeam = tonumber(localTeam) or 0
@@ -519,8 +511,9 @@ local function DrawBar(target, id, hp, hpMax, visible, localTeam, lift, selfPid)
         end)
         if not created then return end
         local nameControl, nameApplied = nil, false
-        if nameClient ~= nil and nameX ~= nil then
-            nameControl, nameApplied = CreateNameControl(id, nameX, nameY, nameZ, s.nameStyle, nameClient)
+        if nameReady then
+            nameControl, nameApplied = CreateNameControl(id, nameX, nameY, nameZ,
+                s.nameStyle, nameOwner, nameClient)
             if nameControl ~= nil and type(ShowControl) == "function" then
                 WithScreenFrame(function()
                     MCF_Invoke(ShowControl, "", nameControl, true)
@@ -529,7 +522,11 @@ local function DrawBar(target, id, hp, hpMax, visible, localTeam, lift, selfPid)
         end
         Bar.cache[id] = {
             track = track, fill = fill,
-            name = nameControl, nameClient = (nameApplied and nameClient or nil),
+            name = nameControl,
+            nameOwner = (nameControl ~= nil) and nameOwner or nil,
+            nameClient = (nameApplied and nameClient or nil),
+            nameFallback = (nameFallback == true and nameControl ~= nil),
+            nameShown = (nameControl ~= nil),
             nameX = nameX, nameY = nameY, nameZ = nameZ,
             x = x, y = y, z = z, width = width, height = height,
             fraction = fraction, visible = visible,
@@ -555,6 +552,7 @@ local function DrawBar(target, id, hp, hpMax, visible, localTeam, lift, selfPid)
                     MCF_Invoke(ShowControl, "", cache.name, visible)
                 end
             end)
+            cache.nameShown = (visible == true)
         end
         cache.visible = visible
     end
@@ -577,14 +575,18 @@ local function DrawBar(target, id, hp, hpMax, visible, localTeam, lift, selfPid)
         cache.x, cache.y, cache.z = x, y, z
         cache.width, cache.height = width, height
     end
--- 名称控件：首次缺失时补建，位置变化时跟随血条移动，客户端号变化时重设名称
-    if nameClient ~= nil and nameX ~= nil then
+-- 名称控件：首次缺失时补建，位置变化时跟随血条移动，ClientId 变化时重设名称
+    if nameReady then
         if cache.name == nil then
-            local nameControl, nameApplied = CreateNameControl(id, nameX, nameY, nameZ, s.nameStyle, nameClient)
+            local nameControl, nameApplied = CreateNameControl(id, nameX, nameY, nameZ,
+                s.nameStyle, nameOwner, nameClient)
             if nameControl ~= nil then
                 cache.name = nameControl
+                cache.nameOwner = nameOwner
                 cache.nameClient = (nameApplied and nameClient or nil)
+                cache.nameFallback = (nameFallback == true)
                 cache.nameX, cache.nameY, cache.nameZ = nameX, nameY, nameZ
+                cache.nameShown = true
                 if type(ShowControl) == "function" then
                     WithScreenFrame(function()
                         MCF_Invoke(ShowControl, "", nameControl, visible)
@@ -593,6 +595,12 @@ local function DrawBar(target, id, hp, hpMax, visible, localTeam, lift, selfPid)
             end
         end
         if cache.name ~= nil then
+            if cache.nameShown ~= true and type(ShowControl) == "function" then
+                WithScreenFrame(function()
+                    MCF_Invoke(ShowControl, "", cache.name, true)
+                end)
+                cache.nameShown = true
+            end
             if cache.nameX ~= nameX or cache.nameY ~= nameY or cache.nameZ ~= nameZ then
                 WithScreenFrame(function()
                     if type(SetControlAbsolutePos) == "function" then
@@ -602,15 +610,42 @@ local function DrawBar(target, id, hp, hpMax, visible, localTeam, lift, selfPid)
                 end)
                 cache.nameX, cache.nameY, cache.nameZ = nameX, nameY, nameZ
             end
-            if cache.nameClient ~= nameClient then
-                if SetNameClient(cache.name, nameClient) then cache.nameClient = nameClient end
+            if nameClient ~= nil then
+                if cache.nameClient ~= nameClient or cache.nameOwner ~= nameOwner then
+                    if SetNameClient(cache.name, nameClient) then
+                        cache.nameClient = nameClient
+                        cache.nameOwner = nameOwner
+                        cache.nameFallback = false
+                    else
+                        if cache.nameClient ~= nil or cache.nameFallback == true then
+                            ClearNameText(cache.name)
+                        end
+                        cache.nameClient = nil
+                        cache.nameFallback = false
+                        cache.nameOwner = nameOwner
+                    end
+                end
+            elseif nameFallback then
+                if cache.nameFallback ~= true or cache.nameOwner ~= nameOwner then
+                    SetNameFallback(cache.name, nameOwner)
+                    cache.nameFallback = true
+                    cache.nameClient = nil
+                    cache.nameOwner = nameOwner
+                end
             end
         end
     elseif cache.name ~= nil then
-        if type(ShowControl) == "function" then
+        if cache.nameClient ~= nil or cache.nameFallback == true then
+            ClearNameText(cache.name)
+        end
+        cache.nameClient = nil
+        cache.nameFallback = false
+        cache.nameOwner = nil
+        if cache.nameShown ~= false and type(ShowControl) == "function" then
             WithScreenFrame(function()
                 MCF_Invoke(ShowControl, "", cache.name, false)
             end)
+            cache.nameShown = false
         end
     end
 -- 血量比例变化：缩放填充宽度
@@ -895,9 +930,22 @@ function Bar.OnPhysicsFrame(frame, controlledArg)
         if ok then controlled = a end
     end
     local selfPid = (controlled ~= nil) and tonumber(controlled.playerId) or nil
+    local clientMapChanged = false
+    if type(P.ClientMap) == "table" and type(P.ClientMap.Refresh) == "function" then
+        local okMap, wasChanged = MCF_Invoke(P.ClientMap.Refresh)
+        local rev = tonumber(P.ClientMap.revision)
+        if rev ~= nil then
+            if Bar.clientMapRevision ~= rev then
+                clientMapChanged = (Bar.clientMapRevision ~= nil)
+                Bar.clientMapRevision = rev
+            end
+        elseif okMap and wasChanged == true then
+            clientMapChanged = true
+        end
+    end
     local list, map = BuildSnapshot(s, controlled, selfPid, localTeam)
     local old = Bar.snapshotMap or {}
-    local changed = (Bar.snapshot == nil)
+    local changed = (Bar.snapshot == nil) or clientMapChanged
     local k, entry, prev
     for k, entry in pairs(map) do
         prev = old[k]
@@ -1022,6 +1070,7 @@ function Bar.Clear()
     Bar.drawnLift = 0
     Bar.lastPhysFrame = nil
     Bar.built = 0
+    Bar.clientMapRevision = nil
 end
 -- 调试：当前血条数量
 function Bar.Count()

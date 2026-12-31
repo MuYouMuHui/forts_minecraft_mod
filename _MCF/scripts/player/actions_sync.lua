@@ -794,11 +794,31 @@ function V.OnHit(params, frame)  -- 在共同结算前阻止死亡攻击和不�
             tonumber(data.mcfFrame) or frame or 0)
     end
     local hitAttacker = (mobDef == nil) and attacker or nil  -- 生物击杀不把发包端玩家算作凶手
+-- 致命一击展示武器：近战取发包槽位的共同背包物品（空手为 nil），弓/弩取发射武器标识
+    local function HitWeaponFromSource(src, sText)
+        if src == "crossbow_arrow" then return "crossbow" end
+        if src == "arrow" or src == "arrow_punch1" or src == "arrow_punch2"
+            or (type(src) == "string" and src:match("^arrow_punch%d+$") ~= nil) then
+            return "bow"
+        end
+        local isMeleeHit = melee or src == "breach" or src == "sweep"
+        if isMeleeHit and mobDef == nil then
+            local fs = N.Int(sText, 1, P.SLOT_COUNT or 36)
+            local fe = (fs ~= nil and sender.slots ~= nil) and sender.slots[fs] or nil
+            if type(fe) == "table" and type(fe.item) == "string"
+                and fe.item ~= "" and fe.item ~= "air" then
+                return fe.item
+            end
+            return ""
+        end
+        return nil
+    end
+    local hitWeapon = HitWeaponFromSource(source, slotText)
     local legacy = table.concat({ tostring(pid), tostring((vitals.hitSeq or 0) + 1), tostring(damage), source, tostring(knockback) }, "|")  -- 交给既有护甲结算的内部参数
     if mobDef ~= nil then
-        oldHit(legacy, data.mcfFrame or frame or 0, 0, mobDef)
+        oldHit(legacy, data.mcfFrame or frame or 0, 0, mobDef, hitWeapon)
     else
-        oldHit(legacy, data.mcfFrame or frame or 0, attacker)
+        oldHit(legacy, data.mcfFrame or frame or 0, attacker, nil, hitWeapon)
     end
     if igniteSeconds ~= nil then
         local tv = (type(target) == "table" and type(target.vitals) == "table") and target.vitals or nil
@@ -816,13 +836,9 @@ function V.OnHit(params, frame)  -- 在共同结算前阻止死亡攻击和不�
 -- 致命一击的"原武器槽位 / 原武器名 / 受击者生命代数"：只有这里还在作用域里，
 -- 死亡补算必须靠它们，不能等接收端再去读攻击者"现在"的手持格。
         local fatalSlot, fatalItem = 0, ""
-        if slotText ~= nil and melee then
+        if hitWeapon ~= nil and hitWeapon ~= "" and hitWeapon ~= "bow" and hitWeapon ~= "crossbow" then
             local fs = N.Int(slotText, 1, P.SLOT_COUNT or 36)
-            local fe = (fs ~= nil) and sender.slots and sender.slots[fs] or nil
-            if fs ~= nil and type(fe) == "table" and type(fe.item) == "string"
-                and fe.item ~= "" then
-                fatalSlot, fatalItem = fs, fe.item
-            end
+            if fs ~= nil then fatalSlot, fatalItem = fs, hitWeapon end
         end
         local victimGen = math.floor(tonumber(target.actionGeneration) or 0)
         if math.floor(attacker / 10000) == client then
@@ -931,10 +947,12 @@ function V.OnKilled(params, frame)  -- 死亡确认广播接收端 按死亡帧�
         -- 造成"血条清空却不倒地、本机假活"的假死分叉（见 02_survival 的开关注释）。
         V.SetTotemSuppress(true)
         local okReplay  -- 补算命中是否成功
+        local replayWeapon = fatalItem
+        if replayWeapon == "" and fatalSource == "crossbow_arrow" then replayWeapon = "crossbow" end
         if mobDef ~= nil then
-            okReplay = MCF_Invoke(oldHit, legacy, noteFrame, 0, mobDef)
+            okReplay = MCF_Invoke(oldHit, legacy, noteFrame, 0, mobDef, replayWeapon)
         else
-            okReplay = MCF_Invoke(oldHit, legacy, noteFrame, attacker)
+            okReplay = MCF_Invoke(oldHit, legacy, noteFrame, attacker, nil, replayWeapon)
         end
         V.SetTotemSuppress(false)
         if type(LogToFile) == "function" then
@@ -962,9 +980,15 @@ function V.OnKilled(params, frame)  -- 死亡确认广播接收端 按死亡帧�
             tostring(fatalSeq)))
     end
     if mobDef ~= nil then
-        return V.ForceDeath(pid, noteFrame, fatalSource, nil, mobDef) == true
+        return V.ForceDeath(pid, noteFrame, fatalSource, nil, mobDef, fatalItem) == true
     end
-    return V.ForceDeath(pid, noteFrame, fatalSource, attacker) == true
+    local forcedWeapon = fatalItem
+    if forcedWeapon == "" and (fatalSource == "arrow" or fatalSource:match("^arrow_punch%d+$") ~= nil) then
+        forcedWeapon = "bow"
+    elseif forcedWeapon == "" and fatalSource == "crossbow_arrow" then
+        forcedWeapon = "crossbow"
+    end
+    return V.ForceDeath(pid, noteFrame, fatalSource, attacker, nil, forcedWeapon) == true
 end
 function MCF_PlayerVitalsKilled(params)  -- 死亡确认同步事件入口（共同存储上下文）
     return N.SharedCall(V.OnKilled, params, data.mcfFrame or 0)

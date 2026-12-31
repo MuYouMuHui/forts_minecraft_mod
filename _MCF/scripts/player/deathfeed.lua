@@ -15,7 +15,9 @@ local MAX_ROWS = 4  -- 一次播报最多占用的行数（他杀四行 / 意外
 -- 只播"新鲜"死亡：重进对局 / 中途加入时不回放旧账（2 秒窗口）
 local FRESH_FRAMES = 50
 local watermarks = {}  -- [tostring(pid)] = 已播报过的 deathFrame
-
+local STRINGS_ROOT = "MCFDeathFeedStrings"  -- 字符串表里的命名空间
+local STRINGS_REF = { Chinese = "$" .. STRINGS_ROOT .. ".Chinese.", Russian = "$" .. STRINGS_ROOT .. ".Russian.", English = "$" .. STRINGS_ROOT .. ".English." }  -- 各语言 $ 前缀
+local stringsReady = false  -- AddStrings 是否已成功载入宽词条表
 -- 当前语言：Chinese / Russian / English（actions_sync 的 DeathLang 同款判定）
 local function DeathLang()
     if type(MCF_Language) == "table" then
@@ -41,33 +43,6 @@ local function OwnerLabel(pid)
     if n == nil then return "?" end
     return "P" .. tostring(math.floor(n / 10000) + 1)
 end
--- 按 0 基客户端槽位查 GetClientTable 条目：优先显式 clientIndex，其次 1 基 ClientId 键
-local function FindClientEntry(owner, tbl)
-    local idx = math.floor(tonumber(owner) or -1)
-    if idx < 0 or type(tbl) ~= "table" then return nil, nil end
-    for k, v in pairs(tbl) do
-        if type(v) == "table" then
-            local slot = tonumber(v.clientIndex or v.index or v.slot or v.localIndex)
-            if slot ~= nil and math.floor(slot) == idx then return v, k end
-        end
-    end
--- Forts 客户端槽位从 0 开始、ClientId 从 1 开始，表键就是 ClientId
-    local key = idx + 1
-    local entry = tbl[key]
-    if type(entry) == "table" then return entry, key end
-    return nil, key
-end
--- 解析真实 ClientId；原版 GetClientTable 只保证 teamId，键才是 1 基 ClientId
-local function ResolveClientId(owner, tbl)
-    local idx = math.floor(tonumber(owner) or -1)
-    if idx < 0 then return nil end
-    local entry, key = FindClientEntry(idx, tbl)
-    if type(entry) == "table" then
-        local idv = tonumber(entry.id or entry.clientId or key)
-        if idv ~= nil then return math.floor(idv) end
-    end
-    return idx + 1
-end
 -- 取玩家记录所属的 0 基客户端槽位：优先 rec.owner，缺失时按编号规则 floor(pid / 10000)
 local function PlayerOwner(pid, rec)
     local owner = (type(rec) == "table") and tonumber(rec.owner) or nil
@@ -77,15 +52,26 @@ local function PlayerOwner(pid, rec)
     if owner < 0 then owner = 0 end
     return math.floor(owner)
 end
--- 取某玩家真实 ClientId（传给 MCF_DynamicUI_ShowClientName 显示客户端名称）
+-- 槽位 -> 稳定 ClientId；统一走 player/clientmap 的客户端表映射
 local function ClientIdOf(pid, rec)
     local owner = PlayerOwner(pid, rec)
-    local tbl = nil
-    if type(GetClientTable) == "function" then
-        local ok, got = MCF_Invoke(GetClientTable)
-        if ok and type(got) == "table" then tbl = got end
+    local M = type(MCFPlayers) == "table" and MCFPlayers.ClientMap or nil
+    if type(M) == "table" and type(M.Resolve) == "function" then
+        local ok, cid = MCF_Invoke(M.Resolve, owner, true)
+        if ok then
+            cid = tonumber(cid)
+            if cid ~= nil and cid > 0 and cid == math.floor(cid) then return math.floor(cid) end
+        end
     end
-    return ResolveClientId(owner, tbl)
+    local WB = type(MCFPlayers) == "table" and MCFPlayers.WorldBar or nil
+    if type(WB) == "table" and type(WB.ResolveClientId) == "function" then
+        local ok, cid = MCF_Invoke(WB.ResolveClientId, owner)
+        if ok then
+            cid = tonumber(cid)
+            if cid ~= nil and cid > 0 and cid == math.floor(cid) then return math.floor(cid) end
+        end
+    end
+    return nil
 end
 -- 按玩家编号在共同记录里找玩家记录（键可能是字符串或数字）
 local function FindRecord(byId, pid)
@@ -94,21 +80,33 @@ local function FindRecord(byId, pid)
     if rec == nil then rec = byId[pid] end
     return rec
 end
--- 物品 id -> 当前语言物品名；拿不到标签时退回物品 id
-local function WeaponLabel(itemId)
-    if type(itemId) ~= "string" or itemId == "" then return "" end
-    if type(mcf_items_label) ~= "function" then return itemId end
-    local ok, label = MCF_Invoke(mcf_items_label, itemId)
-    if ok and type(label) == "string" and label ~= "" then return label end
-    return itemId
+-- 生物图鉴键名规范化：去掉 monster_ 前缀，特殊 Boss 名归一
+local function MobKeyOf(mobDef)
+    local raw = tostring(mobDef or "")
+    local def = raw:gsub("^monster_", "")
+    if def == "spiderboss" or def == "spiderBoss" then return "spider_boss" end
+    if def == "zombified_piglin" or def == "pig_zombie" then return "zombified_piglin" end
+    return def
 end
--- 第四行：使用<武器>击杀；空手时显示空手击杀
-local function WeaponKillLine(weapon, lang)
-    if weapon ~= "" then
-        return PickLang(lang, "使用了" .. weapon .. "击杀",
-            "killed with " .. weapon, "убит с помощью " .. weapon)
+-- 生物名称窄串（仅英文兜底用）：走死因映射把 monster_skeleton 转成当前语言的骷髅
+local function MobName(mobDef, lang)
+    local raw = tostring(mobDef or "")
+    local def = MobKeyOf(raw)
+    if type(P.Vitals) == "table" and type(P.Vitals.DeathCauseLabel) == "function" then
+        local candidates = { raw, def }
+        for i = 1, #candidates do
+            local candidate = candidates[i]
+            if candidate ~= "" and (i == 1 or candidate ~= raw) then
+                local source = "mob:" .. candidate
+                local ok, label = MCF_Invoke(P.Vitals.DeathCauseLabel, source)
+                if ok and type(label) == "string" and label ~= "" and label ~= source
+                    and label ~= candidate and label ~= ("monster_" .. candidate) then
+                    return label
+                end
+            end
+        end
     end
-    return PickLang(lang, "空手击杀", "killed with bare hands", "убит голыми руками")
+    return PickLang(lang, "生物", "a mob", "существо")
 end
 -- 意外死亡第二行：完整死因句（不再只显示"火焰"这类短标签）
 local DEATH_REASON_SENTENCE = {
@@ -208,36 +206,60 @@ local function DeathReasonKey(cause)
     if key:match("^melee_kb%d+$") ~= nil then return "melee" end
     return key
 end
-local function DeathReason(v, lang)
-    local cause = tostring((type(v) == "table") and v.deathCause or "")
-    local key = DeathReasonKey(cause)
-    local map = DEATH_REASON_SENTENCE[lang] or DEATH_REASON_SENTENCE.Chinese
-    if type(map) == "table" and key ~= nil and map[key] ~= nil then return map[key] end
-    return map.unknown
+-- 窄串兜底句（字符串表未注册成功时使用英文，避免 ANSI 中文显示成问号）
+local function DeathReasonFallback(v)
+    local key = DeathReasonKey(type(v) == "table" and v.deathCause or nil) or "unknown"
+    local map = DEATH_REASON_SENTENCE.English or {}
+    return map[key] or map.unknown or "died unexpectedly"
 end
--- 生物名称：走死因映射把 monster_skeleton 转成当前语言的骷髅
-local function MobName(mobDef, lang)
-    local raw = tostring(mobDef or "")
-    local def = raw:gsub("^monster_", "")
-    local names = { raw, def }
-    if type(P.Vitals) == "table" and type(P.Vitals.DeathCauseLabel) == "function" then
-        local i
-        for i = 1, #names do
-            local candidate = names[i]
-            if candidate ~= "" and (i == 1 or candidate ~= raw) then
-                local source = "mob:" .. candidate
-                local ok, label = MCF_Invoke(P.Vitals.DeathCauseLabel, source)
-                if ok and type(label) == "string" and label ~= "" and label ~= source
-                    and label ~= candidate and label ~= ("monster_" .. candidate) then
-                    return label
-                end
-            end
-        end
+local refExistsCache = {}  -- 字符串表键是否存在的查询缓存
+local function RefExists(key)
+    if stringsReady ~= true then return false end
+    if refExistsCache[key] ~= nil then return refExistsCache[key] end
+    if type(StringExists) ~= "function" then
+        refExistsCache[key] = true
+        return true
     end
-    return PickLang(lang, "神秘生物", "a mysterious mob", "загадочное существо")
+    local full = STRINGS_ROOT .. ".English." .. key
+    local ok, exists = MCF_Invoke(StringExists, full)
+    local okVal = (ok and exists == true)
+    refExistsCache[key] = okVal
+    return okVal
 end
--- 生物武器短名：走死因映射把 arrow / melee 转成当前语言
-local function MobWeaponName(weapon, lang)
+-- 生成宽词条引用行：stringsReady 且词条存在时用 $ 字符串表键（纯 ASCII），否则回退英文窄串
+local function TextLine(key, fallbackText)
+    if type(key) == "string" and key ~= "" and RefExists(key) then
+        return { kind = "text", refKey = key, text = fallbackText }
+    end
+    return { kind = "text", text = fallbackText }
+end
+local function ByLine(lang)
+    return TextLine("by", "by")
+end
+local function ReasonLine(v, lang)
+    local key = DeathReasonKey(v.deathCause) or "unknown"
+    return TextLine("r_" .. key, DeathReasonFallback(v))
+end
+local function WeaponOrReasonLine(v)
+    local w = tostring(v.deathWeapon or "")
+    if w ~= "" and w ~= "air" then
+        if w == "bare_hands" then
+            return TextLine("bare_kill", "killed with bare hands")
+        end
+        local fbW = w
+        if type(mcf_items_label) == "function" then
+            local ok, label = MCF_Invoke(mcf_items_label, w)
+            if ok and type(label) == "string" and label ~= "" then fbW = label end
+        end
+        return TextLine("w_" .. w, "killed with " .. fbW)
+    end
+    if DeathReasonKey(v.deathCause) ~= nil and v.deathCause ~= "melee" then
+        return ReasonLine(v, "English")
+    end
+    return TextLine("bare_kill", "killed with bare hands")
+end
+-- 生物特殊武器短名（窄串英文兜底用）
+local function MobWeaponName(weapon)
     local cause = tostring(weapon or "")
     if cause ~= "" and type(P.Vitals) == "table"
         and type(P.Vitals.DeathCauseLabel) == "function" then
@@ -247,31 +269,31 @@ local function MobWeaponName(weapon, lang)
             return label
         end
     end
-    local item = WeaponLabel(cause)
+    local item = cause
+    if type(mcf_items_label) == "function" and cause ~= "" then
+        local ok, label = MCF_Invoke(mcf_items_label, cause)
+        if ok and type(label) == "string" and label ~= "" then item = label end
+    end
     if item ~= cause and item ~= "" then return item end
-    return PickLang(lang, "神秘武器", "a mysterious weapon", "загадочное оружие")
+    return "a mysterious weapon"
 end
--- 非玩家击杀整句：被骷髅射杀 / 被蜘蛛击杀
 local function MobKillSentence(mobDef, weapon, lang)
-    local mobName = MobName(mobDef, lang)
+    local mkey = MobKeyOf(mobDef)
     local w = tostring(weapon or "")
-    if w == "arrow" or w:match("^arrow_punch%d+$") ~= nil then
-        return PickLang(lang,
-            "被" .. mobName .. "射杀",
-            "was shot by " .. mobName,
-            "вас застрелил " .. mobName)
+    local arrow = (w == "arrow" or w == "crossbow_arrow" or w:match("^arrow_punch%d+$") ~= nil)
+    local isMelee = (w == "" or w == "melee" or w == "mob" or w:match("^melee_kb%d+$") ~= nil)
+    if not arrow and not isMelee then
+        local wname = MobWeaponName(w)
+        return TextLine(nil, "was killed by " .. MobName(mobDef, lang) .. " with " .. wname)
     end
-    if w == "" or w == "melee" or w == "mob" or w:match("^melee_kb%d+$") ~= nil then
-        return PickLang(lang,
-            "被" .. mobName .. "击杀",
-            "was killed by " .. mobName,
-            "вас убил " .. mobName)
+    local field = "m_" .. mkey .. "_" .. (arrow and "arrow" or "melee")
+    local fb = MobName(mobDef, "English")
+    if arrow then
+        fb = "was shot by " .. fb
+    else
+        fb = "was killed by " .. fb
     end
-    local wname = MobWeaponName(w, lang)
-    return PickLang(lang,
-        "被" .. mobName .. "使用" .. wname .. "击杀",
-        "was killed by " .. mobName .. " with " .. wname,
-        "вас убил " .. mobName .. " с помощью " .. wname)
+    return TextLine(field, fb)
 end
 -- 组装某个死亡事件要显示的若干行：
 --   返回 { {kind="client", clientId, pid}, {kind="text", text}, ... }
@@ -302,7 +324,7 @@ local function FeedLines(rec, v, byId)
 -- 生物击杀两行：死者名 / 被骷髅射杀
     if cause ~= "suicide" and mobDef ~= nil and mobDef ~= "" then
         local weapon = mobWeapon or tostring(v.deathWeapon or v.deathCause or "")
-        lines[#lines + 1] = { kind = "text", text = MobKillSentence(mobDef, weapon, lang) }
+        lines[#lines + 1] = MobKillSentence(mobDef, weapon, lang)
         return lines
     end
 -- 必须排除"凶手就是自己"：怪物 / 岩浆等环境伤害可能带着自伤编号，不能算他杀
@@ -310,36 +332,46 @@ local function FeedLines(rec, v, byId)
         and (victimNum == nil or killer ~= victimNum) then
 -- 他杀四行：死者名 / 被 / 凶手名 / 使用什么东西击杀
         local killerRec = FindRecord(byId, killer)
-        lines[#lines + 1] = { kind = "text", text = PickLang(lang, "被", "by", "от") }
+        lines[#lines + 1] = ByLine(lang)
         lines[#lines + 1] = {
             kind = "client", pid = killer,
             clientId = ClientIdOf(killer, killerRec),
         }
-        lines[#lines + 1] = {
-            kind = "text",
-            text = WeaponKillLine(WeaponLabel(v.deathWeapon), lang),
-        }
+        lines[#lines + 1] = WeaponOrReasonLine(v)
         return lines
     end
 -- 意外死亡（含自杀 / 环境 / 生物）：两行，死者名 / 死亡原因
-    lines[#lines + 1] = { kind = "text", text = DeathReason(v, lang) }
+    lines[#lines + 1] = ReasonLine(v, lang)
     return lines
 end
 -- 显示一行客户端名称；接口不可用或调用失败时退回普通标签，保证该行仍然可见
+local function DuiSucceeded(okCall, ret)
+    if okCall ~= true then return false end
+    if type(ret) == "number" then return ret > 0 end
+    return ret ~= false and ret ~= nil
+end
 local function ShowNameLine(name, line)
     if type(MCF_DynamicUI_ShowClientName) == "function"
         and type(line.clientId) == "number"
-        and line.clientId >= 0 and line.clientId <= 16000000
+        and line.clientId > 0 and line.clientId <= 16000000
         and line.clientId == math.floor(line.clientId) then
-        local ok = MCF_Invoke(MCF_DynamicUI_ShowClientName, "HUD", name, line.clientId, ROW_SECONDS, nil)
-        if ok then return true end
+        local ok, ret = MCF_Invoke(MCF_DynamicUI_ShowClientName, "HUD", name, line.clientId, ROW_SECONDS, nil)
+        if DuiSucceeded(ok, ret) then return true end
     end
     MCF_Invoke(MCF_DynamicUI_Show, "HUD", name, OwnerLabel(line.pid), ROW_SECONDS, nil)
     return false
 end
--- 显示一行普通文本
+-- 文本行内容：优先当前语言的 $ 字符串表引用，再退回该行自带窄串
+local function ResolveLineText(line)
+    if line.refKey ~= nil and stringsReady then
+        local prefix = STRINGS_REF[DeathLang()] or STRINGS_REF.English
+        return prefix .. line.refKey
+    end
+    return line.text or ""
+end
 local function ShowTextLine(name, text)
-    MCF_Invoke(MCF_DynamicUI_Show, "HUD", name, text, ROW_SECONDS, nil)
+    local ok, ret = MCF_Invoke(MCF_DynamicUI_Show, "HUD", name, text, ROW_SECONDS, nil)
+    return DuiSucceeded(ok, ret)
 end
 -- 弹出一组播报行：按死者编号 + 行号命名；先清掉本次不需要的多余旧行（如上次四行、这次两行）
 local function ShowFeed(key, lines)
@@ -355,16 +387,38 @@ local function ShowFeed(key, lines)
         if line.kind == "client" then
             ShowNameLine(name, line)
         else
-            ShowTextLine(name, line.text)
+            ShowTextLine(name, ResolveLineText(line))
         end
     end
 end
 -- 每物理帧（04_movement 在 V.Step 之后调）：扫共同记录的新死亡并弹 DUI 提示
+function DF.LoadStrings()
+    stringsReady = false
+    if type(AddStrings) ~= "function" then return false end
+    local rel = nil
+    if type(MCF_SID) == "table" and type(MCF_SID.ModPath) == "string" and MCF_SID.ModPath ~= "" then
+        rel = MCF_SID.ModPath
+    elseif type(path) == "string" and path ~= "" then
+        rel = path:gsub("\\", "/"):gsub("/[^/]+%.lua$", ""):gsub("/+$", "")
+    end
+    if rel == nil then return false end
+    local filePath = rel .. "/lang/deathfeed_strings.lua"
+    local ok = MCF_Invoke(AddStrings, filePath)
+    if ok then
+        stringsReady = true
+        if type(StringExists) == "function" then
+            local okE, exists = MCF_Invoke(StringExists, STRINGS_ROOT .. ".English.by")
+            if not (okE and exists == true) then stringsReady = false end
+        end
+    end
+    return stringsReady
+end
 function DF.Update(frame)
     if type(data) ~= "table" or type(data.mcfPlayers) ~= "table" then return false end
     local byId = data.mcfPlayers.byId
     if type(byId) ~= "table" then return false end
     if type(MCF_DynamicUI_Show) ~= "function" then return false end
+    if stringsReady ~= true then DF.LoadStrings() end
     local now = math.floor(tonumber(frame) or tonumber(data.mcfFrame) or 0)
     if now <= 0 then return false end
     local ids = {}

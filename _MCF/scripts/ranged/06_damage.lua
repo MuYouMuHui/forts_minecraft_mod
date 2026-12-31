@@ -253,6 +253,9 @@ function DM.OnHitPlayer(rec, hit, frame)
     local punchLv = math.floor(tonumber(rec.punch) or 0)
     if punchLv > 2 then punchLv = 2 end
     local hitSource = (punchLv > 0) and ("arrow_punch" .. tostring(punchLv)) or "arrow"
+    if rec.arrow == "crossbow_arrow" then
+        hitSource = "crossbow_arrow"
+    end
     local igniteSec = nil
     local mobDef = nil  -- 生物箭的发射者图鉴 id，随命中协议透传给死亡播报
     if rec.mobShot == true then

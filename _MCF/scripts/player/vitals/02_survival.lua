@@ -183,7 +183,7 @@ local totemSuppress = false
 function __MCF_SCOPE.V.SetTotemSuppress(flag)
     totemSuppress = (flag == true)
 end
-function __MCF_SCOPE.MarkDead(rec, v, frame, skipTotem, hitSource, hitAttacker, hitMobDef)  -- 锁屏 / 暂停时也要能跑，所以不能有 GetRealTime 之类的本机依赖。
+function __MCF_SCOPE.MarkDead(rec, v, frame, skipTotem, hitSource, hitAttacker, hitMobDef, hitWeapon)  -- 锁屏 / 暂停时也要能跑，所以不能有 GetRealTime 之类的本机依赖。
 -- hitSource / hitAttacker / hitMobDef（可选）：致命一击的来源、攻击者编号与生物图鉴 id，供死亡播报读。
 -- 不死图腾拦截（唯一死亡出口）：granted = 本次已消耗图腾免死，不进入死亡结算。
 -- skipTotem 只给"死亡确认补发"用：那一路的死亡结果已在各端按同一命中结算过。
@@ -268,16 +268,13 @@ function __MCF_SCOPE.MarkDead(rec, v, frame, skipTotem, hitSource, hitAttacker, 
     end
     v.deathKiller = killer
     v.deathMob = mobDef
+-- 播报武器只取致命一击透传值：不读攻击者事后可能变化的 held 外观字段，保证各端一致
     v.deathWeapon = nil
     if mobDef ~= nil then
-        v.deathWeapon = tostring(hitSource or "")  -- 生物击杀的武器/弹种（如 arrow）
+        v.deathWeapon = tostring(hitSource or "")
         if v.deathWeapon == "" then v.deathWeapon = nil end
-    elseif killer ~= nil and type(__MCF_SCOPE.P.Record) == "function" then
-        local killerRec = __MCF_SCOPE.P.Record(killer)
-        if type(killerRec) == "table" and type(killerRec.held) == "string"
-            and killerRec.held ~= "" then
-            v.deathWeapon = killerRec.held
-        end
+    elseif type(hitWeapon) == "string" and hitWeapon:match("^[%w_:%-]+$") ~= nil then
+        v.deathWeapon = hitWeapon
     end
     if __MCF_SCOPE.V.CanRespawn(rec) == true then
         v.respawnAt = (tonumber(frame) or 0) + s.respawnFrames
@@ -308,20 +305,20 @@ end
 -- 供"击杀者死亡确认广播"（MCF_PlayerVitalsKilled）的接收端使用：
 -- 漏掉命中事件的端收到广播后走这里补齐死亡状态（含死亡掉落 / 动作代数
 -- 递增 / 复活计时），与正常死亡完全同一条出口。已经死亡时幂等忽略。
-function __MCF_SCOPE.V.ForceDeath(playerId, frame, hitSource, hitAttacker, hitMobDef)  -- 漏掉命中事件的端收到广播后走这里补齐死亡状态
+function __MCF_SCOPE.V.ForceDeath(playerId, frame, hitSource, hitAttacker, hitMobDef, hitWeapon)  -- 漏掉命中事件的端收到广播后走这里补齐死亡状态
     local rec = __MCF_SCOPE.P.Record(playerId)
     if type(rec) ~= "table" then return false end
     local v = __MCF_SCOPE.V.Normalize(rec)
     if v.dead then return false end
 -- 这一路代表"别端已确认死亡"：不再问图腾，否则落后端会把已判死的人救活。
-    __MCF_SCOPE.MarkDead(rec, v, frame, true, hitSource, hitAttacker, hitMobDef)
+    __MCF_SCOPE.MarkDead(rec, v, frame, true, hitSource, hitAttacker, hitMobDef, hitWeapon)
     return true
 end
 -- 直接扣血（已经算好减伤）；返回实际扣掉的血量。
 -- skipTotem = true 时跳过图腾（虚空致死：源 "void"，见 OnHit 调用点）——
 -- 掉进虚空不应消耗图腾救回（救回后还悬在虚空里，只会连环再烧图腾）。
 -- hitSource / hitAttacker / hitMobDef（可选）：死亡播报读的来源、攻击者与生物图鉴 id，透传给 MarkDead。
-function __MCF_SCOPE.V.ApplyDamage(playerId, amount, frame, skipTotem, hitSource, hitAttacker, hitMobDef)
+function __MCF_SCOPE.V.ApplyDamage(playerId, amount, frame, skipTotem, hitSource, hitAttacker, hitMobDef, hitWeapon)
     local s = __MCF_SCOPE.V.settings
     amount = math.floor(tonumber(amount) or 0)
     if amount <= 0 then return 0 end
@@ -341,7 +338,7 @@ function __MCF_SCOPE.V.ApplyDamage(playerId, amount, frame, skipTotem, hitSource
     v.hp = v.hp - amount
     if v.hp <= 0 then
         v.hp = 0
-        __MCF_SCOPE.MarkDead(rec, v, frame, skipTotem, hitSource, hitAttacker, hitMobDef)
+        __MCF_SCOPE.MarkDead(rec, v, frame, skipTotem, hitSource, hitAttacker, hitMobDef, hitWeapon)
     else
 -- 挨打会打断自然回血的节拍，避免"边打边回"
         v.regenPauseUntil = (tonumber(frame) or 0) + s.regenHitPauseFrames
@@ -740,7 +737,7 @@ local PLAYER_ATTACK_SOURCES = {
 -- MCF_PlayerVitalsEat "playerId|seq|food|heal|sat"
 -- kb 两种口径：整数（±1 水平方向）或 "x:y" 小数向量（360° 径向，爆炸系统）。
 -- 序号幂等：网络重发 / 双击 / 迟到重放都只会生效一次。
-function __MCF_SCOPE.V.OnHit(params, frame, hitAttacker, hitMobDef)  -- hitAttacker / hitMobDef（可选）：攻击者编号与生物图鉴 id，包装层传入供死亡播报读
+function __MCF_SCOPE.V.OnHit(params, frame, hitAttacker, hitMobDef, hitWeapon)  -- hitAttacker / hitMobDef / hitWeapon（可选）：攻击者编号、生物图鉴 id 与致命武器标识，供死亡播报读
     if type(params) ~= "string" then return end
 -- 5 段（新）：playerId|seq|damage|source|kb；4 段（旧）：没有 kb
     local pid, seq, dmg, source, kb =
@@ -779,6 +776,11 @@ function __MCF_SCOPE.V.OnHit(params, frame, hitAttacker, hitMobDef)  -- hitAttac
         source = "arrow"
         kbEnchantLv = math.max(kbEnchantLv,
             math.min(2, math.floor(tonumber(punchLvText) or 0)))
+    end
+-- 弩箭来源 crossbow_arrow 归一成 arrow 走护盾/伤害结算，仅保留 hitWeapon 区分播报文案
+    if source == "crossbow_arrow" then
+        source = "arrow"
+        if hitWeapon == nil then hitWeapon = "crossbow" end
     end
     pid = tonumber(pid)
     seq = tonumber(seq)
@@ -914,7 +916,7 @@ function __MCF_SCOPE.V.OnHit(params, frame, hitAttacker, hitMobDef)  -- hitAttac
     -- 虚空致死（起床战争触底 / vitals CheckVoid，来源 "void"）不触发不死图腾
     if real > 0 then
         lost = __MCF_SCOPE.V.ApplyDamage(pid, real, frame, source == "void",
-            source, hitAttacker, hitMobDef)
+            source, hitAttacker, hitMobDef, hitWeapon)
     end
     if absorbed > 0 then
 -- 吸收吃满整下伤害也算"挨打了"：击退与特效照常，但 hp 没掉
