@@ -240,6 +240,7 @@ function __MCF_SCOPE.Actor.New(opts)
     self.animName = "idle"
     self.comp = nil
     self.t = 0
+    self.mineArmT = 0
     self.speed = 1
     self.finished = false
     self.evCursor = 1
@@ -721,11 +722,43 @@ function __MCF_SCOPE.ActorMT:Play(name, opts)
     end
     return true
 end
+-- 挖掘疲劳时的手臂挥动倍率：读本机共享记录里的挖掘疲劳 BUFF 与倍率，只作用于手臂采样时钟
+function __MCF_SCOPE.ActorMT:MineArmSpeedMul()
+    if type(MCFPlayers) ~= "table" or type(MCFPlayers.RawRecord) ~= "function" then return 1 end
+    local ok, rec = MCF_Invoke(MCFPlayers.RawRecord, self)
+    if not ok or type(rec) ~= "table" then return 1 end
+    local v = (type(rec.vitals) == "table") and rec.vitals or nil
+    local fx = (v ~= nil) and v.potionEffects or nil
+    local f = 0
+    if type(data) == "table" then f = math.floor(tonumber(data.mcfFrame) or 0) end
+    local untilFrame = (type(fx) == "table") and (tonumber(fx.potion_mining_fatigue) or 0) or 0
+    local legacyUntil = tonumber(rec.bwFatigueUntil) or 0
+    if untilFrame <= f and legacyUntil <= f then return 1 end
+    local mul = tonumber(v and v.bwFatigueMul) or tonumber(rec.bwFatigueMul) or 0.20
+    if mul <= 0 or mul > 1 then mul = 0.20 end
+    return mul
+end
 -- 时钟推进
 function __MCF_SCOPE.ActorMT:Tick(dt, nowSec)
     local C = self.comp
     if C == nil then return end
-    local adv = dt * __MCF_SCOPE.AnimFps() * self.speed
+    local fps = __MCF_SCOPE.AnimFps()
+    local adv = dt * fps * self.speed
+    local isMining = (type(self.animName) == "string" and self.animName:find("mine", 1, true) ~= nil)
+    if isMining then
+        local mul = self:MineArmSpeedMul()
+        local armTrack = (C.P ~= nil) and C.P.armR or nil
+        local armLen = (type(armTrack) == "table" and armTrack[#armTrack] ~= nil)
+            and (tonumber(armTrack[#armTrack].t) or C.T) or C.T
+        if armLen <= 0 then armLen = C.T end
+        if type(self.mineArmT) ~= "number" then self.mineArmT = (tonumber(self.t) or 0) % armLen end
+        self.mineArmT = self.mineArmT + dt * fps * self.speed * mul
+        while self.mineArmT >= armLen do
+            self.mineArmT = self.mineArmT - armLen
+        end
+    else
+        self.mineArmT = tonumber(self.t) or 0
+    end
     if C.lp then
         self.t = self.t + adv
         while self.t >= C.T do

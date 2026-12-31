@@ -29,7 +29,12 @@ function __MCF_SCOPE.ActorMT:SolvePose(dt)  -- cx, cy 贴图中心（格，人�
                 rot = host.rot + (tonumber(def.poseAsBias) or 0)
             else
                 if C ~= nil then
-                    rot, ox, oy = __MCF_SCOPE.Anim.SamplePart(C, name, self.t)
+                    local sampleT = self.t
+                    if (name == "armR" or name == "armL") and self.mineArmT ~= nil
+                        and type(self.animName) == "string" and self.animName:find("mine", 1, true) ~= nil then
+                        sampleT = self.mineArmT
+                    end
+                    rot, ox, oy = __MCF_SCOPE.Anim.SamplePart(C, name, sampleT)
                 end
                 rot = (tonumber(rot) or 0) * (def.swing or 1)
             end
