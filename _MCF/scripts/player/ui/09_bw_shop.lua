@@ -895,12 +895,12 @@ function S.SkuTipRows(sku)
             end
             if left > 0 then
                 local secs = math.max(1, math.ceil(left / 25))
-                text = string.format(Lang("mcf_bw_trap_status_cooldown", "状态：已布防 · 冷却剩余 %d 秒", "Status: armed · cooldown %ds"), secs)
+                text = string.format(Lang("mcf_bw_trap_status_cooldown", "状态：冷却 %d 秒", "Cooldown: %ds"), secs)
             else
-                text = Lang("mcf_bw_trap_status_active", "状态：已永久布防（反复触发）", "Status: permanently armed (reusable)")
+                text = Lang("mcf_bw_trap_status_active", "状态：已永久布防", "Status: armed")
             end
         else
-            text = Lang("mcf_bw_trap_status_idle", "状态：未布置（购买后永久布防在本队基地）", "Status: not armed (buy to arm permanently)")
+            text = Lang("mcf_bw_trap_status_idle", "状态：未布防", "Status: not armed")
         end
         rows[#rows + 1] = { text = text, colour = col, style = style }
     end
@@ -1358,8 +1358,8 @@ function S.Buy(skuId)
                     math.floor(tonumber(sku.stock) or 0)), RED_COLOUR)
             elseif reason == "trap_active" then
                 S.SetStatus(Lang("mcf_shop_deny_trap_active",
-                    "该陷阱已在本队基地永久布防，无需重复购买",
-                    "This trap is already permanently armed at your base"), RED_COLOUR)
+                    "已布防，无需重复购买",
+                    "Already armed"), RED_COLOUR)
             elseif reason == "level" then
                 S.SetStatus(string.format(
                     Lang("mcf_shop_deny_level", "等级不足：需要 %d 级，当前 %d 级",

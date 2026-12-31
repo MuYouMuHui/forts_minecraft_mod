@@ -130,7 +130,7 @@ local STATUS_FALLBACK = {
     mcf_shop_deny_maxhold = { zh = "%s 最多持有 %d 个", en = "Can hold at most %d × %s" },
     mcf_shop_deny_full    = { zh = "背包已满，购买失败", en = "Inventory full, purchase failed" },
     mcf_shop_buy_denied   = { zh = "本次购买未成交", en = "Purchase declined" },
-    mcf_shop_deny_trap_active = { zh = "该陷阱已在本队基地永久布防，无需重复购买", en = "This trap is already permanently armed at your base" },
+    mcf_shop_deny_trap_active = { zh = "已布防，无需重复购买", en = "Already armed" },
     mcf_shop_buy_ok       = { zh = "已购买 %s x%d（-%d 级）", en = "Bought %s x%d (-%d Lv)" },
 }
 -- 取"已格式化的最终文案"给面板直接显示（格式化在调用方，符合 C-SHOP-LANG@1）。
