@@ -342,6 +342,11 @@ local function TeleportOwner(ownerPid, x, y)
 -- 两边操作的是同一个 actor —— 不进共同表就不会有跨端分叉。
 -- ★ 保护在人物脱离挤压状态时自动解除，见 vitals/03_revive.lua。
     actor.pearlSqueezeSafe = true
+-- 瞬移落地立即广播一次位置：共享 rec.x/y 由同步 pose 事件同帧写入，基地陷阱能立刻判到落点
+    if type(MCFPlayers) == "table" and type(MCFPlayers.Remote) == "table"
+        and type(MCFPlayers.Remote.SendPose) == "function" then
+        MCF_Invoke(MCFPlayers.Remote.SendPose, actor, true)
+    end
     return true
 end
 local function PearlHitTerrain(rec, col, row)

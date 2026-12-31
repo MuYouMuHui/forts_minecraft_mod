@@ -223,6 +223,11 @@ function R.TeleportLocal(pid, x, y)
         MCF_Invoke(MCFPlayers.Vitals.ResetFall)
     end
     actor.pearlSqueezeSafe = true
+-- 传送落地立即广播一次位置，让基地陷阱与远端即时拿到新坐标
+    if type(MCFPlayers) == "table" and type(MCFPlayers.Remote) == "table"
+        and type(MCFPlayers.Remote.SendPose) == "function" then
+        MCF_Invoke(MCFPlayers.Remote.SendPose, actor, true)
+    end
     return true
 end
 -- 右键入口（本机）：只发共同事件，不碰共同记录
