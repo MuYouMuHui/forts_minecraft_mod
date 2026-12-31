@@ -769,20 +769,25 @@ Mode.config.BedWars = {
         Enabled = false,
         Def = "guard",
     },
--- ★ 产出节奏（用户反馈"铁金钻绿宝石生成太快了"）：
--- IntervalFrames 的单位是物理帧，Forts 固定 25 帧/秒，所以除以 25 就是秒。
--- 旧值 30/45/70/80 帧 = 1.2/1.8/2.8/3.2 秒一个 —— 开局半分钟就能把整套
--- 装备买满，完全没有"挖矿换装备"的节奏。现在按"越低级的矿越快"重排：
--- 铁 5 秒 → 铺路 / 买羊毛的主力，保持够用
--- 金 10 秒 → 中期装备的门槛
--- 钻 20 秒 → 高级装备，要等
--- 绿 30 秒 → 只有 7 岛以上的中央岛才产，压最慢
--- 想整体再快 / 再慢，只改这四个数字即可（其它代码全部读这里）。
+-- 基础产出间隔（物理帧，25 帧 = 1 秒；人数倍率见 DropPlayerScale）：
+-- 铁 125 = 5 秒、金 250 = 10 秒、钻石 500 = 20 秒、绿宝石 750 = 30 秒。
     DropProfiles = {
         iron = { item = "iron_ingot", IntervalFrames = 125 },
         gold = { item = "gold_ingot", IntervalFrames = 250 },
         diamond = { item = "diamond", IntervalFrames = 500 },
         emerald = { item = "emerald", IntervalFrames = 750 },
+    },
+-- 全图产出频率倍率：按在线参战人数（含阵亡待复活者，不含观察者 / 假人 / 已退出者）缩放所有岛屿的产出进度速度。
+    DropPlayerScale = {
+    -- 总开关：false = 固定 1 倍
+        Enabled = true,
+    -- 分档表：MinPlayers = 最少在线人数，Multiplier = 频率倍率（取满足条件的最高倍率档）
+        Brackets = {
+            { MinPlayers = 8, Multiplier = 4 },
+            { MinPlayers = 6, Multiplier = 3 },
+            { MinPlayers = 4, Multiplier = 2 },
+            { MinPlayers = 1, Multiplier = 1 },
+        },
     },
 -- "波动高度"投票档位表：HeightSpread / EdgeDropMax 覆盖 Nature 的同名字段
 -- （显式值压过 Level 预设），BedYJitter 覆盖顶层字段。家岛和它的镜像
