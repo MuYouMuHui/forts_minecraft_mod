@@ -1236,20 +1236,8 @@ function N.MaskState()
             if tr > 0 or tg > 0 or tb > 0 then tint = { r = tr, g = tg, b = tb } end
         end
     end
--- 血月红色夜空占视野顶部，此线以上不盖黑幕；由 _MCF_world 按相机视野换算成矩形
+    -- 血月不再按相机顶部比例挖黑幕天窗（挖空屏幕上方会漏掉地面上方建筑与怪物黑幕），红天由背景特效层提供
     local skyTop = nil
-    if blood then
-        local ratio = tonumber(Num("BloodSkyTop", DEFAULTS.BloodSkyTop)) or DEFAULTS.BloodSkyTop
-        if type(Grid) == "table" and type(Grid.Bloodmoon) == "table" and type(Grid.Bloodmoon.Shared) == "function" then
-            local okB, stB = pcall(Grid.Bloodmoon.Shared, false)
-            if okB and type(stB) == "table" and stB.phase == "bloodmoon" then
-                -- 05:00-06:00 最后一小时平滑收掉红色夜空顶带，06:00 切入备战无硬切线
-                local hb = (frameNow ~= nil) and ClockHourFloat(frameNow) or nil
-                if hb ~= nil and hb >= 5 and hb < 6 then ratio = ratio * (6 - hb) end
-            end
-        end
-        if ratio > 0.01 then skyTop = ratio end
-    end
     return {
         ok = true,
         alpha = alpha,
