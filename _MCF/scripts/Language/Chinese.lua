@@ -493,7 +493,7 @@ MCF_Language.Add("Chinese", {
     mcf_bw_trap_fatigue = "挖掘疲劳陷阱",
     mcf_bw_trap_fatigue_desc = "永久布防在本队基地：敌方进入基地范围立即触发，15 秒内挖掘速度降低 80%。触发后冷却 12 秒，冷却结束自动重置。",
     mcf_bw_trap_storm = "风暴陷阱",
-    mcf_bw_trap_storm_desc = "永久布防在本队基地：敌方进入基地范围立即吹飞（不附带缓慢效果、不伤血）。触发后冷却 8 秒，可反复触发。",
+    mcf_bw_trap_storm_desc = "永久布防在本队基地：敌方进入基地范围立即将其吹飞击退。触发后冷却 8 秒，可反复触发。",
     mcf_bw_trap_weakness = "虚弱陷阱",
     mcf_bw_trap_weakness_desc = "永久布防在本队基地：敌方进入基地范围立即附加 15 秒虚弱。触发后冷却 12 秒，冷却结束自动重置。",
     mcf_bw_trap_slowness = "缓慢陷阱",

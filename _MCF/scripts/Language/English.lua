@@ -493,7 +493,7 @@ MCF_Language.Add("English", {
     mcf_bw_trap_fatigue = "Mining Fatigue Trap",
     mcf_bw_trap_fatigue_desc = "Permanently armed at your base: intruders get Mining Fatigue for 15s (-80% mining speed). Resets after a 12s cooldown.",
     mcf_bw_trap_storm = "Storm Trap",
-    mcf_bw_trap_storm_desc = "Permanently armed at your base: intruders are immediately blasted away by wind (no damage). Resets after an 8s cooldown.",
+    mcf_bw_trap_storm_desc = "Permanently armed at your base: intruders are immediately blasted away by wind. Resets after an 8s cooldown.",
     mcf_bw_trap_weakness = "Weakness Trap",
     mcf_bw_trap_weakness_desc = "Permanently armed at your base: intruders get Weakness for 15s. Resets after a 12s cooldown.",
     mcf_bw_trap_slowness = "Slowness Trap",
