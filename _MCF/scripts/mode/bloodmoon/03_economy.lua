@@ -509,9 +509,9 @@ function B.ScanKills(frame)
     if type(list) ~= "table" then return end
     local ids = {}
     for id, rec in pairs(list) do
-        if type(rec) == "table" and type(rec.tag) == "string"
-            and string.sub(rec.tag, 1, 3) == "bm_"
-            and rec.alive == false and rec.bmScored ~= true then
+        if type(rec) == "table" and
+            (rec.bmWaveMob == true or (type(rec.tag) == "string" and string.sub(rec.tag, 1, 3) == "bm_"))
+            and rec.alive == false and rec.poof ~= true and rec.bmScored ~= true then
             ids[#ids + 1] = { id = id, num = tonumber(id) or 0 }
         end
     end
@@ -529,7 +529,8 @@ function B.ScanKills(frame)
         if type(rec) == "table" and rec.alive == false and rec.bmScored ~= true then
             rec.bmScored = true
             local gold = tonumber(zc.goldDrop) or 2
-            local spec=cfg[cfg.Roster[rec.bmTag or rec.tag] or "Zombie"] -- 实际兵种掉落
+            local vSpec = rec.bmWaveMob == true and type(cfg.VanillaMobMap) == "table" and cfg.VanillaMobMap[rec.bmWaveKind] or nil
+            local spec = vSpec or cfg[cfg.Roster[rec.bmTag or rec.tag] or "Zombie"] or {}
             gold=spec.goldDrop or gold
             if rec.tag == "bm_boss" then gold = tonumber(bc.goldDrop) or 60 end
             gold = math.floor(gold * rewardMul + 0.5)

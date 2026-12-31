@@ -17,7 +17,7 @@ local Z_LEG_FRONT = -0.36
 -- 贴图另存一份压暗 20% 的，四条腿才分得清谁在远侧。
 local Z_LEG_FAR_BACK = -0.24
 local Z_LEG_FAR_FRONT = -0.28
-local FAR_INSET = 2.5 -- 远侧腿横向收进的 MC 像素
+local FAR_INSET = 0 -- 远侧腿与近侧腿横向对齐（仅靠暗色贴图与 z 区分远近）
 -- 自然生成参数：全图上限 / 开局先撒几只 / 补生成间隔（帧）/
 -- 两只之间至少隔几格 / 草方块落点表多久重扫一次（帧）
 A.CAP = 12

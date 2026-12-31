@@ -542,6 +542,30 @@ function S.LocalTeamEnchant(kind)
     return math.floor(level)
 end
 -- 该商店（island）已购买的件数快照由会话层提供；nil = 不限购
+-- 本边指定陷阱是否已布置激活（true = 已激活，限购不可再买）
+function S.LocalTrapActive(kind)
+    if type(kind) ~= "string" then return false end
+    local side = S.LocalTeamSide()
+    local trapsMod = type(Grid) == "table" and Grid.BedWarsTraps or nil
+    if trapsMod and type(trapsMod.IsActive) == "function" then
+        local ok, v = pcall(trapsMod.IsActive, side, kind)
+        if ok then return v == true end
+    end
+    return false
+end
+-- 本边陷阱激活签名（供禁用表缓存失效判断）
+function S.TrapStateStamp()
+    local side = S.LocalTeamSide()
+    if side == nil or type(data) ~= "table" or type(data.mcfBWTraps) ~= "table" then return "" end
+    local b = data.mcfBWTraps[tostring(side)]
+    if type(b) ~= "table" then return "" end
+    local parts = {}
+    for k, v in pairs(b) do
+        if type(v) == "table" then parts[#parts + 1] = tostring(k) .. "=" .. tostring(v.untilFrame or v.armedFrame or 1) end
+    end
+    table.sort(parts)
+    return table.concat(parts, ";")
+end
 function S.LocalStockUsed(skuId)
     local shop = S.Session()
     if type(shop) == "table" and type(shop.LocalStock) == "function" then
@@ -554,7 +578,7 @@ end
 function S.StockLeft(sku)
     if type(sku) ~= "table" then return nil end
 -- 团队附魔增效按"队伍边"状态锁，不占本店库存（data.mcfBWTeamEnch 才是真源）
-    if type(sku.teamEnchant) == "table" then return nil end
+    if type(sku.teamEnchant) == "table" or type(sku.teamTrap) == "table" then return nil end
     local cap = tonumber(sku.stock)
     if cap == nil or cap < 1 then return nil end
     local used = 0
@@ -579,6 +603,9 @@ function S.IsDisabled(sku, level)
         if want < 1 or want > 3 then return true, "invalid" end
         if have >= want then return true, "team_owned" end
         if want > have + 1 then return true, "team_locked" end
+    end
+    if type(sku.teamTrap) == "table" then
+        if S.LocalTrapActive(sku.teamTrap.kind) then return true, "trap_active" end
     end
     local left = S.StockLeft(sku)
     if left ~= nil and left <= 0 then return true, "stock" end
@@ -845,6 +872,16 @@ function S.SkuTipRows(sku)
                 style = style,
             }
         end
+    end
+    if type(sku.teamTrap) == "table" then
+        local active = S.LocalTrapActive(sku.teamTrap.kind)
+        rows[#rows + 1] = {
+            text = active
+                and Lang("mcf_bw_trap_status_active", "状态：已布置在本队基地周围（触发后可重新购买）", "Status: armed at your base")
+                or Lang("mcf_bw_trap_status_idle", "状态：未布置（购买后部署到本队基地周围）", "Status: not armed"),
+            colour = active and GREEN_COLOUR or DIM_COLOUR,
+            style = style,
+        }
     end
     if sku.invalid == true then
         local text = Lang("mcf_shop_invalid_item",
@@ -1298,6 +1335,10 @@ function S.Buy(skuId)
                     Lang("mcf_shop_deny_stock", "本店该商品已售完（上限 %d）",
                         "Sold out at this shop (limit %d)"),
                     math.floor(tonumber(sku.stock) or 0)), RED_COLOUR)
+            elseif reason == "trap_active" then
+                S.SetStatus(Lang("mcf_shop_deny_trap_active",
+                    "该陷阱已在基地布置中（触发后才可重新购买）",
+                    "This trap is already armed at your base"), RED_COLOUR)
             elseif reason == "level" then
                 S.SetStatus(string.format(
                     Lang("mcf_shop_deny_level", "等级不足：需要 %d 级，当前 %d 级",

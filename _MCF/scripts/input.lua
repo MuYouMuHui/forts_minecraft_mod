@@ -33,6 +33,18 @@ local function ModUIOpen()
     if ok2 and visible == true then return true end
     return false
 end
+-- _MSF 设置面板是否开着：优先读 bridge 轮询缓存（零跨脚本调用），按下沿缓存未命中再实时问一次框架兜底
+local function MSFPanelOpen(down)
+    if type(MCF_MSF) == "table" and type(MCF_MSF.PanelOpen) == "function" then
+        local ok, open = MCF_Invoke(MCF_MSF.PanelOpen)
+        if ok and open == true then return true end
+    end
+    if down == true and type(MSFClient) == "table" and type(MSFClient.Call) == "function" then
+        local ok, res = MCF_Invoke(MSFClient.Call, "MSF_IsOpen")
+        if ok and type(res) == "table" and res.ok == true and res.value == true then return true end
+    end
+    return false
+end
 -- Ctrl+W：开 / 关胜利检查
 local RULES_REQUIRE_DEBUG = true -- true = Ctrl+W 需要调试权限（见上）
 function Grid.Input.RulesAllowed()  -- Ctrl+W 的权限判定（供面板显示"启用/禁用"用）
@@ -286,7 +298,7 @@ function Grid.Input.OnKey(key, down)
     end
 -- 界面开着时，鼠标左右键必须交给界面；否则下面挖掘分支会把事件吞掉。
     if (key == Config.SpritePlaceKey or key == Config.SpriteRemoveKey)
-        and ModUIOpen() then
+        and (ModUIOpen() or MSFPanelOpen(down)) then
 -- 界面打开：连锁预览的按住态一并清掉（F 的抬起可能被界面 / 面板吞掉，
 -- 留着会让白框在面板关掉后一直挂着）
         Grid.Input.chainHeld = false

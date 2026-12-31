@@ -279,6 +279,9 @@ function BW.Update(frame)
         and type(Grid.BedWarsReturn.Update) == "function" then
         MCF_Invoke(Grid.BedWarsReturn.Update, f)
     end
+    if type(Grid.BedWarsTraps) == "table" and type(Grid.BedWarsTraps.Update) == "function" then
+        MCF_Invoke(Grid.BedWarsTraps.Update, f)
+    end
     -- 生物：索敌 / 追击 / 攻击都在这里推进（每帧都要跑，别放到下面的限频段）
     if type(MCFMob) == "table" and type(MCFMob.Update) == "function" then
         MCF_Invoke(MCFMob.Update, f)

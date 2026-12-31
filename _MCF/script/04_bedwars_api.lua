@@ -217,6 +217,7 @@ local function EnsureTables()
 -- 团队附魔增效（2026-12-04）：data.mcfBWTeamEnch[队伍边] = { protection=档, sharpness=档 }
 -- 键是 teamId % MAX_SIDES 的字符串形式；换局 data 重建，档位自然清零。
     if type(data.mcfBWTeamEnch) ~= "table" then data.mcfBWTeamEnch = {} end
+    if type(data.mcfBWTraps) ~= "table" then data.mcfBWTraps = {} end
     return data
 end
 -- params = "pid|islandIndex"：右键村民打开购买 UI
@@ -582,6 +583,37 @@ local function BuyTeamEnchant(rec, d, sku, price)
     return true
 end
 
+-- 团队防御陷阱成交：不发货，按边写入已激活状态，触发消耗后才可再次购买
+local TRAP_KIND_OK = { fatigue = true, storm = true, weakness = true, slowness = true }
+local function BuyTeamTrap(rec, d, sku, price)
+    local info = sku.teamTrap
+    if type(info) ~= "table" or TRAP_KIND_OK[info.kind] ~= true then return false end
+    local side = TeamSideOf(rec.teamId)
+    if side == nil then return false end
+    if type(d.mcfBWTraps) ~= "table" then d.mcfBWTraps = {} end
+    local key = tostring(side)
+    local bucket = d.mcfBWTraps[key]
+    if bucket == nil then bucket = {}; d.mcfBWTraps[key] = bucket end
+    if type(bucket[info.kind]) == "table" then return false end -- 已激活不可重复购买
+    local wallet = math.max(0, XPInt(XPGet(d.mcfLevel, rec.id), 1))
+    if wallet < price then return false end
+    XPSet(d.mcfLevel, rec.id, wallet - price)
+    local frame = math.floor(tonumber(data.mcfFrame) or 0)
+    bucket[info.kind] = {
+        armedFrame = frame,
+        byPid = math.floor(tonumber(rec.id) or 0),
+        seconds = tonumber(info.seconds) or 12,
+        radiusCells = tonumber(info.radiusCells) or 18,
+        speedMul = tonumber(info.speedMul) or 0.20,
+        speedCells = tonumber(info.speedCells) or 16,
+        liftCells = tonumber(info.liftCells) or 6,
+    }
+    if type(MCFNet) == "table" and type(MCFNet.BumpInventory) == "function" then
+        MCF_Invoke(MCFNet.BumpInventory, rec)
+    end
+    PlayShopBuySound(rec.id)
+    return true
+end
 -- 交易物品、等级和库存一次提交；发货计划全量可行才收费。
 local function BuyApply(rec, island, skuId, session)
     local pid = rec.id -- 共同买家身份
@@ -602,6 +634,9 @@ local function BuyApply(rec, island, skuId, session)
 -- 团队附魔增效：不发货、不占本店库存，只写"队伍边"状态并给全边补词条
     if type(sku.teamEnchant) == "table" then
         return BuyTeamEnchant(rec, d, sku, price)
+    end
+    if type(sku.teamTrap) == "table" then
+        return BuyTeamTrap(rec, d, sku, price)
     end
     local islandKey = tostring(island) -- 每座岛独立限购
     local stockLimit = MCFNet.Int(sku.stock, 1, 65535) -- 空值表示不限购

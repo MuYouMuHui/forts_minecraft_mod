@@ -43,9 +43,11 @@ end
 local PANEL_BG = "mcf_bm_hud_panel_bg"
 local PANEL_L1 = "mcf_bm_hud_panel_l1"
 local PANEL_L2 = "mcf_bm_hud_panel_l2"
+local PANEL_L3 = "mcf_bm_hud_panel_l3" -- 底部商店快捷键提示行
 local BORDER_NAMES = { "mcf_bm_hud_panel_b1", "mcf_bm_hud_panel_b2", "mcf_bm_hud_panel_b3", "mcf_bm_hud_panel_b4" }
 local panelBuilt = false
 local lastL1, lastL2, lastL1Wide, lastL2Wide = nil, nil, nil, nil
+local lastL3, lastL3Wide = nil, nil -- 上次写入第三行的文本缓存
 local lastToastPhase = nil
 local PHASE_EN = {
     prep = "Prep", dusk = "Dusk", night = "Night", bloodmoon = "Bloodmoon",
@@ -149,14 +151,17 @@ end
 function B.DestroyHudPanel()
     panelBuilt = false
     lastL1, lastL2, lastL1Wide, lastL2Wide = nil, nil, nil, nil
+    lastL3, lastL3Wide = nil, nil
     WithScreenFrame(function()
         for i = 1, #BORDER_NAMES do DelChild(PANEL_BG, BORDER_NAMES[i]) end
         DelChild(PANEL_BG, PANEL_L1)
         DelChild(PANEL_BG, PANEL_L2)
+        DelChild(PANEL_BG, PANEL_L3)
         DelChild("", PANEL_BG)
         -- 旧版本误挂在根节点下的同名子控件一并清理
         DelChild("", PANEL_L1)
         DelChild("", PANEL_L2)
+        DelChild("", PANEL_L3)
         DelChild("", "mcf_bm_hud_panel_txt")
     end)
 end
@@ -192,14 +197,18 @@ function B.BuildHudPanel()
         local px = math.floor(tonumber(pc.PadX) or 10)
         local tz = zBase + 2
         MCF_Invoke(AddTextControl, PANEL_BG, PANEL_L1, "", anchor,
-            { x = px, y = 6, z = tz }, false, style)
+            { x = px, y = 5, z = tz }, false, style)
         MCF_Invoke(AddTextControl, PANEL_BG, PANEL_L2, "", anchor,
-            { x = px, y = 23, z = tz }, false, style)
+            { x = px, y = 21, z = tz }, false, style)
+        MCF_Invoke(AddTextControl, PANEL_BG, PANEL_L3, "", anchor,
+            { x = px, y = 37, z = tz }, false, style)
         if type(SetControlColour) == "function" then
             local c1 = MakeCol(pc.Line1Colour, { 242, 226, 206, 255 })
             local c2 = MakeCol(pc.Line2Colour, { 214, 182, 116, 255 })
+            local c3 = MakeCol(pc.Line3Colour, { 186, 206, 226, 255 })
             if c1 ~= nil then MCF_Invoke(SetControlColour, PANEL_BG, PANEL_L1, c1) end
             if c2 ~= nil then MCF_Invoke(SetControlColour, PANEL_BG, PANEL_L2, c2) end
+            if c3 ~= nil then MCF_Invoke(SetControlColour, PANEL_BG, PANEL_L3, c3) end
         end
         if type(ShowControl) == "function" then
             MCF_Invoke(ShowControl, "", PANEL_BG, true)
@@ -212,6 +221,31 @@ local function ShortPhaseWide(key, fallback)
     local w = DuiWide(key)
     if w ~= nil then return w end
     return WideAscii(fallback)
+end
+-- 组装第三行商店快捷键提示（纯本机 HUD，商店开关状态与改键即时刷新）
+local function BuildShopHint()
+    local shop = type(B.ShopUI) == "table" and B.ShopUI or nil
+    local isOpen = (shop ~= nil and type(shop.IsVisible) == "function" and shop.IsVisible()) == true
+    local keyText = "B"
+    if shop ~= nil and type(shop.ShopKeyLabel) == "function" then
+        local ok, label = pcall(shop.ShopKeyLabel)
+        if ok and type(label) == "string" and label ~= "" then keyText = label end
+    end
+    local lang = CurrentLang()
+    local l3 = nil
+    local l3w = nil
+    if lang == "Chinese" or lang == "Russian" then
+        local pre = DuiWide("bm_hud_w_shop_pre")
+        local post = DuiWide(isOpen and "bm_hud_w_shop_close" or "bm_hud_w_shop_open")
+        l3w = JoinWide(pre, WideAscii(keyText), post)
+    end
+    if l3w == nil then
+        local fmt = LocalText(isOpen and "bm_hud_shop_close" or "bm_hud_shop_open", "[ %s ] Open shop")
+        local ok, text = pcall(string.format, fmt, keyText)
+        l3 = ok and text or ("[" .. keyText .. "] Shop")
+    end
+    if l3 == nil then l3 = "[" .. keyText .. "]" end
+    return l3, l3w
 end
 local function BuildLines(st, sec)
     local lang = CurrentLang()
@@ -285,8 +319,10 @@ function B.UpdateHud(frame)
     end
     local f = tonumber(frame) or 0
     local pc = PanelCfg()
+    local l3, l3w = BuildShopHint()
+    local l3Changed = (l3 ~= lastL3) or (l3w ~= lastL3Wide)
     local step = math.max(1, math.floor(tonumber(pc.RefreshFrames) or 25))
-    if f % step ~= 0 then return end
+    if f % step ~= 0 and not l3Changed then return end
     if not panelBuilt and not B.BuildHudPanel() then return end
     local sec = math.max(0, math.ceil((tonumber(st.phaseLeft) or 0) / (B.FPS or 25)))
     local l1, l2, l1w, l2w = BuildLines(st, sec)
@@ -298,6 +334,10 @@ function B.UpdateHud(frame)
         if l2 ~= lastL2 or l2w ~= lastL2Wide then
             lastL2, lastL2Wide = l2, l2w
             SetTextSmart(PANEL_L2, l2, l2w)
+        end
+        if l3 ~= lastL3 or l3w ~= lastL3Wide then
+            lastL3, lastL3Wide = l3, l3w
+            SetTextSmart(PANEL_L3, l3, l3w)
         end
     end)
 end

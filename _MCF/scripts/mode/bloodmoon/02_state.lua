@@ -152,15 +152,15 @@ function B.SpawnPointFor(clientIndex, teamId)
     local x, y = B.WorldOf(col, row)
     return x, y
 end
--- 统计当前存活的己方怪物（tag 以 bm_ 开头；直接读共享表，不受 ListAlive 过滤口径影响）
+-- 统计当前存活的己方怪物（tag 以 bm_ 开头或带波次普通怪标记；直接读共享表）
 function B.CountAlive()
     local box = (type(data) == "table") and data.mcfMobs or nil
     local list = (type(box) == "table") and box.list or nil
     if type(list) ~= "table" then return 0 end
     local n = 0
     for _, rec in pairs(list) do
-        if type(rec) == "table" and type(rec.tag) == "string"
-            and string.sub(rec.tag, 1, 3) == "bm_" and rec.alive ~= false then
+        if type(rec) == "table" and rec.alive ~= false and rec.poof ~= true and
+            (rec.bmWaveMob == true or (type(rec.tag) == "string" and string.sub(rec.tag, 1, 3) == "bm_")) then
             n = n + 1
         end
     end
@@ -520,7 +520,7 @@ local function PickWeightedKind()
         if w > 0 then
             roll = roll - w
             if roll <= 0 then
-                if cfg.Roster[key] ~= nil then return key end
+                if cfg.Roster[key] ~= nil or (type(cfg.VanillaMobMap) == "table" and cfg.VanillaMobMap[key] ~= nil) then return key end
                 return "bm_zombie"
             end
         end

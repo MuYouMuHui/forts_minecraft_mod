@@ -74,7 +74,7 @@ local function ActiveMobs()
     if type(list) ~= "table" then return out end
     for id, rec in pairs(list) do
         if type(rec) == "table" and rec.alive == true and (tonumber(rec.dim) or 0) == 0
-            and type(rec.tag) == "string" and string.sub(rec.tag, 1, 3) == "bm_"
+            and (rec.bmWaveMob == true or (type(rec.tag) == "string" and string.sub(rec.tag, 1, 3) == "bm_"))
             and tonumber(rec.x) ~= nil and tonumber(rec.y) ~= nil then
             out[#out + 1] = { key = id, num = tonumber(id) or 0, rec = rec }
         end

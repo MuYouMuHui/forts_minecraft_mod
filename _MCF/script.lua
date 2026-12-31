@@ -190,6 +190,13 @@ function MCF_BmDebug(params)
     local ok, applied = MCF_Invoke(Grid.Bloodmoon.OnDebugEvent, params)
     return ok and applied == true
 end
+-- 起床战争风暴陷阱吹飞共同事件：params = "pid|kx|ky|speed|lift"
+function MCF_BW_TrapBlow(params)
+    if type(Grid) ~= "table" or type(Grid.BedWarsTraps) ~= "table"
+        or type(Grid.BedWarsTraps.OnBlowEvent) ~= "function" then return false end
+    local ok, applied = MCF_Invoke(Grid.BedWarsTraps.OnBlowEvent, params)
+    return ok and applied == true
+end
 -- 自然结构落成回调（_MCF_world 经 CallScript 调）：参数是 houses 表
 function mcf_villagers_house(spec)
     if type(MCFVillagers) ~= "table" or type(MCFVillagers.OnHouseSpec) ~= "function" then return false end

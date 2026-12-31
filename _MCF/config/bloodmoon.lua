@@ -95,9 +95,13 @@ BM.TntZombie={
 }
 BM.Roster={bm_zombie="Zombie",bm_sapper="Sapper",bm_scout="Scout",bm_golem="Golem",bm_boss="Boss",
     bm_skeleton="Skeleton",bm_creeper="Creeper",bm_zombie_tnt="TntZombie"}
-BM.SpawnWeights={bm_zombie=20,bm_zombie_tnt=20,bm_skeleton=25,bm_creeper=15,bm_sapper=8,bm_scout=7,bm_golem=5}
+BM.SpawnWeights={bm_zombie=20,bm_zombie_tnt=20,bm_skeleton=25,bm_creeper=15,bm_sapper=8,bm_scout=7,bm_golem=5,
+    bm_vanilla_skeleton=5,bm_vanilla_creeper=3,bm_vanilla_spider=2} -- 普通原版骷髅/苦力怕低权重混入，蜘蛛少量刷新
 -- 权重抽取的固定遍历次序（不得改用 pairs）
-BM.SpawnOrder={"bm_zombie","bm_zombie_tnt","bm_skeleton","bm_creeper","bm_sapper","bm_scout","bm_golem"}
+BM.SpawnOrder={"bm_zombie","bm_zombie_tnt","bm_skeleton","bm_creeper","bm_sapper","bm_scout","bm_golem",
+    "bm_vanilla_skeleton","bm_vanilla_creeper","bm_vanilla_spider"}
+-- 波次内普通原版怪映射：波次抽取键 -> 原版怪物类型与夜烬掉落配置段（行为沿用普通怪自身 AI，不拆墙不垫方块）
+BM.VanillaMobMap={bm_vanilla_skeleton={kind="skeleton",goldDrop=5},bm_vanilla_creeper={kind="creeper",goldDrop=5},bm_vanilla_spider={kind="spider",goldDrop=4}}
 BM.Economy={StartingGold=60,WaveClearBonus=14,WaveClearBonusPerWave=3,BloodmoonClearBonus=32,MaxGold=9999,PriceStep=0.30,ReviveCostBase=36}
 -- 血月降临补贴、完美守夜奖励与单夜清剿里程碑（均受夜烬猎手增益加成）
 BM.Economy.BloodmoonEnterBonus=24
@@ -212,7 +216,29 @@ BM.Defense={
 }
 -- 村民商店样式：6×6 自绘网格，31/36 绿色羊毛翻页槽，悬停提示框，背包联动摆位。
 BM.ShopUI={
-    PageCategories={"supply","buff","defense","gear","armor","food","item"}, -- 页序对应的商品类别，同类超过 34 件自动续页
+    PageCategories={"supply","buff","defense","gear","armor","food","item"}, -- 兼容兜底：未配置 Pages 时按类别分页
+    Pages={ -- 3 页压缩布局：建材城防 / 武器强化 / 护甲补给，ids 定顺序，kinds 自动收纳新增同类商品
+        {key="build",label_key="bm_tab_build",kinds={"supply","defense"},ids={
+            "dirt_pack","sand_pack","timber","spruce","birch","masonry","mossy_pack","windows","lights","rungs","snares",
+            "endstone_pack","iron_block_pack","obsidian_pack",
+            "iron_wall","bastion_wall","trap_spike","trap_blast","trap_launch","trap_frost","tnt_pack"}},
+        {key="combat",label_key="bm_tab_combat",kinds={"gear","buff"},ids={
+            "wooden_sword_buy","stone_sword_buy","iron_sword_buy","diamond_sword_buy","netherite_sword_buy",
+            "iron_axe_buy","diamond_axe_buy","netherite_axe_buy",
+            "iron_spear_buy","diamond_spear_buy","netherite_spear_buy",
+            "bow_buy","crossbow_buy","arrow_pack","shield_buy","iron_pickaxe_buy","diamond_pickaxe_buy",
+            "sharp_blade","berserk","power_shot","swift_boots","plate_guard","tough_hide","iron_skin","blast_ward",
+            "regen_aura","steady_stance","night_lamp","ember_hunter"}},
+        {key="survival",label_key="bm_tab_survival",kinds={"armor","food","item"},ids={
+            "armor_copper_set","armor_chainmail_set","armor_gold_set","iron_armor_set","diamond_armor_set","armor_netherite_set",
+            "copper_chest_buy",
+            "iron_helmet_buy","iron_chest_buy","iron_legs_buy","iron_boots_buy",
+            "diamond_helmet_buy","diamond_chest_buy","diamond_legs_buy","diamond_boots_buy",
+            "netherite_helmet_buy","netherite_chest_buy","netherite_legs_buy","netherite_boots_buy",
+            "bread_pack","beef_pack","golden_apple_pack","enchanted_gapple_buy",
+            "heal_potion_pack","swift_potion_pack","strength_potion_pack",
+            "field_ration","field_revive","team_mend","ember_charge","frost_nova","mega_blast"}},
+    },
     Cols=6, Rows=6, ItemSlots=34, PrevPos=31, NextPos=36, SlotCount=36,
     x=18, y=75, cell=48, icon=44,
     padX=14, padY=14, titleH=58, footerH=32,
@@ -230,8 +256,10 @@ BM.ShopUI={
     Gold={255,200,113,255}, Accent={255,142,96,255},
     TipBg={8,8,10,235}, TipPadX=9, TipPadY=7, TipLineH=16,
     TipMinW=128, TipMaxW=300, TipMaxLines=16,
-    StatusHoldFrames=180, RetryGapFrames=30, AliveCheckFrames=20, ScreenTtlFrames=30,
-    CloseSize=24, HintLangKey="bm_shop_villager_hint",
+    StatusHoldFrames=180, RetryGapFrames=30, AliveCheckFrames=20, ScreenTtlFrames=30, DataRefreshFrames=5, InventorySyncFrames=20,
+    CloseSize=20, CloseMargin=8, CloseBg={186,46,52,255}, CloseBgHover={224,68,72,255},
+    CloseTextColour={255,255,255,255}, CloseTextStyle="Normal",
+    PageColour={226,206,150,255}, HintLangKey="bm_shop_villager_hint",
     PrevLangKey="bm_shop_prev_page", NextLangKey="bm_shop_next_page",
 }
 -- ── 调试快捷键参数（仅调试权限生效） ─────────────────────────
@@ -345,10 +373,10 @@ BM.Grid = {
 -- 血月顶部独立状态面板（屏幕像素坐标，替代原先右上角裸文字条）
 BM.HudPanel = {
     Enabled = true,
-    Width = 236, Height = 44, PadX = 10, Y = 54, RightMargin = 22,
+    Width = 248, Height = 58, PadX = 10, Y = 54, RightMargin = 22,
     RefreshFrames = 25, Style = "Fine",
     Backdrop = { 20, 22, 28, 238 }, Border = { 108, 66, 76, 230 },
-    Line1Colour = { 242, 226, 206, 255 }, Line2Colour = { 214, 182, 116, 255 },
+    Line1Colour = { 242, 226, 206, 255 }, Line2Colour = { 214, 182, 116, 255 }, Line3Colour = { 186, 206, 226, 255 },
 }
 BM.PhaseText = {
     dawn = "bm_phase_dawn",

@@ -175,6 +175,7 @@ __MCF_SCOPE.SID.Load("scripts/bedwars/return_charge.lua")  -- 回城火药：右
 -- 但只在运行期（物理帧）调用，所以装在 mode/bedwars.lua 之后更保险。
 __MCF_SCOPE.SID.Load("scripts/bedwars/limits.lua")  -- TNT 超限定期销毁
 __MCF_SCOPE.SID.Load("scripts/mode/bedwars.lua")  -- 起床战争：空岛 + 床布点 + 虚空判死
+__MCF_SCOPE.SID.Load("scripts/bedwars/traps.lua")  -- 起床战争：基地防御陷阱（村民商店陷阱页）
 -- 血月筑城：核心 / 阶段状态机 / 经济商店 / Boss / 寻路 / 僵尸 AI / 方块操作 / 每帧总入口。
 -- 必须在 mobs/monsters 之后（运行时懒取 MCFMob / MCFMonsters），在 mode.lua 之后无妨（运行期才调用）。
 __MCF_SCOPE.SID.Load("scripts/mode/bloodmoon/01_core.lua")
@@ -224,7 +225,7 @@ __MCF_SCOPE.SID.Load("scripts/rules/init.lua")  -- 规则模块（原 _MCF_rules
 MCF = {}
 MCF.Path = __MCF_SCOPE.SID.ModPath
 MCF.Name = "Forts Minecraft Beta"
-MCF.Version = "0.8.9"
+MCF.Version = "0.9.0"
 -- 开局标题：每局只显示一次（依赖 3806137280 的 DynamicUI）
 MCF.titleShown = false
 MCF.titleTryFrame = nil

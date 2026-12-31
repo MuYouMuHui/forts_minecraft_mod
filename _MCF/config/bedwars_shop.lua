@@ -34,7 +34,7 @@
 -- （旧 station 实现保持原样，不删除）。
 Grid = Grid or {}
 Grid.BedWarsShopConfig = {
-    Version = 26,
+    Version = 27,
 -- true = 回到旧 station 箱子界面（回滚路径，见 R6.2）
     UseLegacyChestPanel = false,
 -- 页面定义（作者视角）
@@ -363,12 +363,42 @@ Grid.BedWarsShopConfig = {
                   team_enchant = { kind = "sharpness", level = 3 } },
             },
         },
+        {
+            id = "traps",
+            label_key = "mcf_shop_page_traps",
+            label = "陷阱",
+            items = {
+                { id = "trap_fatigue", label_key = "mcf_bw_trap_fatigue",
+                  item = "iron_pickaxe", icon = "MCFP_BUFF_DEFAULT",
+                  count = 1, price = 400, pos = 1,
+                  desc_key = "mcf_bw_trap_fatigue_desc",
+                  team_trap = { kind = "fatigue", seconds = 15, radiusCells = 18, speedMul = 0.20 } },
+                { id = "trap_storm", label_key = "mcf_bw_trap_storm",
+                  item = "tnt", icon = "MCF_ICON_WIND_CHARGE",
+                  count = 1, price = 600, pos = 2,
+                  desc_key = "mcf_bw_trap_storm_desc",
+                  team_trap = { kind = "storm", radiusCells = 18, speedCells = 16, liftCells = 6 } },
+                { id = "trap_weakness", label_key = "mcf_bw_trap_weakness",
+                  item = "tnt", icon = "MCFP_BUFF_WEAKNESS",
+                  count = 1, price = 300, pos = 3,
+                  desc_key = "mcf_bw_trap_weakness_desc",
+                  team_trap = { kind = "weakness", seconds = 15, radiusCells = 18 } },
+                { id = "trap_slowness", label_key = "mcf_bw_trap_slowness",
+                  item = "tnt", icon = "MCFP_BUFF_SLOWNESS",
+                  count = 1, price = 300, pos = 4,
+                  desc_key = "mcf_bw_trap_slowness_desc",
+                  team_trap = { kind = "slowness", seconds = 12, radiusCells = 18 } },
+            },
+        },
     },
 -- 面板几何（全部为屏幕像素；默认值即最终取值，ShopPanel 只读）
 -- cols / rows 固定 6×6；配成其它值会报 PANEL_GRID_INVALID 并按 6×6 处理。
 -- 屏幕矩形公式（与 shop_catalog.SlotRect 同源）：
 -- sx = x + padX + (col - 1) * cell
 -- sy = y + padY + titleH + (row - 1) * cell
+    Traps = {
+        Storm = { speedCells = 18, liftCells = 7 }, -- 风暴陷阱吹飞速度与抬升
+    },
     Panel = {
         x = 350, y = 75,          -- 背包坐标不可用时的兜底绝对坐标
         scale = 2,                -- 只用于文档标注，不参与像素换算

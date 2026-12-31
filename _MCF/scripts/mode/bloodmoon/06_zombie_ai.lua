@@ -393,6 +393,26 @@ function B.ZombieBehavior(rec,def,env)
     Walk(x)
 end
 -- 共同生成事件统一检查模式阶段、兵种与存活上限。
+-- 波次内普通原版怪生成（纯波次占用与标记，AI/掉落走原版怪逻辑；全端共同事件内确定性执行）
+function B.SpawnVanillaWaveMob(vspec, x, y, stage, waveNo, hpMul)
+    if type(vspec) ~= "table" or type(vspec.kind) ~= "string" then return false end
+    local MON = type(MCFMonsters) == "table" and MCFMonsters or nil
+    if MON == nil or type(MON.SpawnAt) ~= "function" then return false end
+    if type(MON.Ensure) == "function" then pcall(MON.Ensure) end
+    local facing = (x > (B.Cols() * 0.5 * B.Unit() + (Grid.Grid and Grid.Grid.originX or 0))) and -1 or 1
+    local rec = MON.SpawnAt(vspec.kind, x, y, {
+        facing = facing,
+        dim = 0,
+        hpMul = hpMul,
+    })
+    if type(rec) ~= "table" then return false end
+    rec.bmWaveMob = true -- 血月波次成员标记：计入剩余敌人数与击杀夜烬，供城防陷阱识别
+    for key, spec in pairs((B.Config().VanillaMobMap or {})) do
+        if spec == vspec then rec.bmWaveKind = key break end
+    end
+    rec.bmWave = waveNo
+    return true
+end
 function B.OnSpawnEvent(packet)
     local kind, sx, sy, hpMilli, wave, dirtS, toolS = string.match(tostring(packet or ""),
         "^([%w_]+)|([%-%d%.]+)|([%-%d%.]+)|?(%d*)|?(%d*)|?(%d*)|?([%w_]*)$")
@@ -405,7 +425,8 @@ function B.OnSpawnEvent(packet)
     local tag=kind -- 包内兵种
     local rules=B.Config() -- 当前组局配置
     local stage=B.Shared(false) -- 共同夜次
-    if not stage or stage.finished or not rules.Roster[tag] or (tonumber(wave) or 1)~=stage.night then return false end
+    local vanillaSpec=(type(rules.VanillaMobMap)=="table") and rules.VanillaMobMap[tag] or nil -- 普通原版怪映射项
+    if not stage or stage.finished or (not rules.Roster[tag] and vanillaSpec==nil) or (tonumber(wave) or 1)~=stage.night then return false end
     if not B.IsNightPhase() and not (tag=="bm_boss" and toolS=="debug") then return false end
     if tag=="bm_boss" and stage.bloodmoonSpawned and toolS~="debug" then return false end
     local cap=rules.Director.MaxAlive -- 为指挥官预留一席
@@ -415,6 +436,10 @@ function B.OnSpawnEvent(packet)
     if tag=="bm_zombie" and dirtS=="99" then dirtS,toolS=B.RollKit() end
     local tool = tostring(toolS or "")
     if tool ~= "shovel" and tool ~= "pickaxe" and tool ~= "axe" then tool = "" end
+    if vanillaSpec ~= nil then
+        local vHpMul = math.max(0.1, (tonumber(hpMilli) or 1000) / 1000)
+        return B.SpawnVanillaWaveMob(vanillaSpec, x, y, stage, waveNo, vHpMul)
+    end
     local spec=rules[rules.Roster[tag]] or {} -- 兵种固定携带物
     local placeCfg=(type(rules.AI.Place)=="table") and rules.AI.Place or {} -- 垫方块配置
     local infinite=placeCfg.Infinite==true -- 无限放置开关
@@ -485,7 +510,7 @@ function B.UpdateMobs(frame)
             local dead = {}
             for id, rec in pairs(list) do
                 if type(rec) == "table" and type(rec.tag) == "string"
-                    and string.sub(rec.tag, 1, 3) == "bm_" and rec.alive ~= true then
+                    and (string.sub(rec.tag, 1, 3) == "bm_" or rec.bmWaveMob == true) and rec.alive ~= true then
                     if rec.diedFrame == nil then
                         rec.diedFrame = f
                     elseif f - rec.diedFrame > 100 then

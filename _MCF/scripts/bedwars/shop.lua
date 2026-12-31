@@ -130,6 +130,7 @@ local STATUS_FALLBACK = {
     mcf_shop_deny_maxhold = { zh = "%s 最多持有 %d 个", en = "Can hold at most %d × %s" },
     mcf_shop_deny_full    = { zh = "背包已满，购买失败", en = "Inventory full, purchase failed" },
     mcf_shop_buy_denied   = { zh = "本次购买未成交", en = "Purchase declined" },
+    mcf_shop_deny_trap_active = { zh = "该陷阱已在基地布置中（触发后才可重新购买）", en = "This trap is already armed at your base" },
     mcf_shop_buy_ok       = { zh = "已购买 %s x%d（-%d 级）", en = "Bought %s x%d (-%d Lv)" },
 }
 -- 取"已格式化的最终文案"给面板直接显示（格式化在调用方，符合 C-SHOP-LANG@1）。
@@ -479,6 +480,13 @@ function S.Destroy()
     return S.ClosePanel()
 end
 -- 本机预检只影响提示，成交结果由共同事件回写。
+local function TeamSideOfLocal(teamId)
+    local t = tonumber(teamId)
+    if t == nil or t <= 0 then return nil end
+    local sides = tonumber(MAX_SIDES) or 2
+    if sides < 1 then sides = 2 end
+    return math.floor(t) % sides
+end
 function S.RequestBuy(skuId)
     skuId = tostring(skuId or "")
     local pid = Pid()
@@ -537,8 +545,20 @@ function S.RequestBuy(skuId)
     if type(sku.grant) == "table" then grantItem = tostring(sku.grant.item or "") end
     local isArmor = type(sku.armorSet) == "string" and sku.armorSet ~= ""
 -- 团队附魔增效不发货：不占背包格、也没有持有上限，跳过 3b 的两道判定
-    local noGrant = isArmor or (type(sku.teamEnchant) == "table")
-    if inv == nil then
+    local isTeamTrap = type(sku.teamTrap) == "table"
+    if isTeamTrap then
+        local side = TeamSideOfLocal(inv and inv.teamId)
+        local trapsMod = Grid.BedWarsTraps
+        local active = (trapsMod and type(trapsMod.IsActive) == "function" and side ~= nil)
+            and trapsMod.IsActive(side, sku.teamTrap.kind) == true
+        if active then
+            SetStatus("error", "mcf_shop_deny_trap_active", nil)
+            PlayDeny(pid)
+            return false
+        end
+    end
+    local noGrant = isArmor or (type(sku.teamEnchant) == "table") or isTeamTrap
+    if inv == nil and not isTeamTrap then
         SetStatus("error", "mcf_shop_deny_full", nil)
         ShopLog("deny-buy pid=" .. tostring(pid) .. " sku=" .. skuId .. " reason=no-record")
         PlayDeny(pid)

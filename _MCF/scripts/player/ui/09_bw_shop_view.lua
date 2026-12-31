@@ -426,8 +426,9 @@ function S.Refresh()
     end
     local pageSkus = S.pageSkus
     -- 逐槽禁用表：等级 / 版本 / 页码没变就沿用（购买时 S.Buy 已作废）
+    local trapStamp = (type(S.TrapStateStamp) == "function") and S.TrapStateStamp() or ""
     if S.pageDisabled == nil or S.disLevel ~= level
-        or S.disRev ~= rev or S.disPage ~= page then
+        or S.disRev ~= rev or S.disPage ~= page or S.disTrapStamp ~= trapStamp then
         local disabledMap = {}
         for pos = 1, SLOT_COUNT do
             local sku = pageSkus[pos]
@@ -436,7 +437,7 @@ function S.Refresh()
             end
         end
         S.pageDisabled = disabledMap
-        S.disLevel, S.disRev, S.disPage = level, rev, page
+        S.disLevel, S.disRev, S.disPage, S.disTrapStamp = level, rev, page, trapStamp
     end
     local disabledByPos = S.pageDisabled
     __MCF_SCOPE.RunScreen(function()

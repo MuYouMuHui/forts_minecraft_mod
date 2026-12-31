@@ -160,6 +160,12 @@ function Blocks.Mining.Frame(timeDelta)
     end
 -- 效率：每级 +25% 挖掘速度（5 级约 2.25 倍），与工具类型倍率相乘。
     if effLv > 0 then speed = speed * (1 + 0.25 * effLv) end
+    -- 起床战争挖掘疲劳陷阱：读共享记录到期帧（各端共同帧号），只影响本机挖掘速度表现
+    local trapsMod = (type(Grid) == "table") and Grid.BedWarsTraps or nil
+    if trapsMod and type(trapsMod.LocalMineSpeedMul) == "function" then
+        local okM, mul = pcall(trapsMod.LocalMineSpeedMul)
+        if okM and tonumber(mul) ~= nil and mul > 0 and mul < 1 then speed = speed * mul end
+    end
 if now ~= nil and Blocks.Mining.startedAt == nil then
         Blocks.Mining.startedAt = now
 -- 记下开始挖的是什么方块：中途被换掉就作废（见上面的 target_changed）

@@ -395,6 +395,7 @@ local function BuildSkus()
                     maxHold = sku.maxHold,
                     armorSet = sku.armorSet,
                     teamEnchant = sku.teamEnchant,
+                    teamTrap = sku.teamTrap,
                     grant = { item = sku.grant.item, count = sku.grant.count },
                     pos = sku.pos,
                     page = sku.source_page,
@@ -550,6 +551,23 @@ local function BuildSku(raw, pageId, seenSkuIds)
                 "team_enchant must be protection/sharpness level 1..3; ignored")
         end
     end
+    local teamTrap = nil -- 团队防御陷阱配置（不入背包，写在 data.mcfBWTraps）
+    if raw.team_trap ~= nil then
+        local t = raw.team_trap
+        local kind = type(t) == "table" and t.kind or nil
+        if kind == "fatigue" or kind == "storm" or kind == "weakness" or kind == "slowness" then
+            teamTrap = {
+                kind = kind,
+                seconds = tonumber(t.seconds) or 12,
+                radiusCells = tonumber(t.radiusCells) or 18,
+                speedMul = tonumber(t.speedMul) or 0.20,
+                speedCells = tonumber(t.speedCells) or 16,
+                liftCells = tonumber(t.liftCells) or 6,
+            }
+        else
+            Diag("TEAM_TRAP_INVALID", "warn", pageId, id, "team_trap kind must be fatigue/storm/weakness/slowness")
+        end
+    end
     local sku = {
         id = id,
         item = item,
@@ -563,6 +581,7 @@ local function BuildSku(raw, pageId, seenSkuIds)
         maxHold = maxHold,
         armorSet = armorSet,
         teamEnchant = teamEnchant,
+        teamTrap = teamTrap,
         pos = nil,
         source_page = pageId,
         segment = 1,
@@ -859,7 +878,7 @@ local function ValidateImpl()
             sku.invalid = false
 -- 团队附魔增效不发货：item 只借名字兜底，图标由 sku.icon 指定，
 -- 物品没注册也要能上架（否则整页按"物品未注册"被摘掉）
-        elseif type(sku.teamEnchant) == "table" and IsNonEmptyString(sku.icon) then
+        elseif (type(sku.teamEnchant) == "table" or type(sku.teamTrap) == "table") and IsNonEmptyString(sku.icon) then
             sku.invalid = false
         else
             sku.invalid = true

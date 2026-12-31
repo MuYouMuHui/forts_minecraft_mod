@@ -23,6 +23,7 @@ S.PAGE = PFX .. "page"
 S.STATUS = PFX .. "status"
 S.WALLET = PFX .. "wallet"
 S.HINT = PFX .. "hint"
+S.CLOSE_BG = PFX .. "close_bg"
 S.CLOSE_LABEL = PFX .. "close_x"
 S.TIP = PFX .. "tip"
 S.TIP_PFX = PFX .. "tip_"
@@ -31,7 +32,7 @@ local ANCHOR_BR = (type(ANCHOR_BOTTOM_RIGHT) == "number") and ANCHOR_BOTTOM_RIGH
 local UTF8_CHAR = "[%z\1-\127\194-\244][\128-\191]*"
 local parentMemo = {}
 local DEFAULTS = {
-    PageCategories = { "supply", "buff", "defense", "gear", "armor", "food", "item" },
+    PageCategories = { "supply", "buff", "defense", "gear", "armor", "food", "item" }, Pages = nil,
     Cols = 6, Rows = 6, ItemSlots = 34, PrevPos = 31, NextPos = 36, SlotCount = 36,
     x = 18, y = 75, cell = 48, icon = 44,
     padX = 14, padY = 14, titleH = 58, footerH = 32,
@@ -49,7 +50,12 @@ local DEFAULTS = {
     TipBg = { 8, 8, 10, 235 }, TipPadX = 9, TipPadY = 7, TipLineH = 16,
     TipMinW = 128, TipMaxW = 300, TipMaxLines = 16,
     StatusHoldFrames = 180, RetryGapFrames = 30, AliveCheckFrames = 20, ScreenTtlFrames = 30,
-    CloseSize = 24, HintLangKey = "bm_shop_villager_hint",
+    DataRefreshFrames = 5, InventorySyncFrames = 20,
+    CloseSize = 20, CloseMargin = 8,
+    CloseBg = { 186, 46, 52, 255 }, CloseBgHover = { 224, 68, 72, 255 },
+    CloseTextColour = { 255, 255, 255, 255 }, CloseTextStyle = "Normal",
+    PageColour = { 226, 206, 150, 255 },
+    HintLangKey = "bm_shop_villager_hint",
     PrevLangKey = "bm_shop_prev_page", NextLangKey = "bm_shop_next_page",
 }
 S.visible = false
@@ -218,10 +224,14 @@ local function StylePx(style)
     end
     return 12
 end
--- 文本像素宽度估算（与背包提示框同一口径）
+local widthMemo = {}
+-- 文本像素宽度估算（与背包提示框同一口径，带结果缓存）
 local function TextWidth(text, style)
     text = tostring(text or "")
     if text == "" then return 0 end
+    local memoKey = tostring(style) .. "\0" .. text
+    local hit = widthMemo[memoKey]
+    if hit ~= nil then return hit end
     local size = StylePx(style)
     local scope = InvScope()
     if scope ~= nil and type(scope.TextPx) == "function" then
@@ -237,6 +247,7 @@ local function TextWidth(text, style)
             total = total + size
         end
     end
+    widthMemo[memoKey] = total
     return total
 end
 -- 按像素宽截尾（保留 UTF-8 完整字符）
@@ -377,6 +388,24 @@ function S.SlotRect(pos, m)
         m.y + m.padY + m.titleH + (row - 1) * m.cell,
         m.cell, m.cell
 end
+-- 关闭按钮与页码的几何位置（相对面板左上角），保证两者完全分开
+local function CloseLayout(m)
+    local size = math.max(16, math.floor(m.closeSize))
+    local margin = math.max(0, math.floor(Num(m.CloseMargin, 8)))
+    local bx = m.width - margin - size
+    local by = margin
+    local style = m.CloseTextStyle or m.TitleStyle
+    local pageText = string.format("%d/%d", S.page or 1, #(S.pages or {}) or 1)
+    if type(S.pages) == "table" and #S.pages > 0 then
+        pageText = string.format("%d/%d", S.page or 1, #S.pages)
+    else
+        pageText = "1/1"
+    end
+    local pageW = TextWidth(pageText, m.TextStyle)
+    local pageX = math.floor(bx - 10 - pageW)
+    local pageY = math.floor(by + (size - StylePx(m.TextStyle)) * 0.5)
+    return bx, by, size, pageX, pageY
+end
 -- 槽位相对底板的局部坐标
 local function LocalRect(pos, m)
     local sx, sy, w, h = S.SlotRect(pos, m)
@@ -388,12 +417,29 @@ local function IsItemPos(pos, m)
     m = m or S.PanelM()
     return pos ~= nil and pos >= 1 and pos <= m.slotCount and pos ~= m.prevPos and pos ~= m.nextPos
 end
--- 按类别构建分页列表：同一类别超过每页 34 件自动续页，页名带序号
+-- 当前补给站绑定键显示文本（如 B / CTRL+B，跟随 F8 改键）
+function S.ShopKeyLabel()
+    local KB = type(Grid) == "table" and Grid.Keybinds or nil
+    if type(KB) == "table" and type(KB.BindingOf) == "function" and type(KB.DisplayChips) == "function" then
+        if type(KB.EnsureLoaded) == "function" then MCF_Invoke(KB.EnsureLoaded) end
+        local chips = KB.DisplayChips(KB.BindingOf("bloodmoon_shop"))
+        if type(chips) == "table" and #chips > 0 then
+            return table.concat(chips, "+")
+        end
+    end
+    return "B"
+end
+-- 按显式 Pages 配置（缺省退回类别）构建分页列表：超过每页 34 件自动续页，页名带序号
 function S.BuildPages()
     local m = S.PanelM()
     local all = type(B.ShopOptions) == "function" and B.ShopOptions() or {}
     local pages = {}
-    local cats = m.PageCategories or DEFAULTS.PageCategories
+    local rawPages = Cfg().Pages
+    local labelOf = function(key, fallback)
+        local text = TextKey(key, nil)
+        if type(text) == "string" and text ~= "" and text ~= key then return text end
+        return fallback
+    end
     local function PushGroup(kind, items)
         local chunkSize = m.itemSlots
         local chunks = math.max(1, math.ceil(#items / chunkSize))
@@ -407,32 +453,87 @@ function S.BuildPages()
             pages[#pages + 1] = { kind = kind, label = label, items = list }
         end
     end
-    for i = 1, #cats do
-        local kind = cats[i]
-        local items = {}
+    if type(rawPages) == "table" and #rawPages > 0 then
+        local byId, used = {}, {}
+        for j = 1, #all do byId[tostring(all[j].id)] = all[j] end
+        for gi = 1, #rawPages do
+            local g = rawPages[gi]
+            local items = {}
+            local ids = type(g.ids) == "table" and g.ids or {}
+            for ii = 1, #ids do
+                local id = tostring(ids[ii])
+                local sku = byId[id]
+                if sku ~= nil and not used[id] then
+                    used[id] = true
+                    items[#items + 1] = sku
+                end
+            end
+            local kinds = type(g.kinds) == "table" and g.kinds or {}
+            for j = 1, #all do
+                local sku = all[j]
+                local id = tostring(sku.id)
+                local match = false
+                for ki = 1, #kinds do
+                    if sku.kind == kinds[ki] then match = true break end
+                end
+                if match and not used[id] then
+                    used[id] = true
+                    items[#items + 1] = sku
+                end
+            end
+            if #items > 0 then
+                local groupKey = tostring(g.key or g.kind or "supply")
+                local labelKey = g.label_key or ("bm_tab_" .. groupKey)
+                local itemsCount = #items
+                local chunkSize = m.itemSlots
+                local chunks = math.max(1, math.ceil(itemsCount / chunkSize))
+                for c = 1, chunks do
+                    local list = {}
+                    for i = (c - 1) * chunkSize + 1, math.min(itemsCount, c * chunkSize) do
+                        list[#list + 1] = items[i]
+                    end
+                    local label = labelOf(labelKey, groupKey)
+                    if chunks > 1 then label = label .. " " .. tostring(c) .. "/" .. tostring(chunks) end
+                    pages[#pages + 1] = { kind = groupKey, label = label, items = list }
+                end
+            end
+        end
+        local extra = {}
         for j = 1, #all do
-            if all[j].kind == kind then items[#items + 1] = all[j] end
+            local id = tostring(all[j].id)
+            if not used[id] then extra[#extra + 1] = all[j] end
         end
-        if #items > 0 then PushGroup(kind, items) end
-    end
-    local extra = {}
-    for i = 1, #all do
-        local found = false
-        for k = 1, #cats do
-            if all[i].kind == cats[k] then found = true break end
+        if #extra > 0 then PushGroup("supply", extra) end
+    else
+        local cats = m.PageCategories or DEFAULTS.PageCategories
+        for i = 1, #cats do
+            local kind = cats[i]
+            local items = {}
+            for j = 1, #all do
+                if all[j].kind == kind then items[#items + 1] = all[j] end
+            end
+            if #items > 0 then PushGroup(kind, items) end
         end
-        if not found then extra[#extra + 1] = all[i] end
+        local extra = {}
+        for i = 1, #all do
+            local found = false
+            for k = 1, #cats do
+                if all[i].kind == cats[k] then found = true break end
+            end
+            if not found then extra[#extra + 1] = all[i] end
+        end
+        if #extra > 0 then PushGroup("supply", extra) end
     end
-    if #extra > 0 then PushGroup("supply", extra) end
     if #pages == 0 then pages[1] = { kind = "supply", label = TextKey("bm_shop_title", "营地补给"), items = {} } end
     S.pages = pages
     if S.page < 1 then S.page = 1 end
     if S.page > #pages then S.page = #pages end
     return pages
 end
--- 取分页列表
+-- 取分页列表（复用缓存，不在每帧重复构建）
 local function EnsurePages()
-    local pages = S.BuildPages()
+    local pages = S.pages
+    if type(pages) ~= "table" or #pages == 0 then pages = S.BuildPages() end
     S.page = math.max(1, math.min(S.page or 1, #pages))
     return pages
 end
@@ -494,8 +595,12 @@ function S.ParentOf(name)
     if name == S.ROOT or name == S.TIP then
         result = ""
     else
-        local pos = string.match(tostring(name), "^" .. S.CNT .. "(%d+)$")
-        result = (pos ~= nil) and (S.ICON .. pos) or S.ROOT
+        if name == S.CLOSE_LABEL then
+            result = S.CLOSE_BG
+        else
+            local pos = string.match(tostring(name), "^" .. S.CNT .. "(%d+)$")
+            result = (pos ~= nil) and (S.ICON .. pos) or S.ROOT
+        end
     end
     parentMemo[name] = result
     return result
@@ -529,7 +634,12 @@ end
 -- 设置子控件相对位置
 function S.SetPos(name, x, y, z)
     if type(SetControlRelativePos) ~= "function" then return false end
-    return MCF_Invoke(SetControlRelativePos, S.ParentOf(name), name, { x = x, y = y, z = z }) == true
+    S.lastPos = S.lastPos or {}
+    local prev = S.lastPos[name]
+    if prev ~= nil and prev[1] == x and prev[2] == y and prev[3] == z then return true end
+    local ok = MCF_Invoke(SetControlRelativePos, S.ParentOf(name), name, { x = x, y = y, z = z }) == true
+    if ok then S.lastPos[name] = { x, y, z } end
+    return ok
 end
 -- 颜色设置与缓存
 function S.SetColourIf(parent, name, colour)
@@ -644,10 +754,18 @@ local function BuildAll(m)
     S.SetColourIf(root, S.TITLE, m.Text)
     if not AddTextIn(root, S.PAGENAME, "", m.padX, m.pageNameLineY, textZ, m.TextStyle) then return false end
     S.SetColourIf(root, S.PAGENAME, m.Muted)
-    if not AddTextIn(root, S.PAGE, "", m.width - m.padX - 40, m.titleLineY, textZ, m.TextStyle) then return false end
-    S.SetColourIf(root, S.PAGE, m.Muted)
-    if not AddTextIn(root, S.CLOSE_LABEL, "×", m.width - m.padX - 18, m.titleLineY - 2, textZ, m.TitleStyle) then return false end
-    S.SetColourIf(root, S.CLOSE_LABEL, m.Red)
+    local bx, by, csize, pageX, pageY = CloseLayout(m)
+    local closeTextStyle = m.CloseTextStyle or m.TitleStyle
+    if not AddTextIn(root, S.PAGE, "", pageX, pageY, textZ + 1, m.TextStyle) then return false end
+    S.SetColourIf(root, S.PAGE, m.PageColour or m.Text)
+    if not AddSpriteIn(root, S.CLOSE_BG, { "MCFP_TIP_SOLID", m.BgSprite, "MCF_GRID_TEX" },
+        bx, by, csize, csize, textZ + 1) then return false end
+    S.SetColourIf(root, S.CLOSE_BG, m.CloseBg)
+    local crossStylePx = math.max(10, StylePx(closeTextStyle))
+    local crossX = math.floor(bx + (csize - crossStylePx * 0.56) * 0.5)
+    local crossY = math.floor(by + (csize - crossStylePx) * 0.5 - 1)
+    if not AddTextIn(S.CLOSE_BG, S.CLOSE_LABEL, "×", crossX - bx, crossY - by, 3, closeTextStyle) then return false end
+    S.SetColourIf(S.CLOSE_BG, S.CLOSE_LABEL, m.CloseTextColour or m.White)
     if not AddTextIn(root, S.STATUS, "", m.padX, m.statusLineY, textZ, m.TextStyle) then return false end
     S.SetColourIf(root, S.STATUS, m.Red)
     local footerY = m.height - m.padY - m.footerH
@@ -665,6 +783,8 @@ function S.DeleteControls()
         S.DelOne(S.ROOT, S.TITLE)
         S.DelOne(S.ROOT, S.PAGENAME)
         S.DelOne(S.ROOT, S.PAGE)
+        S.DelOne(S.CLOSE_BG, S.CLOSE_LABEL)
+        S.DelOne(S.ROOT, S.CLOSE_BG)
         S.DelOne(S.ROOT, S.CLOSE_LABEL)
         S.DelOne(S.ROOT, S.STATUS)
         S.DelOne(S.ROOT, S.WALLET)
@@ -685,7 +805,7 @@ function S.DeleteControls()
         return true
     end)
     S.built = false
-    S.lastSprite, S.lastText, S.lastColour, S.lastShown = {}, {}, {}, {}
+    S.lastSprite, S.lastText, S.lastColour, S.lastShown, S.lastPos = {}, {}, {}, {}, {}
 end
 -- 整块显隐
 function S.ShowAll(on)
@@ -698,6 +818,7 @@ function S.ShowAll(on)
         S.ShowCtl(S.TITLE, show)
         S.ShowCtl(S.PAGENAME, show)
         S.ShowCtl(S.PAGE, show)
+        S.ShowCtl(S.CLOSE_BG, show)
         S.ShowCtl(S.CLOSE_LABEL, show)
         S.ShowCtl(S.WALLET, show)
         S.ShowCtl(S.HINT, show)
@@ -746,10 +867,19 @@ local function ReasonText(sku)
     if m ~= nil then return TextKey(m[1], m[2]) end
     return nil
 end
--- 重铺当前页（只改精灵/文字/显隐/染色，不删不重建控件）
-function S.Refresh()
+-- 重铺当前页（商品数据按 DataRefreshFrames 节流刷新，精灵/文本本身有缓存不重复下发）
+function S.Refresh(forceData)
     if not S.built then return false end
     local m = S.PanelM()
+    local ttl = math.max(1, math.floor(tonumber(Cfg().DataRefreshFrames) or 5))
+    local stale = (type(S.pages) ~= "table") or (S.lastDataFrame == nil)
+        or ((S.frames - S.lastDataFrame) >= ttl)
+    if forceData == true or stale then
+        S.BuildPages()
+        S.lastDataFrame = S.frames
+    else
+        EnsurePages()
+    end
     local pages = EnsurePages()
     local count = #pages
     local pageNo = S.page
@@ -793,9 +923,16 @@ function S.Refresh()
         end
         local lineMax = math.max(24, m.width - m.padX * 2)
         S.SetTextIf(S.PAGENAME, FitHead(page.label or "", m.TextStyle, lineMax))
+        local _, _, _, pageX, pageY = CloseLayout(m)
+        S.SetPos(S.PAGE, pageX, pageY, m.zBase + 4)
         S.SetTextIf(S.PAGE, string.format("%d/%d", pageNo, count))
+        S.SetColourIf(S.ROOT, S.PAGE, m.PageColour or m.Text)
+        S.SetColourIf(S.ROOT, S.CLOSE_BG, m.CloseBg)
+        S.SetColourIf(S.CLOSE_BG, S.CLOSE_LABEL, m.CloseTextColour or m.White)
         S.SetTextIf(S.WALLET, FitHead(string.format(TextKey("bm_shop_gold_fmt", "夜烬 %d"), math.floor(gold)), m.TextStyle, lineMax))
-        local hint = Lang(m.HintLangKey, "左键购买 · 右键关闭 · 滚轮翻页", "Left-click buy · Right-click close · Wheel page")
+        local hintFmt = Lang(m.HintLangKey, "左键购买 · 右键关闭 · 滚轮翻页", "Left-click buy · Right-click close · Wheel page")
+        local okFmt, fmtHint = pcall(string.format, hintFmt, S.ShopKeyLabel())
+        local hint = (okFmt and fmtHint) and fmtHint or hintFmt
         S.SetTextIf(S.HINT, FitHead(hint, m.TextStyle, lineMax))
         local status, colour = S.status, S.statusColour
         if type(status) ~= "string" or status == "" then
@@ -944,6 +1081,12 @@ function S.UpdateHover()
         S.hover = pos
         S.HideTip()
     end
+    local hoverClose = false
+    if mx ~= nil and S.HitPanel(mx, my) then
+        local bx, by, csize = CloseLayout(m)
+        local lx0, ly0 = mx - m.x, my - m.y
+        hoverClose = (lx0 >= bx and lx0 < bx + csize and ly0 >= by and ly0 < by + csize) == true
+    end
     RunScreen(function()
         if pos ~= nil then
             local lx, ly = LocalRect(pos, m)
@@ -954,6 +1097,7 @@ function S.UpdateHover()
         else
             S.ShowCtl(S.HL, false)
         end
+        S.SetColourIf(S.ROOT, S.CLOSE_BG, hoverClose and m.CloseBgHover or m.CloseBg)
         return true
     end)
     if pos == nil then
@@ -1075,6 +1219,7 @@ function S.Buy(skuId)
     end
     if type(B.RequestBuy) == "function" then
         B.RequestBuy(skuId)
+        S.lastDataFrame = nil
         return true
     end
     return false
@@ -1107,7 +1252,8 @@ function S.HandleMouse(key, down, shiftDown)
         return true
     end
     if not isLeft then return true end
-    if lx >= m.width - m.closeSize and lx < m.width and ly >= 0 and ly < m.closeSize then
+    local cbx, cby, csize = CloseLayout(m)
+    if lx >= cbx and lx < cbx + csize and ly >= cby and ly < cby + csize then
         S.Close("close-box")
         return true
     end
@@ -1180,14 +1326,15 @@ function S.Open()
     S.status, S.statusColour = nil, nil
     S.hover = nil
     S.leftHeld, S.rightHeld = false, false
-    EnsurePages()
+    S.BuildPages()
+    S.lastDataFrame = S.frames
     local scope = InvScope()
     if scope ~= nil and type(scope.SyncItemSprites) == "function" then
         MCF_Invoke(scope.SyncItemSprites)
     end
     S.OpenInventory()
     local m = S.PanelM()
-    local alive = S.built and S.ExistsIn("", S.ROOT)
+    local alive = S.built and S.ExistsIn("", S.ROOT) and S.ExistsIn(S.ROOT, S.CLOSE_BG)
     local needBuild = not alive or S.buildX ~= m.x or S.buildY ~= m.y or S.buildCell ~= m.cell
     if needBuild then
         local f = S.frames
@@ -1263,7 +1410,8 @@ function S.OnUpdateDisplay()
         and (S.frames - S.statusFrame) > (S.statusHold or 180) then
         S.status, S.statusColour = nil, nil
     end
-    S.OpenInventory()
+    local syncInvEvery = math.max(1, math.floor(tonumber(Cfg().InventorySyncFrames) or 20))
+    if (S.frames % syncInvEvery) == 1 then S.OpenInventory() end
     local m = S.PanelM()
     local aliveEvery = math.max(1, tonumber(Cfg().AliveCheckFrames) or 20)
     local controlsOk = true
