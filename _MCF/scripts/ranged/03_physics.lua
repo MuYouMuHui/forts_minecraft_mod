@@ -67,9 +67,7 @@ local function WorldBounds()
     if maxX <= minX or maxY <= minY then return nil end
     return minX, maxX, minY, maxY
 end
---  边界反弹（需求 2026-12-13："碰到边界就反弹"）：位置夹回图内、只反转"还朝外"的
---  那一轴速度，另一轴保持原样。返回 true = 已弹回（调用方继续推进），
---  false = 不该弹（配置关掉 / 拿不到边界 / 弹太多次）→ 调用方按旧行为销毁。
+--  边界反弹：左/右/上边缘当墙反弹；底部边界不弹（落出地图底部直接销毁）。
 --  ★ 确定性：只用共享射弹字段和世界的固定范围，各端算出同一结果。
 local function BoundBounce(rec)
     if rec == nil then return false end
@@ -99,6 +97,14 @@ local function BoundBounce(rec)
     local padY = math.min((tonumber(rec.hitRadius) or 0.18) * cell, (maxY - minY) * 0.4)
     local x, y = tonumber(rec.x), tonumber(rec.y)
     if x == nil or y == nil then return false end
+    -- 底部边界不反弹：按世界朝向判断下方（+y 朝上时底部是 minY，-y 朝上时底部是 maxY）
+    local bottomEnabled = true
+    if cfg ~= nil and cfg.BoundBounceBottom == false then bottomEnabled = false end
+    if not bottomEnabled then
+        local up = PH.UpSign()
+        local pastBottom = (up >= 0 and y <= minY + padY) or (up < 0 and y >= maxY - padY)
+        if pastBottom then return false end
+    end
     local vx, vy = tonumber(rec.vx) or 0, tonumber(rec.vy) or 0
     local hit = false
     if x < minX + padX then
@@ -310,6 +316,7 @@ local function MoveAndCollide(rec, dt, frame)
 -- 注意这里不做地形判定：位置已被夹回图内，格号是夹紧后的旧值，
 -- 这一子步就当"撞了一下面"，下一子步再从新位置继续。
                 if BoundBounce(rec) then return nil end
+-- 底部不反弹 / 超次数 / 开关关闭：直接销毁，返回 "out"
                 PJ.Destroy(rec.id, 3)
                 return "out"
             end

@@ -117,10 +117,11 @@ do
 -- 0.18 ≈ 23 世界单位，接近一支箭的视觉粗细
 -- hit radius in cells
     R.HitRadius = 0.18
--- 地图边界反弹（需求 2026-12-13）：射弹飞出地图边缘时不再凭空消失，
--- 而是像撞到一堵看不见的墙那样弹回来（箭矢 / 三叉戟 / 珍珠 / 火焰弹都算）。
--- bound bounce: reflect at the map edge instead of being destroyed
+-- 地图边界反弹：左、右、上边缘像撞到墙一样弹回来；地图底部边界不反弹，落出底部直接消失。
+-- bound bounce: reflect at left/right/top edges; bottom boundary never bounces
     R.BoundBounceEnabled = true
+-- 底部边界反弹开关：false = 落到地图底部不弹回，直接落出销毁
+    R.BoundBounceBottom = false
 -- 每次撞边界保留的速度比例（0.6 = 每次剩六成，逐次变慢）
     R.BoundBounceDamp = 0.6
 -- 最多连弹几次，超过就按"卡在边上"收掉：防止贴着边一直小幅抖动
