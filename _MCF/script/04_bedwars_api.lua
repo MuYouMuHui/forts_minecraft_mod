@@ -588,7 +588,9 @@ local TRAP_KIND_OK = { fatigue = true, storm = true, weakness = true, slowness =
 local function BuyTeamTrap(rec, d, sku, price)
     local info = sku.teamTrap
     if type(info) ~= "table" or TRAP_KIND_OK[info.kind] ~= true then return false end
-    local side = TeamSideOf(rec.teamId)
+    local trapsMod = type(Grid) == "table" and Grid.BedWarsTraps or nil
+    local side = (trapsMod and type(trapsMod.SideOf) == "function") and trapsMod.SideOf(rec.teamId)
+        or ((tonumber(rec.teamId) % 2 == 1) and 1 or 2)
     if side == nil then return false end
     if type(d.mcfBWTraps) ~= "table" then d.mcfBWTraps = {} end
     local key = tostring(side)
@@ -603,6 +605,7 @@ local function BuyTeamTrap(rec, d, sku, price)
         armedFrame = frame,
         byPid = math.floor(tonumber(rec.id) or 0),
         seconds = tonumber(info.seconds) or 12,
+        cooldown = tonumber(info.cooldown) or nil,
         radiusCells = tonumber(info.radiusCells) or 18,
         speedMul = tonumber(info.speedMul) or 0.20,
         speedCells = tonumber(info.speedCells) or 16,

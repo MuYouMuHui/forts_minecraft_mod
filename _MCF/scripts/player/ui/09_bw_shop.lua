@@ -543,9 +543,18 @@ function S.LocalTeamEnchant(kind)
 end
 -- 该商店（island）已购买的件数快照由会话层提供；nil = 不限购
 -- 本边指定陷阱是否已布置激活（true = 已激活，限购不可再买）
+local function LocalTrapSide()
+    local trapsMod = type(Grid) == "table" and Grid.BedWarsTraps or nil
+    if trapsMod ~= nil and type(trapsMod.SideOf) == "function" then
+        return trapsMod.SideOf(S.LocalTeamId())
+    end
+    local teamId = S.LocalTeamId()
+    if teamId == nil then return nil end
+    return (math.floor(tonumber(teamId) or 0) % 2 == 1) and 1 or 2
+end
 function S.LocalTrapActive(kind)
     if type(kind) ~= "string" then return false end
-    local side = S.LocalTeamSide()
+    local side = LocalTrapSide()
     local trapsMod = type(Grid) == "table" and Grid.BedWarsTraps or nil
     if trapsMod and type(trapsMod.IsActive) == "function" then
         local ok, v = pcall(trapsMod.IsActive, side, kind)
@@ -555,7 +564,7 @@ function S.LocalTrapActive(kind)
 end
 -- 本边陷阱激活签名（供禁用表缓存失效判断）
 function S.TrapStateStamp()
-    local side = S.LocalTeamSide()
+    local side = LocalTrapSide()
     if side == nil or type(data) ~= "table" or type(data.mcfBWTraps) ~= "table" then return "" end
     local b = data.mcfBWTraps[tostring(side)]
     if type(b) ~= "table" then return "" end
@@ -875,13 +884,25 @@ function S.SkuTipRows(sku)
     end
     if type(sku.teamTrap) == "table" then
         local active = S.LocalTrapActive(sku.teamTrap.kind)
-        rows[#rows + 1] = {
-            text = active
-                and Lang("mcf_bw_trap_status_active", "状态：已布置在本队基地周围（触发后可重新购买）", "Status: armed at your base")
-                or Lang("mcf_bw_trap_status_idle", "状态：未布置（购买后部署到本队基地周围）", "Status: not armed"),
-            colour = active and GREEN_COLOUR or DIM_COLOUR,
-            style = style,
-        }
+        local text = nil
+        local col = active and GREEN_COLOUR or DIM_COLOUR
+        if active then
+            local trapsMod = type(Grid) == "table" and Grid.BedWarsTraps or nil
+            local left = 0
+            if trapsMod ~= nil and type(trapsMod.CooldownLeft) == "function" then
+                local okL, v = pcall(trapsMod.CooldownLeft, LocalTrapSide(), sku.teamTrap.kind)
+                if okL and tonumber(v) ~= nil and v > 0 then left = tonumber(v) end
+            end
+            if left > 0 then
+                local secs = math.max(1, math.ceil(left / 25))
+                text = string.format(Lang("mcf_bw_trap_status_cooldown", "状态：已布防 · 冷却剩余 %d 秒", "Status: armed · cooldown %ds"), secs)
+            else
+                text = Lang("mcf_bw_trap_status_active", "状态：已永久布防（反复触发）", "Status: permanently armed (reusable)")
+            end
+        else
+            text = Lang("mcf_bw_trap_status_idle", "状态：未布置（购买后永久布防在本队基地）", "Status: not armed (buy to arm permanently)")
+        end
+        rows[#rows + 1] = { text = text, colour = col, style = style }
     end
     if sku.invalid == true then
         local text = Lang("mcf_shop_invalid_item",
@@ -1337,8 +1358,8 @@ function S.Buy(skuId)
                     math.floor(tonumber(sku.stock) or 0)), RED_COLOUR)
             elseif reason == "trap_active" then
                 S.SetStatus(Lang("mcf_shop_deny_trap_active",
-                    "该陷阱已在基地布置中（触发后才可重新购买）",
-                    "This trap is already armed at your base"), RED_COLOUR)
+                    "该陷阱已在本队基地永久布防，无需重复购买",
+                    "This trap is already permanently armed at your base"), RED_COLOUR)
             elseif reason == "level" then
                 S.SetStatus(string.format(
                     Lang("mcf_shop_deny_level", "等级不足：需要 %d 级，当前 %d 级",

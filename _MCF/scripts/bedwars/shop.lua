@@ -130,7 +130,7 @@ local STATUS_FALLBACK = {
     mcf_shop_deny_maxhold = { zh = "%s 最多持有 %d 个", en = "Can hold at most %d × %s" },
     mcf_shop_deny_full    = { zh = "背包已满，购买失败", en = "Inventory full, purchase failed" },
     mcf_shop_buy_denied   = { zh = "本次购买未成交", en = "Purchase declined" },
-    mcf_shop_deny_trap_active = { zh = "该陷阱已在基地布置中（触发后才可重新购买）", en = "This trap is already armed at your base" },
+    mcf_shop_deny_trap_active = { zh = "该陷阱已在本队基地永久布防，无需重复购买", en = "This trap is already permanently armed at your base" },
     mcf_shop_buy_ok       = { zh = "已购买 %s x%d（-%d 级）", en = "Bought %s x%d (-%d Lv)" },
 }
 -- 取"已格式化的最终文案"给面板直接显示（格式化在调用方，符合 C-SHOP-LANG@1）。
@@ -481,11 +481,13 @@ function S.Destroy()
 end
 -- 本机预检只影响提示，成交结果由共同事件回写。
 local function TeamSideOfLocal(teamId)
+    local trapsMod = type(Grid) == "table" and Grid.BedWarsTraps or nil
+    if trapsMod ~= nil and type(trapsMod.SideOf) == "function" then
+        return trapsMod.SideOf(teamId)
+    end
     local t = tonumber(teamId)
     if t == nil or t <= 0 then return nil end
-    local sides = tonumber(MAX_SIDES) or 2
-    if sides < 1 then sides = 2 end
-    return math.floor(t) % sides
+    return (math.floor(t) % 2 == 1) and 1 or 2
 end
 function S.RequestBuy(skuId)
     skuId = tostring(skuId or "")
