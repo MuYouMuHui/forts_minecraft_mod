@@ -171,17 +171,11 @@ if now ~= nil and Blocks.Mining.startedAt == nil then
 -- 记下开始挖的是什么方块：中途被换掉就作废（见上面的 target_changed）
         Blocks.Mining.mineType = targetType
     end
-    local elapsed = nil
-    if now ~= nil and Blocks.Mining.startedAt ~= nil then
-        elapsed = now - Blocks.Mining.startedAt
-        if elapsed < 0 then elapsed = 0 end
--- 直接按真实经过时间算，不累加每帧 delta：帧率/卡顿不会改变挖速
-        Blocks.Mining.progress = elapsed * speed / hardness
-    else
-        local delta = dt * speed / hardness
-        if delta > 0.5 then delta = 0.5 end
-        Blocks.Mining.progress = Blocks.Mining.progress + delta
-    end
+-- 逐帧增量积分：中途获得或解除挖掘疲劳时只影响后续挖速，已挖进度不回退也不跳变
+    local delta = dt * speed / hardness
+    if delta < 0 then delta = 0 end
+    if delta > 0.5 then delta = 0.5 end
+    Blocks.Mining.progress = Blocks.Mining.progress + delta
     if Blocks.Mining.progress >= 1 then
         local target = Blocks.Get(Blocks.At(col, row))  -- 完成进度时的目标方块定义
         if target and Grid.Actions then

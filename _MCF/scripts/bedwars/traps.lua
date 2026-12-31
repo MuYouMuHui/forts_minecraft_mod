@@ -111,36 +111,49 @@ local function GrantPotion(v, regId, untilFrame)
     end
     return false
 end
--- 本机 pid：走 MCF 标准的 mcf_player_self_pid()（返回 {ok,pid}），取不到再按槽位推导
+local FATIGUE_REG_ID = "potion_mining_fatigue"
+-- 本机 pid：本函数在 _MCF 主脚本环境执行，mcf_player_self_pid 属于玩家子脚本，须经 mcf_dim_self_pid 或 MCF_CallScript 跨环境取
 local function SelfPid()
+    if type(mcf_dim_self_pid) == "function" then
+        local ok, pid = MCF_Invoke(mcf_dim_self_pid)
+        if ok and tonumber(pid) ~= nil and tonumber(pid) > 0 then return math.floor(tonumber(pid)) end
+    end
+    if type(MCF_CallScript) == "function" and type(MCF_Target) == "function" then
+        local res = MCF_CallScript(MCF_Target("_mcf_players"), -1, "mcf_player_self_pid", {}, nil)
+        if type(res) == "table" and tonumber(res.pid) ~= nil and tonumber(res.pid) > 0 then
+            return math.floor(tonumber(res.pid))
+        end
+    end
     if type(mcf_player_self_pid) == "function" then
         local ok, res = MCF_Invoke(mcf_player_self_pid)
         if ok and type(res) == "table" and tonumber(res.pid) ~= nil then
             return math.floor(tonumber(res.pid))
         end
     end
-    if type(GetLocalClientIndex) == "function" then
-        local ok, c = MCF_Invoke(GetLocalClientIndex)
-        if ok and tonumber(c) ~= nil then return math.floor(tonumber(c)) * 10000 + 1 end
-    end
     return nil
 end
--- 本机玩家处于挖掘疲劳时的速度倍率：只读本机自己那条记录
+-- 本机玩家挖掘疲劳速度倍率：统一读标准挖掘疲劳 BUFF（potion_mining_fatigue），并兼容旧计时字段
 function T.LocalMineSpeedMul()
     if type(data) ~= "table" or type(data.mcfPlayers) ~= "table" then return 1 end
     local byId = data.mcfPlayers.byId
     if type(byId) ~= "table" then return 1 end
     local pid = SelfPid()
-    local selfRec = nil
-    if pid ~= nil and type(MCFPlayers) == "table" and type(MCFPlayers.RawRecord) == "function" then
+    if pid == nil then return 1 end
+    local selfRec = byId[tostring(pid)]
+    if selfRec == nil and type(MCFPlayers) == "table" and type(MCFPlayers.RawRecord) == "function" then
         local ok, r = MCF_Invoke(MCFPlayers.RawRecord, pid)
         if ok and type(r) == "table" then selfRec = r end
     end
-    if selfRec == nil and pid ~= nil then selfRec = byId[tostring(pid)] end
-    if selfRec == nil then return 1 end
+    if type(selfRec) ~= "table" then return 1 end
     local f = math.floor(tonumber(data.mcfFrame) or 0)
     if tonumber(selfRec.bwFatigueUntil) ~= nil and f < tonumber(selfRec.bwFatigueUntil) then
         return tonumber(selfRec.bwFatigueMul) or 0.20
+    end
+    local v = (type(selfRec.vitals) == "table") and selfRec.vitals or nil
+    local fx = (v ~= nil) and v.potionEffects or nil
+    if type(fx) == "table" and f < (tonumber(fx[FATIGUE_REG_ID]) or 0) then
+        local mul = tonumber(v.bwFatigueMul) or tonumber(selfRec.bwFatigueMul) or 0.20
+        return mul
     end
     return 1
 end
@@ -290,8 +303,16 @@ function T.Update(frame)
                                 local rec = victims[j]
                                 local v = rec.vitals
                                 if kind == "fatigue" then
+                                    local mul = tonumber(entry.speedMul) or 0.20
                                     rec.bwFatigueUntil = untilF
-                                    rec.bwFatigueMul = tonumber(entry.speedMul) or 0.20
+                                    rec.bwFatigueMul = mul
+                                    if type(v) == "table" then
+                                        GrantPotion(v, FATIGUE_REG_ID, untilF)
+                                        v.bwFatigueMul = mul
+                                        local secBucket = v.potionEffectSeconds
+                                        if type(secBucket) ~= "table" then secBucket = {}; v.potionEffectSeconds = secBucket end
+                                        secBucket[FATIGUE_REG_ID] = math.max(tonumber(secBucket[FATIGUE_REG_ID]) or 0, sec)
+                                    end
                                 elseif kind == "weakness" then
                                     GrantPotion(v, EFFECT_KEYS.weakness, untilF)
                                 elseif kind == "slowness" then

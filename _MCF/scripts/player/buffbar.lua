@@ -340,9 +340,23 @@ function BB.Refresh(actor)
                     end
                 end
                 local left = Num(entry.remaining, 0, 0, 3600)
-                local total = (type(rec) == "table") and Num(rec.seconds, left, 0, 3600) or left
-                local name = (type(rec) == "table" and type(rec.name) == "string")
-                    and rec.name or tostring(entry.id)
+                local total = tonumber(entry.total)
+                if total == nil then
+                    total = (type(rec) == "table") and Num(rec.seconds, left, 0, 3600) or left
+                end
+                total = Num(total, left, 0, 3600)
+                local langNow = nil
+                if type(Language) == "function" then
+                    local okL, lv = MCF_Invoke(Language)
+                    if okL and type(lv) == "string" then langNow = lv end
+                end
+                local name = nil
+                if type(rec) == "table" then
+                    if langNow == "Russian" and type(rec.nameRu) == "string" then name = rec.nameRu end
+                    if name == nil and langNow ~= nil and langNow ~= "Chinese" and type(rec.nameEn) == "string" then name = rec.nameEn end
+                    if name == nil and type(rec.name) == "string" then name = rec.name end
+                end
+                if name == nil then name = tostring(entry.id) end
                 local text
                 if s.showTotal ~= false and total > 0 then
                     text = string.format("%s  %s / %s", name,

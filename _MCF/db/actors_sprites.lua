@@ -91,6 +91,7 @@ Register("MCFP_BUFF_WATER",     "/ui/buff/water_breathing.png")
 Register("MCFP_BUFF_NIGHT",     "/ui/buff/night_vision.png")
 Register("MCFP_BUFF_INVIS",     "/ui/buff/invisibility.png")
 Register("MCFP_BUFF_SLOWFALL",  "/ui/buff/slow_falling.png")
+Register("MCFP_BUFF_FATIGUE",   "/ui/buff/mining_fatigue.png")
 -- 着火时盖在人物身上的火焰（世界坐标系，8 帧循环，scripts/player/buffbar.lua 用）。
 -- 两套主题，由 config/buffbar.lua 的 fireTheme 选：
 -- fireTheme = "vanilla"（默认）→ MCF_FX_FIRE_0..7：原版 MC「生物着火」贴图

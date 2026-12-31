@@ -559,6 +559,7 @@ local function BuildSku(raw, pageId, seenSkuIds)
             teamTrap = {
                 kind = kind,
                 seconds = tonumber(t.seconds) or 12,
+                cooldown = tonumber(t.cooldown) or nil,
                 radiusCells = tonumber(t.radiusCells) or 18,
                 speedMul = tonumber(t.speedMul) or 0.20,
                 speedCells = tonumber(t.speedCells) or 16,

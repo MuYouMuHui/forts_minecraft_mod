@@ -89,7 +89,10 @@ function PT.HudEntries(recOrActor, frame)
         local buff = Buffs.registry[regId]
         local dup = (book ~= nil and (tonumber(book[regId]) or 0) > 0)
         if left > 0 and type(buff) == "table" and not dup then
-            out[#out + 1] = { id = regId, rec = buff, remaining = left }
+            local secMap = (type(vitals) == "table" and type(vitals.potionEffectSeconds) == "table") and vitals.potionEffectSeconds or nil
+            local total = (secMap ~= nil) and tonumber(secMap[regId]) or tonumber(buff.defaultSeconds)
+            local entry = { id = regId, rec = buff, remaining = left, total = (total > 0 and total or nil) }
+            out[#out + 1] = entry
         end
     end
 -- 按键名排序，保证列表顺序在各端一致（不受 pairs 顺序影响）
