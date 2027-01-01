@@ -69,11 +69,10 @@ function B.IsAuthority()
     return true
 end
 function B.Log(...)
-    if type(Log) == "function" then
-        local parts = {}
-        for i = 1, select("#", ...) do parts[#parts + 1] = tostring((select(i, ...))) end
-        MCF_Invoke(Log, "[MCF.Bloodmoon] " .. table.concat(parts, " "))
-    end
+    if type(LogToFile) ~= "function" then return end
+    local parts = {}
+    for i = 1, select("#", ...) do parts[#parts + 1] = tostring((select(i, ...))) end
+    MCF_Invoke(LogToFile, "[MCF.Bloodmoon] " .. table.concat(parts, " "))
 end
 -- 本脚本内的共同事件出口：所有端（含发起者）都在回调里执行同一段确定性逻辑。
 -- 不提供"发送失败就本地直接结算"旁路，否则网络包丢/延迟时各端会分叉。
